@@ -21,8 +21,8 @@ fi
 #      仍是 0.0.0.0:5000 —— 那两个变量不会传进容器，所以这里取默认值。
 #   2) 宿主网络（docker run --net=host / compose.host.yaml）：没有端口映射，容器直接按
 #      这两个值绑在宿主上，因此必须与 PUBLIC_BASE_URL 一致。
-bind="${WEB_SCRCPY_INTERNAL_BIND:-0.0.0.0}"
-port="${WEB_SCRCPY_INTERNAL_PORT:-5000}"
+bind="${WEB_SCRCPY_INTERNAL_BIND:-${WEB_SCRCPY_BIND:-0.0.0.0}}"
+port="${WEB_SCRCPY_INTERNAL_PORT:-${WEB_SCRCPY_PORT:-5000}}"
 case "$port" in
   ''|*[!0-9]*)
     echo "WEB_SCRCPY_PORT must be an integer between 1 and 65535" >&2
