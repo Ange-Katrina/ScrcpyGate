@@ -8,10 +8,14 @@ from .config_defaults import DEFAULTS
 
 _INTERNAL_BIND_NAME = "WEB_SCRCPY_INTERNAL_BIND"
 _INTERNAL_PORT_NAME = "WEB_SCRCPY_INTERNAL_PORT"
+_PUBLIC_BIND_NAME = "WEB_SCRCPY_BIND"
+_PUBLIC_PORT_NAME = "WEB_SCRCPY_PORT"
 
 
 def health_url() -> str:
-    host = env_str(_INTERNAL_BIND_NAME, DEFAULTS["WEB_SCRCPY_INTERNAL_BIND"])
+    host = env_str(_INTERNAL_BIND_NAME, "")
+    if not host:
+        host = env_str(_PUBLIC_BIND_NAME, DEFAULTS["WEB_SCRCPY_INTERNAL_BIND"])
     host = host or DEFAULTS["WEB_SCRCPY_INTERNAL_BIND"]
     if host == "0.0.0.0":
         host = "127.0.0.1"
@@ -24,7 +28,9 @@ def health_url() -> str:
             raise ValueError("invalid health host") from None
     else:
         host = f"[{address}]" if address.version == 6 else str(address)
-    port = env_int(_INTERNAL_PORT_NAME, DEFAULTS["WEB_SCRCPY_INTERNAL_PORT"])
+    port = env_int(_INTERNAL_PORT_NAME, 0)
+    if port == 0:
+        port = env_int(_PUBLIC_PORT_NAME, DEFAULTS["WEB_SCRCPY_INTERNAL_PORT"])
     if not 1 <= port <= 65535:
         raise ValueError("invalid health port")
     return f"http://{host}:{port}/healthz"
