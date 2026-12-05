@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import os
 import socket
 import time
 from typing import Any
@@ -8,22 +7,19 @@ from typing import Any
 from adb_manager import ADBManager
 
 from . import storage
+from .config import env_bool as _read_env_bool
+from .config import env_int as _read_env_int
+from .config_defaults import DEFAULTS
 
 log = logging.getLogger("webscrcpy.adb")
 
 
 def _env_bool(name: str, default: bool) -> bool:
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    return raw.strip().lower() in ("1", "true", "yes", "on")
+    return _read_env_bool(name, default)
 
 
 def _env_int(name: str, default: int) -> int:
-    try:
-        return int(os.environ.get(name, str(default)) or default)
-    except Exception:
-        return default
+    return _read_env_int(name, default)
 
 
 def _bool_value(value: Any, default: bool = True) -> bool:
@@ -85,21 +81,30 @@ class AdbDeviceMonitor:
     def __init__(self) -> None:
         # ADB_AUTOCONNECT only gates the `adb connect` fallback. The heartbeat
         # (TCP probe + `adb get-state`) always runs so the UI status stays fresh.
-        self.autoconnect = _env_bool("ADB_AUTOCONNECT", True)
-        self.interval = max(3, _env_int("ADB_HEARTBEAT_INTERVAL", 15))
+        self.autoconnect = _env_bool("ADB_AUTOCONNECT", DEFAULTS["ADB_AUTOCONNECT"])
+        self.interval = max(3, _env_int("ADB_HEARTBEAT_INTERVAL", DEFAULTS["ADB_HEARTBEAT_INTERVAL"]))
         # One synchronous pass during startup initialises the status cache so the
         # first page load already shows real device state. Bounded so a slow or
         # offline device cannot hold the service startup hostage (0 disables).
-        self.startup_probe_timeout = max(0.0, float(_env_int("ADB_STARTUP_PROBE_TIMEOUT", 10)))
-        self.connect_timeout = max(2, _env_int("ADB_CONNECT_TIMEOUT", 8))
-        self.reconnect_backoff = max(1, _env_int("ADB_RECONNECT_BACKOFF", 5))
-        self.concurrency = max(1, min(32, _env_int("ADB_HEARTBEAT_CONCURRENCY", 4)))
+        self.startup_probe_timeout = max(
+            0.0,
+            float(_env_int("ADB_STARTUP_PROBE_TIMEOUT", DEFAULTS["ADB_STARTUP_PROBE_TIMEOUT"])),
+        )
+        self.connect_timeout = max(2, _env_int("ADB_CONNECT_TIMEOUT", DEFAULTS["ADB_CONNECT_TIMEOUT"]))
+        self.reconnect_backoff = max(
+            1,
+            _env_int("ADB_RECONNECT_BACKOFF", DEFAULTS["ADB_RECONNECT_BACKOFF"]),
+        )
+        self.concurrency = max(
+            1,
+            min(32, _env_int("ADB_HEARTBEAT_CONCURRENCY", DEFAULTS["ADB_HEARTBEAT_CONCURRENCY"])),
+        )
         # scrcpy 3.1 follows display rotation without restarting its transport.
         # Old deployments already set POLL_INTERVAL=3: require a separate opt-in
         # so upgrading them also removes the redundant capture restart.
         self.rotation_interval = (
-            max(0, _env_int("ADB_ROTATION_POLL_INTERVAL", 3))
-            if _env_bool("ADB_ROTATION_RESTART_FALLBACK", False) else 0
+            max(0, _env_int("ADB_ROTATION_POLL_INTERVAL", DEFAULTS["ADB_ROTATION_POLL_INTERVAL"]))
+            if _env_bool("ADB_ROTATION_RESTART_FALLBACK", DEFAULTS["ADB_ROTATION_RESTART_FALLBACK"]) else 0
         )
         self._task: asyncio.Task | None = None
         self._device_locks: dict[str, asyncio.Lock] = {}

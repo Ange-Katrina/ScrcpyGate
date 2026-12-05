@@ -12,6 +12,7 @@ from enum import Enum
 from urllib.parse import unquote
 
 from . import alas_policy_budget, alas_policy_json, alas_policy_permissions, alas_visibility
+from .config_defaults import DEFAULTS
 from .alas_policy_permissions import (
     bound_config_query_items,
     config_query_values,
@@ -167,7 +168,7 @@ _bounded_env_int = alas_policy_budget.bounded_env_int
 # oldest allowed entry instead of voiding new ones (see ``_reserve_allowed_slot``).
 ALAS_POLICY_REGISTRY_MAX_ENTRIES = _bounded_env_int(
     "ALAS_POLICY_REGISTRY_MAX_ENTRIES",
-    16_384,
+    DEFAULTS["ALAS_POLICY_REGISTRY_MAX_ENTRIES"],
     64,
     100_000,
 )
@@ -178,9 +179,9 @@ _validate_policy_payload = validate_policy_payload
 
 ALAS_UPSTREAM_RESPONSE_MAX_BYTES = _bounded_env_int(
     "ALAS_UPSTREAM_RESPONSE_MAX_BYTES",
-    16 * 1024 * 1024,
+    DEFAULTS["ALAS_UPSTREAM_RESPONSE_MAX_BYTES"],
     64 * 1024,
-    64 * 1024 * 1024,
+    DEFAULTS["ALAS_UPSTREAM_DECOMPRESSED_MAX_BYTES"],
 )
 # 解压输出独立上限：压缩字节上限无法约束 gzip 炸弹的解压放大。
 ALAS_UPSTREAM_DECOMPRESSED_MAX_BYTES = _bounded_env_int(

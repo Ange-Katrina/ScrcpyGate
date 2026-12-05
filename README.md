@@ -49,11 +49,23 @@ when you want to see or drive the pieces yourself.
 | Path | For | Start with |
 | --- | --- | --- |
 | **[deploy.sh](#recommended-deploysh)** | first installation, and hosts you want guided | `./deploy.sh --install` |
-| [Docker](#docker-compose) | you manage the Compose stack yourself | `docker compose up -d --build` |
-| [Host network / USB](#special-host-network-and-usb) | host adb server, USB devices, special networking | `docker compose -f compose.host.yaml up -d --build` |
+| [Docker](#docker-compose) | you manage the Compose stack yourself | `docker compose up -d --pull always` |
+| [Host network / USB](#special-host-network-and-usb) | host adb server, USB devices, special networking | `docker compose -f compose.host.yaml up -d --pull always` |
 | [Development](#development-uvicorn) | running from source | `uvicorn app.main:app` |
 
 Whatever you choose runs the same image and the same `app.main:app`.
+
+The default installation does not require a complete `.env`. Application defaults live in code;
+use `.env` only for deployment-specific overrides. Both Compose entrypoints load `.env` through
+an optional `env_file`, so an otherwise unconfigured instance can start directly. This requires
+Docker Compose **2.24.0 or newer**; check it before starting:
+
+```sh
+docker compose version --short
+```
+
+Older Compose releases do not support optional `env_file`. `deploy.sh` rejects them before it
+performs any Compose operation.
 
 ## Contents
 
@@ -79,7 +91,7 @@ Whatever you choose runs the same image and the same `app.main:app`.
 | **Accounts and roles** | Per-user device grants, view/control separation, session and expiry handling, per-role workbench configuration. |
 | **Shaped workbench** | Admins choose, per role, which dock buttons exist, which status-bar blocks show, the dock layout (level 1 / "More") and fullscreen behaviour switches. |
 | **Audit and notifications** | Hash-chained audit events with alerts and retention controls, plus in-app notifications and viewer history. |
-| **ALAS integration** | Optional embedded ALAS UI behind a policy boundary, an outbound gateway with host/CIDR allow-lists, and encrypted tokens whose key lives in the data directory — never in `.env`. |
+| **ALAS integration** | Optional embedded ALAS UI behind a policy boundary, an outbound gateway with host/CIDR allow-lists, encrypted tokens, and a daily conservative runtime recovery pass. The key lives in the data directory — never in `.env`. |
 | **Mobile-first UI** | Multi-page static frontend without a bundler: grid view, fullscreen mirror, edge handle, touch mapping, zh/en i18n. |
 | **Docker first** | Multi-arch image (amd64 + arm64), non-root, healthcheck, and sample compose files with `cap_drop: ALL` and `no-new-privileges`. |
 | **Release pipeline** | The image is smoke-run and scanned before it ships, published to GHCR with provenance/SBOM, and can be deployed by digest with automatic rollback. A weekly watcher also builds an untested **canary** image when upstream scrcpy releases a new server, so version bumps are validated before `latest` moves. |
@@ -139,7 +151,7 @@ One command, and it does the whole first install in order:
 1. creates `.env` from `.env.example` (or drives an interactive wizard with `--configure`),
 2. validates the configuration, then checks for port and container conflicts,
 3. creates the data directory,
-4. builds the image, then reuses the ALAS token encryption key or provisions one for new data,
+4. pulls the published `ghcr.io/ange-katrina/scrcpygate:dev` image, pins its runtime digest, then reuses the ALAS token encryption key or provisions one for new data,
 5. fixes the data-directory ownership for the container user (`uid 100` / `gid 101`),
 6. creates the admin account and prints its password,
 7. starts the stack and waits for the `/healthz` gate.
@@ -198,7 +210,13 @@ cp .env.example .env
 # by it, otherwise the app fails at startup with a PermissionError on /app/data/.init-db.lock.
 mkdir -p ./data && sudo chown -R 100:101 ./data
 
-docker compose up -d --build
+docker compose up -d --pull always
+```
+
+The default `compose.yaml` consumes a published image and does not run BuildKit. The first install pulls the configured image and `deploy.sh` records the runtime digest separately from `SCRCPYGATE_UPDATE_IMAGE`. To build the current checkout explicitly, use the source variant instead
+
+```sh
+docker compose -f compose.build.yaml up -d --build
 ```
 
 Two things the installer did for you and Compose will not: the data-directory ownership above, and
@@ -221,7 +239,7 @@ reuse the host's own adb server (`adb devices` on the host already sees your USB
 reach a service that only listens on the host's loopback:
 
 ```sh
-docker compose -f compose.host.yaml up -d --build
+docker compose -f compose.host.yaml up -d --pull always
 ```
 
 It inherits the entire service definition from `compose.yaml`, so there is only one place to
@@ -257,7 +275,7 @@ Acquire control of the device before sending keys, text, or touch input. **More 
 
 Right-click the picture to go back or wake the device; middle-click to go home. **More** also contains volume, power-key, and explicit screen-off/screen-on commands. **Turn device screen off** requests mirroring with the physical display off; device support varies. A sent-command message confirms transmission, not the device's response.
 
-The rotate button changes the local picture. **More → Restore automatic orientation** returns to automatic fitting without changing Android's rotation setting. Scroll and touch coordinates follow the displayed orientation; changing orientation or leaving the browser releases active gestures when the control channel is available.
+The rotate button changes the local picture. **More → Restore automatic orientation** returns to automatic fitting without changing Android's rotation setting. Mouse-wheel scrolling sends scrcpy scroll events to the Android surface, including over letterbox space, and scroll/touch coordinates follow the displayed orientation. Changing orientation or leaving the browser releases active gestures when the control channel is available.
 
 The protocol follows the bundled scrcpy **3.1** server. See the upstream [keyboard guide](https://github.com/Genymobile/scrcpy/blob/v3.1/doc/keyboard.md), [shortcuts](https://github.com/Genymobile/scrcpy/blob/v3.1/doc/shortcuts.md), and [QtScrcpy FAQ](https://github.com/barry-ran/QtScrcpy/blob/dev/docs/FAQ.md). ScrcpyGate does not expose scrcpy's UHID/AOA keyboard modes.
 
@@ -271,7 +289,7 @@ In 2.4.5, the workbench status bar shows familiar resolution tiers such as **720
 
 In 2.4.6, the main viewing area distinguishes loading, an account with no assigned devices, and device-service failures; no-device states hide the start-viewing action. The keyboard toolbar button keeps a fixed label and tracks explicit keyboard actions rather than canvas focus. Sidebar icons retain their horizontal position throughout collapse and expansion. ALAS remains a core first-level action even when narrower screens move other actions into More; the default layout places it after viewing and control, with compact status feedback. These changes do not alter device authorization or keyboard input routing.
 
-In 2.5.0, the toolbar adapts the outer button corners to its rounded frame, including after reordering, hiding and responsive overflow. Mirror management provides desktop/phone previews and a searchable editor with location selectors, touch-friendly ordering, per-role reset drafts, undo and protected saving. Power and physical-screen actions are removed from the ARM-emulator menu. Android notifications, quick settings and collapse-panels actions are optional and start disabled; add them per role in Mirror management. They use narrowly validated scrcpy messages and the existing control-ownership checks. Previously saved layout choices are retained.
+In 2.6.1, the workbench keeps the last valid ALAS configuration during a short updater restart or API interruption, shows an updating state, and resumes polling automatically instead of replacing the action with an unavailable state. In 2.6.0, mouse-wheel input uses the scrcpy scroll wire format and keeps page scrolling isolated from the remote surface. A gateway-owned daily ALAS health pass checks every discoverable configuration and restarts explicit failures, or a configuration that was observed running before it became stopped, idle or unknown. The pass is enabled by default, waits 60 seconds after startup, runs every 24 hours, and can be tuned or disabled with `ALAS_HEALTH_CHECK_*`. In 2.5.2, application deployment settings use centralized code defaults with optional `.env` overrides, and both Compose entrypoints can start without a complete template. Host bindings and the container-internal listener are separate, while administrator, key and GEO behavior remains unchanged. In 2.5.1, installation defaults to the published `dev` image, pins the runtime digest, keeps the update source separately, and provides `compose.build.yaml` plus `--build-from-source` for explicit source builds. In 2.5.0, the toolbar adapts the outer button corners to its rounded frame, including after reordering, hiding and responsive overflow. Mirror management provides desktop/phone previews and a searchable editor with location selectors, touch-friendly ordering, per-role reset drafts, undo and protected saving. Power and physical-screen actions are removed from the ARM-emulator menu. Android notifications, quick settings and collapse-panels actions are optional and start disabled; add them per role in Mirror management. They use narrowly validated scrcpy messages and the existing control-ownership checks. Previously saved layout choices are retained.
 
 ### Updates and ALAS scheduling
 
@@ -373,7 +391,7 @@ With the installer (recommended — it wraps the same Compose project):
 | --- | --- |
 | `./deploy.sh --install` | install or update, with the health gate |
 | `./deploy.sh --configure` / `--menu` | interactive `.env` wizard / management menu |
-| `./deploy.sh --install-deps` / `--pull` / `--skip-build` | install Docker + Compose, refresh base images, reuse the existing local image |
+| `./deploy.sh --install-deps` / `--build-from-source` / `--pull` / `--skip-build` | install dependencies, choose source builds explicitly, refresh source base images, or reuse `scrcpygate:local` |
 | `./deploy.sh --start` / `--stop` / `--restart` / `--status` | lifecycle and status |
 | `./deploy.sh --logs [lines]` | log tail |
 | `./deploy.sh --check` / `--check-conflicts` / `--check-production` | read-only self-check, port/container conflicts, production boundary validation |
@@ -498,8 +516,17 @@ commands and backup retention.
 
 ## Configuration
 
-`.env.example` documents every knob (`docker compose` and `deploy.sh` read it; the application
-itself never does).
+`.env.example` is an optional override template, not a required checklist. Unset application
+values use code defaults; deployment values such as the host port mapping, data path and image
+remain owned by Compose or `deploy.sh`. Source-build settings apply only to
+`compose.build.yaml` and an explicit `--build-from-source`.
+
+See [Configuration](docs/deployment/configuration.md) for the layered model, reverse-proxy
+minimum and advanced variable reference.
+
+`docker compose` and `deploy.sh` read the template; the application itself never does. A host
+environment variable does not enter the container unless Compose declares it through
+`environment` or `env_file`.
 
 | Group | Variables |
 | --- | --- |
@@ -508,7 +535,7 @@ itself never does).
 | ADB and devices | `ADB_AUTOCONNECT`, `ADB_PATH`, `ADB_SERVER_SOCKET`, `ADB_HEARTBEAT_INTERVAL`, `ADB_ROTATION_RESTART_FALLBACK`, `ADB_ROTATION_POLL_INTERVAL`, `ADB_CONNECT_TIMEOUT` |
 | Streaming | `SCRCPY_STREAM_MODE`, `SCRCPY_SERVER_LOG_LEVEL`, `SCRCPY_I_FRAME_INTERVAL`, `VIDEO_QUEUE_*`, `SCRCPY_RAW_*` |
 | Logging and audit | `LOG_*`, `AUDIT_*`, `VIEWER_WATCH_RETENTION_DAYS` |
-| ALAS (optional) | `ALAS_EMBED_ORIGIN`, `ALAS_ALLOWED_HOSTS`, `ALAS_ALLOWED_CIDRS`, `ALAS_POLICY_*`, `ALAS_TOKEN_*` |
+| ALAS (optional) | `ALAS_EMBED_ORIGIN`, `ALAS_ALLOWED_HOSTS`, `ALAS_ALLOWED_CIDRS`, `ALAS_POLICY_*`, `ALAS_TOKEN_*`, `ALAS_HEALTH_CHECK_*` |
 | Notifications (optional) | `NOTIFICATION_ALLOWED_HOSTS` (exact private destination hosts or IPs) |
 | Image and build | `SCRCPYGATE_IMAGE`, `PYTHON_IMAGE`, `PIP_INDEX_URL` |
 

@@ -1,7 +1,6 @@
 import asyncio
 import ipaddress
 import logging
-import os
 import queue
 import secrets
 import threading
@@ -12,6 +11,10 @@ from fastapi import HTTPException, Request, WebSocket
 
 from . import alas_gateway, i18n, storage
 from .booleans import InvalidBooleanValue, parse_bool_strict
+from .config import env_bool as _read_env_bool
+from .config import env_int as _read_env_int
+from .config import env_str as _read_env_str
+from .config_defaults import DEFAULTS
 
 SESSION_COOKIE = "wsid"
 # 会触发「来源边界校验」的转发类头。`forwarded`（RFC 7239）**不参与来源判定**
@@ -32,18 +35,11 @@ MAX_PENDING_AUDIT_EVENTS = 32
 
 
 def env_bool(name: str, default: bool = False) -> bool:
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    return raw.strip().lower() in ("1", "true", "yes", "on")
+    return _read_env_bool(name, default)
 
 
 def env_int(name: str, default: int, minimum: int = 0, maximum: int = 86400) -> int:
-    try:
-        value = int(os.environ.get(name, str(default)) or default)
-    except Exception:
-        value = default
-    return max(minimum, min(value, maximum))
+    return _read_env_int(name, default, minimum=minimum, maximum=maximum)
 
 
 @lru_cache(maxsize=64)
@@ -58,7 +54,7 @@ def _public_base_url_from_raw(raw: str):
 
 
 def public_base_url():
-    return _public_base_url_from_raw(os.environ.get("PUBLIC_BASE_URL", ""))
+    return _public_base_url_from_raw(_read_env_str("PUBLIC_BASE_URL", DEFAULTS["PUBLIC_BASE_URL"]))
 
 
 def host_from_header(value: str | None) -> str:
@@ -101,8 +97,8 @@ def _allowed_hosts_from_raw(allowed_hosts_raw: str, public_base_raw: str) -> fro
 
 def allowed_hosts() -> frozenset[str]:
     hosts = set(_allowed_hosts_from_raw(
-        os.environ.get("ALLOWED_HOSTS", ""),
-        os.environ.get("PUBLIC_BASE_URL", ""),
+        _read_env_str("ALLOWED_HOSTS", DEFAULTS["ALLOWED_HOSTS"]),
+        _read_env_str("PUBLIC_BASE_URL", DEFAULTS["PUBLIC_BASE_URL"]),
     ))
     origin = alas_gateway.configured_origin()
     if origin:
@@ -128,8 +124,8 @@ def _allowed_origins_from_raw(allowed_origins_raw: str, public_base_raw: str) ->
 
 def allowed_origins() -> frozenset[str]:
     origins = set(_allowed_origins_from_raw(
-        os.environ.get("ALLOWED_ORIGINS", ""),
-        os.environ.get("PUBLIC_BASE_URL", ""),
+        _read_env_str("ALLOWED_ORIGINS", DEFAULTS["ALLOWED_ORIGINS"]),
+        _read_env_str("PUBLIC_BASE_URL", DEFAULTS["PUBLIC_BASE_URL"]),
     ))
     origin = alas_gateway.configured_origin()
     if origin:
@@ -142,7 +138,7 @@ def connection_origin(connection: Request | WebSocket) -> str:
     headers = connection.headers
     remote = connection.client.host if connection.client else ""
     scheme = getattr(connection.url, "scheme", "http")
-    if env_bool("TRUST_PROXY", False) and is_trusted_proxy(remote):
+    if env_bool("TRUST_PROXY", DEFAULTS["TRUST_PROXY"]) and is_trusted_proxy(remote):
         forwarded = headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
         if forwarded in {"http", "https", "ws", "wss"}:
             scheme = forwarded.replace("ws", "http", 1)
@@ -189,7 +185,7 @@ def origin_allowed(origin: str | None, request_host_url: str | None = None) -> b
     if origin is None or not str(origin).strip():
         return True
     if str(origin).strip().lower() == "null":
-        return env_bool("ALLOW_NULL_ORIGIN", False)
+        return env_bool("ALLOW_NULL_ORIGIN", DEFAULTS["ALLOW_NULL_ORIGIN"])
     normalized = normalize_origin(origin)
     if not normalized:
         return False
@@ -214,7 +210,7 @@ def _trusted_proxy_nets_from_raw(raw_value: str) -> tuple:
 
 
 def trusted_proxy_nets() -> tuple:
-    return _trusted_proxy_nets_from_raw(os.environ.get("TRUSTED_PROXY_IPS", ""))
+    return _trusted_proxy_nets_from_raw(_read_env_str("TRUSTED_PROXY_IPS", DEFAULTS["TRUSTED_PROXY_IPS"]))
 
 
 def is_trusted_proxy(remote: str) -> bool:
@@ -237,7 +233,7 @@ def canonical_ip(value: object) -> str:
 
 def client_ip(request: Request) -> str:
     remote = request.client.host if request.client else ""
-    if env_bool("TRUST_PROXY", False) and is_trusted_proxy(remote):
+    if env_bool("TRUST_PROXY", DEFAULTS["TRUST_PROXY"]) and is_trusted_proxy(remote):
         # XFF 由代理追加：最左值客户端可伪造，必须从右向左跳过可信代理，取第一个不可信地址。
         forwarded_chain = [canonical_ip(item) for item in request.headers.get("x-forwarded-for", "").split(",")]
         for candidate in reversed(forwarded_chain):
@@ -529,10 +525,16 @@ def proxy_headers_allowed(headers, remote: str, path: str) -> bool:
     has_proxy = any(headers.get(header) for header in PROXY_HEADERS)
     if not has_proxy:
         return True
-    if env_bool("TRUST_PROXY", False) and is_trusted_proxy(remote):
+    if env_bool("TRUST_PROXY", DEFAULTS["TRUST_PROXY"]) and is_trusted_proxy(remote):
         return True
     used = ",".join(header for header in PROXY_HEADERS if headers.get(header))
-    log.warning("PROXY_HEADER_REJECT path=%s remote=%s headers=%s trust_proxy=%s", path, remote, used, env_bool("TRUST_PROXY", False))
+    log.warning(
+        "PROXY_HEADER_REJECT path=%s remote=%s headers=%s trust_proxy=%s",
+        path,
+        remote,
+        used,
+        env_bool("TRUST_PROXY", DEFAULTS["TRUST_PROXY"]),
+    )
     return False
 
 
@@ -545,7 +547,7 @@ def websocket_origin_allowed(ws: WebSocket) -> bool:
     if host_from_header(host) not in allowed_hosts():
         return False
     if not origin:
-        return env_bool("ALLOW_MISSING_WEBSOCKET_ORIGIN", False)
+        return env_bool("ALLOW_MISSING_WEBSOCKET_ORIGIN", DEFAULTS["ALLOW_MISSING_WEBSOCKET_ORIGIN"])
     proto = ws.headers.get("x-forwarded-proto") or ws.url.scheme.replace("ws", "http", 1)
     if not origin_allowed(origin, f"{proto}://{host}"):
         return False
@@ -579,7 +581,7 @@ def websocket_access_decision(ws: WebSocket):
 
 
 def secure_cookie_enabled() -> bool:
-    configured = os.environ.get("SESSION_COOKIE_SECURE", "").strip()
+    configured = _read_env_str("SESSION_COOKIE_SECURE", DEFAULTS["SESSION_COOKIE_SECURE"])
     if configured:
         return configured.lower() in ("1", "true", "yes", "on")
     public = public_base_url()

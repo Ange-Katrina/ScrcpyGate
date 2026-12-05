@@ -59,6 +59,7 @@ jobs:
       - name: Validate both Compose deployment modes
         run: |
           docker compose --env-file .env.example config --quiet
+          docker compose --env-file .env.example -f compose.build.yaml config --quiet
           docker compose --env-file .env.example -f compose.host.yaml config --quiet
       - name: Audit runtime dependencies
         run: pip-audit -r requirements.txt --progress-spinner off

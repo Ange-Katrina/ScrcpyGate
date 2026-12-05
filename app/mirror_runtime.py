@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import os
 import struct
 import threading
 import time
@@ -12,6 +11,11 @@ from fastapi import WebSocket
 
 from scrcpy import Scrcpy
 from . import storage
+from .config import env_bool as _read_env_bool
+from .config import env_float as _read_env_float
+from .config import env_int as _read_env_int
+from .config import env_str as _read_env_str
+from .config_defaults import DEFAULTS
 from .adb_monitor import adb_monitor
 from .h264 import (
     H264AccessUnit,
@@ -30,7 +34,7 @@ from .h264 import (
 from .scrcpy_demuxer import ScrcpyProtocolDemuxer, ScrcpyPacket
 from .video_options import enabled_stream_modes_value, public_video_options, settings_to_video_options, signature, stream_mode_or_default
 
-VIDEO_QUEUE_MAXSIZE = max(8, int(os.environ.get("VIDEO_QUEUE_MAXSIZE", "24") or "24"))
+VIDEO_QUEUE_MAXSIZE = max(8, _read_env_int("VIDEO_QUEUE_MAXSIZE", DEFAULTS["VIDEO_QUEUE_MAXSIZE"]))
 # Keep a small item-count soft limit even when no byte-level override is set.
 # This preserves the slow-viewer recovery boundary used by the existing
 # queue tests and avoids allowing a bounded queue to fill with stale frames.
@@ -40,17 +44,32 @@ VIDEO_QUEUE_MAXSIZE = max(8, int(os.environ.get("VIDEO_QUEUE_MAXSIZE", "24") or 
 # 抖动直接升级成「丢帧 → 补关键帧 → 请求编码器重置」，观看端就会看到反复黑闪。
 # 代价是观看端真的卡住时要多缓冲几帧才会被重置（延迟上限略有上升，客户端还有
 # 延迟回跳兜底），可用 VIDEO_QUEUE_SOFT_LIMIT 调回。
-VIDEO_QUEUE_SOFT_LIMIT = max(0, int(os.environ.get("VIDEO_QUEUE_SOFT_LIMIT", "8") or "8"))
-VIDEO_QUEUE_MAX_BYTES = max(256 * 1024, int(os.environ.get("VIDEO_QUEUE_MAX_BYTES", "8388608") or "8388608"))
+VIDEO_QUEUE_SOFT_LIMIT = max(
+    0,
+    _read_env_int("VIDEO_QUEUE_SOFT_LIMIT", DEFAULTS["VIDEO_QUEUE_SOFT_LIMIT"]),
+)
+VIDEO_QUEUE_MAX_BYTES = max(
+    256 * 1024,
+    _read_env_int("VIDEO_QUEUE_MAX_BYTES", DEFAULTS["VIDEO_QUEUE_MAX_BYTES"]),
+)
 RAW_V2_MAX_PACKET_BYTES = max(
     VIDEO_QUEUE_MAX_BYTES,
-    int(os.environ.get("SCRCPY_RAW_MAX_PACKET_BYTES", "25165824") or "25165824"),
+    _read_env_int("SCRCPY_RAW_MAX_PACKET_BYTES", DEFAULTS["SCRCPY_RAW_MAX_PACKET_BYTES"]),
 )
-VIDEO_RESET_COOLDOWN = max(0.1, float(os.environ.get("VIDEO_RESET_COOLDOWN", "0.75") or "0.75"))
-CONTROL_LEASE_VERIFY_INTERVAL = max(0.5, float(os.environ.get("CONTROL_LEASE_VERIFY_INTERVAL", "5") or "5"))
+VIDEO_RESET_COOLDOWN = max(
+    0.1,
+    _read_env_float("VIDEO_RESET_COOLDOWN", DEFAULTS["VIDEO_RESET_COOLDOWN"]),
+)
+CONTROL_LEASE_VERIFY_INTERVAL = max(
+    0.5,
+    _read_env_float("CONTROL_LEASE_VERIFY_INTERVAL", DEFAULTS["CONTROL_LEASE_VERIFY_INTERVAL"]),
+)
 CONTROL_PERMISSION_RECHECK_INTERVAL = max(
     1.0,
-    float(os.environ.get("CONTROL_PERMISSION_RECHECK_INTERVAL", "5") or "5"),
+    _read_env_float(
+        "CONTROL_PERMISSION_RECHECK_INTERVAL",
+        DEFAULTS["CONTROL_PERMISSION_RECHECK_INTERVAL"],
+    ),
 )
 SCRCPY_RESET_VIDEO_MESSAGE = b"\x11"
 SCRCPY_CLIENT_TEXT_MAX_BYTES = 300
@@ -68,8 +87,11 @@ SCRCPY_CLIENT_CONTROL_MAX_BYTES = max(
 SCRCPY_CLIENT_CONTROL_MAX_BASE64_CHARS = ((SCRCPY_CLIENT_CONTROL_MAX_BYTES + 2) // 3) * 4
 # type 9 = set clipboard (sequence + paste flag + UTF-8 text), see ScrcpyInput.
 SCRCPY_ALLOWED_CLIENT_CONTROL_TYPES = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 9, 10})
-SCRCPY_STREAM_MODE = os.environ.get("SCRCPY_STREAM_MODE", "raw").strip().lower() or "raw"
-STREAM_HEALTH_TIMEOUT = float(os.environ.get("SCRCPY_STREAM_HEALTH_TIMEOUT", "5") or "5")
+SCRCPY_STREAM_MODE = _read_env_str("SCRCPY_STREAM_MODE", DEFAULTS["SCRCPY_STREAM_MODE"]).lower() or DEFAULTS["SCRCPY_STREAM_MODE"]
+STREAM_HEALTH_TIMEOUT = _read_env_float(
+    "SCRCPY_STREAM_HEALTH_TIMEOUT",
+    DEFAULTS["SCRCPY_STREAM_HEALTH_TIMEOUT"],
+)
 # Do not hold the HTTP start request until a video keyframe arrives.  ADB and
 # WebSocket setup are the transport readiness boundary; the browser can then
 # receive a cached keyframe or request a reset without the request timing out
@@ -80,25 +102,44 @@ STREAM_START_RESPONSE_TIMEOUT = max(
     0.25,
     min(
         STREAM_HEALTH_TIMEOUT,
-        float(os.environ.get("SCRCPY_STREAM_START_RESPONSE_TIMEOUT", "0.5") or "0.5"),
+        _read_env_float(
+            "SCRCPY_STREAM_START_RESPONSE_TIMEOUT",
+            DEFAULTS["SCRCPY_STREAM_START_RESPONSE_TIMEOUT"],
+        ),
     ),
 )
-VIEWER_RESERVATION_TTL = max(5.0, float(os.environ.get("MIRROR_VIEWER_RESERVATION_TTL", "15") or "15"))
-VIEWER_DISCONNECT_GRACE = max(1.0, float(os.environ.get("MIRROR_VIEWER_DISCONNECT_GRACE", "5") or "5"))
-VIDEO_PERMISSION_RECHECK_SECONDS = max(2.0, float(os.environ.get("VIDEO_PERMISSION_RECHECK_SECONDS", "10") or "10"))
+VIEWER_RESERVATION_TTL = max(
+    5.0,
+    _read_env_float("MIRROR_VIEWER_RESERVATION_TTL", DEFAULTS["MIRROR_VIEWER_RESERVATION_TTL"]),
+)
+VIEWER_DISCONNECT_GRACE = max(
+    1.0,
+    _read_env_float("MIRROR_VIEWER_DISCONNECT_GRACE", DEFAULTS["MIRROR_VIEWER_DISCONNECT_GRACE"]),
+)
+VIDEO_PERMISSION_RECHECK_SECONDS = max(
+    2.0,
+    _read_env_float("VIDEO_PERMISSION_RECHECK_SECONDS", DEFAULTS["VIDEO_PERMISSION_RECHECK_SECONDS"]),
+)
 # A client that cannot accept a frame for several seconds is already showing
 # stale content. Drop it promptly so other viewers and control messages keep
 # the event loop responsive; the browser's bounded reconnect path can recover.
-VIDEO_SEND_TIMEOUT_SECONDS = max(1.0, float(os.environ.get("VIDEO_SEND_TIMEOUT_SECONDS", "3") or "3"))
+VIDEO_SEND_TIMEOUT_SECONDS = max(
+    1.0,
+    _read_env_float("VIDEO_SEND_TIMEOUT_SECONDS", DEFAULTS["VIDEO_SEND_TIMEOUT_SECONDS"]),
+)
 # One browser tab keeps one video socket per grid tile, so the grid view needs
 # a slot for every tile: the workspace grid is fixed at 12 slots (see
 # ``static/shared/mirror-grid.js``) and the limit matches it. Raise the
 # environment value only together with the client slot count, otherwise the
 # extra tiles are rejected with close code 4429 and stay black.
-MAX_VIDEO_CONNECTIONS_PER_USER = max(1, int(os.environ.get("MAX_VIDEO_CONNECTIONS_PER_USER", "12") or "12"))
+MAX_VIDEO_CONNECTIONS_PER_USER = max(
+    1,
+    _read_env_int("MAX_VIDEO_CONNECTIONS_PER_USER", DEFAULTS["MAX_VIDEO_CONNECTIONS_PER_USER"]),
+)
 try:
-    _mirror_cancel_cleanup_timeout = float(
-        os.environ.get("MIRROR_CANCEL_CLEANUP_TIMEOUT_SECONDS", "10") or "10"
+    _mirror_cancel_cleanup_timeout = _read_env_float(
+        "MIRROR_CANCEL_CLEANUP_TIMEOUT_SECONDS",
+        DEFAULTS["MIRROR_CANCEL_CLEANUP_TIMEOUT_SECONDS"],
     )
 except (TypeError, ValueError):
     _mirror_cancel_cleanup_timeout = 10.0
@@ -945,7 +986,10 @@ class MirrorSession:
                     self.stream_started_at = int(time.time())
                     # Only the opt-in encoder workaround needs an ADB baseline.
                     self.capture_display_rotation = None
-                    if str(os.environ.get("ADB_ROTATION_RESTART_FALLBACK", "false")).strip().lower() in ("1", "true", "yes", "on"):
+                    if _read_env_bool(
+                        "ADB_ROTATION_RESTART_FALLBACK",
+                        DEFAULTS["ADB_ROTATION_RESTART_FALLBACK"],
+                    ):
                         self.capture_display_rotation = await asyncio.to_thread(
                             read_capture_display_rotation, self.address
                         )

@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from . import security, web_ui
+from .config_defaults import DEFAULTS
 from .logging_config import setup_logging
 from .middleware import LocaleContextMiddleware, SelectiveGZipMiddleware, WebSocketAccessMiddleware, security_middleware
 from .runtime import install_runtime, lifespan
@@ -40,7 +41,7 @@ STATIC_ROOT = PROJECT_ROOT / "static"
 
 def create_app() -> FastAPI:
     setup_logging()
-    api_docs_enabled = security.env_bool("ENABLE_API_DOCS", False)
+    api_docs_enabled = security.env_bool("ENABLE_API_DOCS", DEFAULTS["ENABLE_API_DOCS"])
     app = FastAPI(
         title="ScrcpyGate",
         version=get_version(),

@@ -22,6 +22,7 @@ ROOT_FILES = (
     "VERSION",
     "adb_manager.py",
     "compose.host.yaml",
+    "compose.build.yaml",
     "compose.yaml",
     "deploy.sh",
     "docker-entrypoint.sh",

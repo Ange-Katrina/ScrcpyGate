@@ -268,19 +268,32 @@ class ScrcpyInput {
         this._onWheel = (event) => {
             // Browser pinch-to-zoom is a local display action, not a device scroll.
             if (event.ctrlKey) return;
-            const point = this.mapClientToDevice(event.clientX, event.clientY, false);
-            if (!point) return;
+            // Only advertise native scrolling on interactive parts of the
+            // surface. The full listening container still receives events while
+            // passing through letterbox areas.
+            if (event.target && event.target !== videoElement &&
+                event.target.closest && event.target.closest('button,a,input,select,textarea,[contenteditable="true"]')) return;
             event.preventDefault();
-            // DOM deltas are pixels, lines, or pages; scrcpy 3.1 uses signed
-            // 16-bit fixed point in [-1, 1]. Keep fractional trackpad motion.
-            const unit = event.deltaMode === 1 ? 1 / 3 : (event.deltaMode === 2 ? 1 : 1 / 100);
-            let dx = event.deltaX * unit;
-            let dy = event.deltaY * unit;
+            // The listener is on the full video surface, including letterbox
+            // space. Clamp the pointer into the device frame so a wheel event
+            // over that space still reaches Android instead of scrolling the
+            // page behind the player.
+            const point = this.mapClientToDevice(event.clientX, event.clientY, true);
+            if (!point) return;
+            // scrcpy accepts scroll values in [-16, 16] and serializes them as
+            // signed 16-bit fixed point after dividing by 16. Pixel, line and
+            // page wheel units need different gains to feel equivalent.
+            const unit = event.deltaMode === 1 ? 1 : (event.deltaMode === 2 ? 16 : 1 / 40);
+            let dx = (Number(event.deltaX) || 0) * unit;
+            let dy = (Number(event.deltaY) || 0) * unit;
             if (this.viewportRotation === 90) [dx, dy] = [dy, -dx];
             else if (this.viewportRotation === -90) [dx, dy] = [-dy, dx];
             else if (this.viewportRotation === 180) [dx, dy] = [-dx, -dy];
+            const clamp = value => Math.max(-16, Math.min(16, value));
+            dx = clamp(dx);
+            dy = clamp(-dy);
             if (!dx && !dy) return;
-            this.sendControlData(this.createScrollProtocolData(point.x, point.y, this.width, this.height, dx, -dy, event.buttons || 0));
+            this.sendControlData(this.createScrollProtocolData(point.x, point.y, this.width, this.height, dx, dy, event.buttons || 0));
         };
         videoElement.addEventListener('wheel', this._onWheel, { passive: false });
 
@@ -1224,7 +1237,9 @@ class ScrcpyInput {
         view.setUint16(offset, height, false);
         offset += 2;
 
-        const fixedPoint = value => Math.max(-32768, Math.min(32767, Math.trunc((Number(value) || 0) * 32768)));
+        // scrcpy's wire format divides raw scroll values in [-16, 16] by 16
+        // before converting them to signed 16-bit fixed point.
+        const fixedPoint = value => Math.max(-32768, Math.min(32767, Math.trunc(((Number(value) || 0) / 16) * 32768)));
         view.setInt16(offset, fixedPoint(hScroll), false);
         offset += 2;
         view.setInt16(offset, fixedPoint(vScroll), false);

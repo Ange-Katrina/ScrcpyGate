@@ -1,25 +1,33 @@
 from threading import Lock, Thread
 import logging
-import os
 import subprocess
 import socket
 import time
 from adb_manager import ADBManager
+from app.config import env_bool as _read_env_bool
+from app.config import env_float as _read_env_float
+from app.config import env_int as _read_env_int
+from app.config import env_str as _read_env_str
+from app.config_defaults import DEFAULTS
 
 log = logging.getLogger("webscrcpy.scrcpy")
 
 SCRCPY_SERVER_PATH = "scrcpy-server"
 DEVICE_SERVER_PATH = "/data/local/tmp/scrcpy-server.jar"
 BASE_PORT = 6666  # Base local forward port; avoid conflict with 5555.
-SCRCPY_I_FRAME_INTERVAL = max(1, int(os.environ.get("SCRCPY_I_FRAME_INTERVAL", "1") or "1"))
+SCRCPY_I_FRAME_INTERVAL = max(
+    1,
+    _read_env_int("SCRCPY_I_FRAME_INTERVAL", DEFAULTS["SCRCPY_I_FRAME_INTERVAL"]),
+)
 # 上游 scrcpy（PR #6670）把这两个 MediaFormat 提示当作默认值下发：
 #   priority=0 —— 声明实时优先级（Android 文档：0 为 realtime，适用于采集/实时通信场景）
 #   latency=1  —— 编码器排队 1 帧就应输出（文档明确：编码器不支持时该键被忽略）
 # 未实现这两个键的编码器会直接忽略，因此默认开启与上游一致；保留开关是为了让
 # 真机 A/B 或异常设备（例如 legacy OMX 编码器）能整体退回，而不必改代码。
-SCRCPY_LOW_LATENCY_ENCODER_HINTS = str(
-    os.environ.get("SCRCPY_LOW_LATENCY_ENCODER_HINTS", "1") or "1"
-).strip().lower() not in ("0", "false", "no", "off")
+SCRCPY_LOW_LATENCY_ENCODER_HINTS = _read_env_bool(
+    "SCRCPY_LOW_LATENCY_ENCODER_HINTS",
+    DEFAULTS["SCRCPY_LOW_LATENCY_ENCODER_HINTS"],
+)
 # scrcpy server 的日志级别。此前硬编码 VERBOSE，而当时的读取路径只读 stderr ——
 # 实测 Ln 把 VERBOSE/DEBUG/INFO 写到 stdout、WARN/ERROR 写到 stderr，于是这些行
 # 既没进日志、也没被排空（见 start_server 的说明，那个管道会被写满并阻塞子进程）。
@@ -30,33 +38,54 @@ SCRCPY_LOW_LATENCY_ENCODER_HINTS = str(
 # 注意：服务端用 Ln.Level.valueOf() 解析，非法值会直接让 server 启动失败，
 # 所以这里必须白名单校验，绝不能把用户的任意字符串透传下去。
 SCRCPY_SERVER_LOG_LEVELS = ("VERBOSE", "DEBUG", "INFO", "WARN", "ERROR")
-SCRCPY_SERVER_LOG_LEVEL = str(
-    os.environ.get("SCRCPY_SERVER_LOG_LEVEL", "VERBOSE") or "VERBOSE"
-).strip().upper()
+SCRCPY_SERVER_LOG_LEVEL = _read_env_str(
+    "SCRCPY_SERVER_LOG_LEVEL",
+    DEFAULTS["SCRCPY_SERVER_LOG_LEVEL"],
+    empty_is_default=True,
+).upper()
 if SCRCPY_SERVER_LOG_LEVEL not in SCRCPY_SERVER_LOG_LEVELS:
     log.warning(
         "SCRCPY_SERVER_LOG_LEVEL=%r 不是合法级别，回退到 VERBOSE（可选：%s）",
-        os.environ.get("SCRCPY_SERVER_LOG_LEVEL"),
+        _read_env_str("SCRCPY_SERVER_LOG_LEVEL", DEFAULTS["SCRCPY_SERVER_LOG_LEVEL"]),
         "/".join(SCRCPY_SERVER_LOG_LEVELS),
     )
     SCRCPY_SERVER_LOG_LEVEL = "VERBOSE"
 # 判断某一行是否值得当作 last_error（scrcpy server 的 Ln 输出形如 "ERROR: ..."）。
 _SERVER_ERROR_MARKERS = ("ERROR", "WARN", "Exception", "error", "failed", "Failed")
-SOCKET_READY_TIMEOUT = max(1.0, float(os.environ.get("SCRCPY_SOCKET_READY_TIMEOUT", "8") or "8"))
-ADB_COMMAND_TIMEOUT = max(1.0, float(os.environ.get("SCRCPY_ADB_COMMAND_TIMEOUT", "15") or "15"))
+SOCKET_READY_TIMEOUT = max(
+    1.0,
+    _read_env_float("SCRCPY_SOCKET_READY_TIMEOUT", DEFAULTS["SCRCPY_SOCKET_READY_TIMEOUT"]),
+)
+ADB_COMMAND_TIMEOUT = max(
+    1.0,
+    _read_env_float("SCRCPY_ADB_COMMAND_TIMEOUT", DEFAULTS["SCRCPY_ADB_COMMAND_TIMEOUT"]),
+)
 SCRCPY_CONTROL_SEND_TIMEOUT_SECONDS = max(
     0.1,
-    min(30.0, float(os.environ.get("SCRCPY_CONTROL_SEND_TIMEOUT_SECONDS", "3") or "3")),
+    min(
+        30.0,
+        _read_env_float(
+            "SCRCPY_CONTROL_SEND_TIMEOUT_SECONDS",
+            DEFAULTS["SCRCPY_CONTROL_SEND_TIMEOUT_SECONDS"],
+        ),
+    ),
 )
-SOCKET_KEEPALIVE_ENABLED = str(os.environ.get("SCRCPY_SOCKET_KEEPALIVE", "true") or "true").strip().lower() not in {
-    "0",
-    "false",
-    "no",
-    "off",
-}
-SOCKET_KEEPALIVE_IDLE = max(5, int(os.environ.get("SCRCPY_SOCKET_KEEPALIVE_IDLE", "30") or "30"))
-SOCKET_KEEPALIVE_INTERVAL = max(1, int(os.environ.get("SCRCPY_SOCKET_KEEPALIVE_INTERVAL", "10") or "10"))
-SOCKET_KEEPALIVE_COUNT = max(1, int(os.environ.get("SCRCPY_SOCKET_KEEPALIVE_COUNT", "3") or "3"))
+SOCKET_KEEPALIVE_ENABLED = _read_env_bool(
+    "SCRCPY_SOCKET_KEEPALIVE",
+    DEFAULTS["SCRCPY_SOCKET_KEEPALIVE"],
+)
+SOCKET_KEEPALIVE_IDLE = max(
+    5,
+    _read_env_int("SCRCPY_SOCKET_KEEPALIVE_IDLE", DEFAULTS["SCRCPY_SOCKET_KEEPALIVE_IDLE"]),
+)
+SOCKET_KEEPALIVE_INTERVAL = max(
+    1,
+    _read_env_int("SCRCPY_SOCKET_KEEPALIVE_INTERVAL", DEFAULTS["SCRCPY_SOCKET_KEEPALIVE_INTERVAL"]),
+)
+SOCKET_KEEPALIVE_COUNT = max(
+    1,
+    _read_env_int("SCRCPY_SOCKET_KEEPALIVE_COUNT", DEFAULTS["SCRCPY_SOCKET_KEEPALIVE_COUNT"]),
+)
 _FORWARD_SETUP_LOCK = Lock()
 _RESERVED_FORWARD_PORTS: set[int] = set()
 _ORPHAN_FORWARD_PORTS: dict[int, tuple[str, str]] = {}

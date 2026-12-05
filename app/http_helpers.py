@@ -14,6 +14,7 @@ from fastapi import HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from . import alas, i18n, security, storage
+from .config_defaults import DEFAULTS
 from .alas_embed_content import denied_page_html
 from .alas_embed_policy import config_query_values
 from .account_access import account_connections
@@ -84,7 +85,7 @@ SERVER_ERROR_MESSAGE_KEYS = {
 PASSWORD_MIN_LENGTH_ERROR_RE = re.compile(r"^Password must be at least (?P<min>\d+) characters$")
 API_REQUEST_BODY_MAX_BYTES = security.env_int(
     "API_REQUEST_BODY_MAX_BYTES",
-    1024 * 1024,
+    DEFAULTS["API_REQUEST_BODY_MAX_BYTES"],
     1024,
     16 * 1024 * 1024,
 )

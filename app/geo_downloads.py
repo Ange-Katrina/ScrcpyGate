@@ -4,6 +4,9 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+
+from .config import env_str
+from .config_defaults import DEFAULTS
 import re
 import stat
 import tempfile
@@ -19,7 +22,7 @@ class DownloadConfigError(ValueError):
 
 
 def _path() -> Path:
-    return Path(os.environ.get("WEB_SCRCPY_DATA_DIR", "data") or "data") / FILE_NAME
+    return Path(env_str("WEB_SCRCPY_DATA_DIR", DEFAULTS["WEB_SCRCPY_DATA_DIR"]) or DEFAULTS["WEB_SCRCPY_DATA_DIR"]) / FILE_NAME
 
 
 def validate_proxy(value: object) -> str:

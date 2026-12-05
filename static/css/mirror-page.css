@@ -722,9 +722,11 @@
        这些状态里 unreachable/timeout/disconnected 会让按钮不可点，默认 .3 透明度会把
        红色洗成灰色，所以异常态显式保持不透明。 */
     .cb-btn.cb-alas.is-error { color:#d70015; background:rgba(255,59,48,.1); }
+    .cb-btn.cb-alas[data-state="updating"] { color:#b76e00; background:rgba(255,159,10,.12); }
     .cb-btn.cb-alas.is-error:hover:not(:disabled) { background:rgba(255,59,48,.16); }
     .cb-btn.cb-alas.is-error:disabled { opacity:1; cursor:not-allowed; }
     .dark .cb-btn.cb-alas.is-error { color:#ff453a; background:rgba(255,69,58,.16); }
+    .dark .cb-btn.cb-alas[data-state="updating"] { color:#ffb340; background:rgba(255,159,10,.16); }
     .dark .cb-btn.cb-alas.is-error:hover:not(:disabled) { background:rgba(255,69,58,.24); }
     /* 9px 状态小字用 --c-text 而不是 --c-text-sub：深色主题下 #8b9099/#2a2f3a 只有
        4.18:1（axe color-contrast 需要 4.5:1），换成 --c-text 后浅/深色都在 8:1 以上。 */
@@ -1091,6 +1093,8 @@
     .ap-config-state { flex:0 0 auto; display:inline-flex; align-items:center; height:20px; padding:0 8px; border-radius:999px; font-size:11px; font-weight:500; color:var(--c-text-sub); background:var(--c-surface-hover); }
     .ap-config-state.running { color:#248a3d; background:rgba(52,199,89,.14); }
     .ap-config-state.error { color:#d70015; background:rgba(255,59,48,.12); }
+    .ap-config-state.updating { color:#b76e00; background:rgba(255,159,10,.14); }
+    .dark .ap-config-state.updating { color:#ffb340; background:rgba(255,159,10,.18); }
     .ap-config-state.unbound { color:var(--c-text-faint); background:var(--c-surface-hover); }
     .ap-empty { display:flex; flex-direction:column; align-items:center; gap:6px; padding:22px 12px; border:1px dashed var(--c-border); border-radius:16px; color:var(--c-text-sub); font-size:12.5px; text-align:center; }
     .ap-empty [data-lucide] { width:20px; height:20px; }
@@ -1669,6 +1673,7 @@
     .app .ap-state { border:0; border-radius:10px; background:var(--c-surface-hover); }
     .app .ap-state[data-state="running"] { background:rgba(52,199,89,.10); }
     .app .ap-state[data-state="error"] { background:rgba(255,59,48,.10); }
+    .app .ap-state[data-state="updating"] { background:rgba(255,159,10,.10); }
     .app .ap-switch-row { border-radius:10px; }
     .app .sidebar:not(.is-collapsed) { background:var(--c-surface-soft); }
     .app .sidebar-prefs { display:flex; flex:0 0 auto; flex-direction:column; gap:8px; min-width:0; padding:4px 2px 0; }

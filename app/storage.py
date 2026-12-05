@@ -12,6 +12,9 @@ import ipaddress
 import uuid
 
 from .logging_config import prune_rotated_log_files, sanitize_log_text, sanitize_log_value
+from .config import env_str as _read_env_str
+from .config import env_int as _read_env_int
+from .config_defaults import DEFAULTS
 from .alas_secrets import (
     AlasTokenError,
     TOKEN_KEY_ENV,
@@ -45,11 +48,7 @@ except Exception:  # pragma: no cover
 
 
 def _bounded_env_int(name: str, default: int, minimum: int, maximum: int) -> int:
-    try:
-        value = int(os.environ.get(name, str(default)) or default)
-    except (TypeError, ValueError, OverflowError):
-        value = default
-    return max(minimum, min(value, maximum))
+    return _read_env_int(name, default, minimum=minimum, maximum=maximum)
 
 # These explicit aliases preserve the long-standing ``app.storage`` import
 # surface while the actual connection/path owner lives in ``storage_core``.
@@ -71,10 +70,10 @@ _wal_configured = storage_core._wal_configured
 # Keep malformed environment values from crashing import and cap the work
 # factor before it reaches PBKDF2.  Stored hashes are validated separately so
 # a corrupted database cannot turn a login attempt into unbounded CPU work.
-MIN_PASSWORD_LENGTH = _bounded_env_int("MIN_PASSWORD_LENGTH", 12, 1, 256)
+MIN_PASSWORD_LENGTH = _bounded_env_int("MIN_PASSWORD_LENGTH", DEFAULTS["MIN_PASSWORD_LENGTH"], 1, 256)
 PASSWORD_PBKDF2_ITERATIONS = _bounded_env_int(
     "PASSWORD_PBKDF2_ITERATIONS",
-    310000,
+    DEFAULTS["PASSWORD_PBKDF2_ITERATIONS"],
     100000,
     2000000,
 )
@@ -111,13 +110,18 @@ AUDIT_SCHEMA_VERSION = 2
 # ``tests/fixtures/phase7_storage_schema_manifest.json``.  Bump it whenever the
 # storage schema changes so operators can tell which generation a database is.
 SCHEMA_GENERATION = 3
-AUDIT_MAX_ROWS = _bounded_env_int("AUDIT_MAX_ROWS", 100000, 1000, 5000000)
+AUDIT_MAX_ROWS = _bounded_env_int("AUDIT_MAX_ROWS", DEFAULTS["AUDIT_MAX_ROWS"], 1000, 5000000)
 # Retention for the durable alert projection.  Only alerts that are already
 # handled or hidden are pruned — the visible unhandled ones are the operator's
 # to-do queue and must survive.
-AUDIT_ALERT_MAX_ROWS = _bounded_env_int("AUDIT_ALERT_MAX_ROWS", 20000, 100, 5000000)
+AUDIT_ALERT_MAX_ROWS = _bounded_env_int("AUDIT_ALERT_MAX_ROWS", DEFAULTS["AUDIT_ALERT_MAX_ROWS"], 100, 5000000)
 # Viewer watch history retention in days (0 = keep forever).
-VIEWER_WATCH_RETENTION_DAYS = _bounded_env_int("VIEWER_WATCH_RETENTION_DAYS", 180, 0, 3650)
+VIEWER_WATCH_RETENTION_DAYS = _bounded_env_int(
+    "VIEWER_WATCH_RETENTION_DAYS",
+    DEFAULTS["VIEWER_WATCH_RETENTION_DAYS"],
+    0,
+    3650,
+)
 # 「日志保存时长」由管理员在后台设置：固定档位（0 = 不清理，永久保留）。
 # 档位而不是任意天数，是为了让「保存多久」在界面上是明确、可预期的一组选择。
 LOG_RETENTION_DAY_OPTIONS = (0, 1, 3, 7, 15, 30)
@@ -1357,7 +1361,10 @@ def _write_initial_password_file(password: str) -> bool:
     「首次初始化到下一次重启」这个窗口内存在。用 SCRCPYGATE_ADMIN_PASSWORD_FILE=false
     可以关闭。
     """
-    if os.environ.get("SCRCPYGATE_ADMIN_PASSWORD_FILE", "true").strip().lower() in ("0", "false", "no", "off"):
+    if _read_env_str(
+        "SCRCPYGATE_ADMIN_PASSWORD_FILE",
+        DEFAULTS["SCRCPYGATE_ADMIN_PASSWORD_FILE"],
+    ).lower() in ("0", "false", "no", "off"):
         return False
     path = storage_core.INITIAL_ADMIN_PASSWORD_FILE
     try:
@@ -1378,7 +1385,7 @@ def _write_initial_password_file(password: str) -> bool:
 
 def _generate_initial_password() -> str:
     _remove_initial_password_file()
-    configured = os.environ.get("INITIAL_ADMIN_PASSWORD", "").strip()
+    configured = _read_env_str("INITIAL_ADMIN_PASSWORD", DEFAULTS["INITIAL_ADMIN_PASSWORD"])
     if configured:
         error = validate_password(configured, "admin")
         if error:
@@ -1402,7 +1409,7 @@ def _generate_initial_password() -> str:
 def get_initial_admin_password_for_display(admin_created: bool = False) -> str:
     if not admin_created:
         return ""
-    password = os.environ.get("INITIAL_ADMIN_PASSWORD", "").strip()
+    password = _read_env_str("INITIAL_ADMIN_PASSWORD", DEFAULTS["INITIAL_ADMIN_PASSWORD"])
     if not password:
         return ""
     with db_connect() as conn:
@@ -3678,10 +3685,10 @@ session_token_hash = storage_core.session_token_hash
 
 # 单账户并发登录会话上限；0 = 不限制。超出的按创建时间从最旧开始淘汰，
 # 只在登录时计算一次，不产生任何每请求开销。
-MAX_SESSIONS_PER_USER = max(0, int(os.environ.get("MAX_SESSIONS_PER_USER", "5") or "5"))
+MAX_SESSIONS_PER_USER = max(0, _read_env_int("MAX_SESSIONS_PER_USER", DEFAULTS["MAX_SESSIONS_PER_USER"], minimum=0))
 
 # 会话列表里最多展示多少行（纯展示上限，避免管理员页面被大量会话拖慢）。
-SESSION_LIST_LIMIT = max(1, min(500, int(os.environ.get("SESSION_LIST_LIMIT", "200") or "200")))
+SESSION_LIST_LIMIT = _read_env_int("SESSION_LIST_LIMIT", DEFAULTS["SESSION_LIST_LIMIT"], minimum=1, maximum=500)
 
 # 会话行里记录的客户端信息长度上限（只用于展示，避免恶意头把行撑大）。
 SESSION_CLIENT_IP_MAX_LENGTH = 64

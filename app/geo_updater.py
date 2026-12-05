@@ -45,6 +45,8 @@ from pathlib import Path
 from collections import deque
 
 from . import geo_access, geo_credentials, geo_downloads, security, storage
+from .config import env_float as _read_env_float
+from .config_defaults import DEFAULTS
 
 log = logging.getLogger("webscrcpy.geo.updater")
 
@@ -227,7 +229,12 @@ def _source_ready() -> bool:
 
 
 def interval_seconds() -> float:
-    hours = security.env_int("GEO_UPDATE_INTERVAL_HOURS", int(DEFAULT_INTERVAL_HOURS), int(MIN_INTERVAL_HOURS), int(MAX_INTERVAL_HOURS))
+    hours = security.env_int(
+        "GEO_UPDATE_INTERVAL_HOURS",
+        int(DEFAULTS["GEO_UPDATE_INTERVAL_HOURS"]),
+        int(MIN_INTERVAL_HOURS),
+        int(MAX_INTERVAL_HOURS),
+    )
     saved = storage.get_setting(INTERVAL_SETTING, "")
     if str(saved).isdigit() and MIN_INTERVAL_HOURS <= int(saved) <= MAX_INTERVAL_HOURS:
         hours = int(saved)
@@ -275,16 +282,17 @@ def _verification_status(state: dict, credentials: dict) -> dict:
 
 
 def jitter_seconds() -> float:
-    raw = str(os.environ.get("GEO_UPDATE_JITTER_SECONDS", "") or "").strip()
-    try:
-        value = float(raw) if raw else DEFAULT_JITTER_SECONDS
-    except ValueError:
-        value = DEFAULT_JITTER_SECONDS
-    return max(0.0, min(6 * 3600.0, value))
+    value = _read_env_float(
+        "GEO_UPDATE_JITTER_SECONDS",
+        DEFAULTS["GEO_UPDATE_JITTER_SECONDS"],
+        minimum=0.0,
+        maximum=6 * 3600.0,
+    )
+    return value
 
 
 def enabled() -> bool:
-    return security.env_bool("GEO_UPDATE_ENABLED", True)
+    return security.env_bool("GEO_UPDATE_ENABLED", DEFAULTS["GEO_UPDATE_ENABLED"])
 
 
 def _state_path() -> Path:

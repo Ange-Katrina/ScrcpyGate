@@ -2,15 +2,11 @@ name: scrcpygate
 
 services:
   scrcpygate:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.12-alpine}
-        PIP_INDEX_URL: ${PIP_INDEX_URL:-}
-        # 本地构建读取源码 VERSION，避免复用旧部署的版本标记。
-    image: ${SCRCPYGATE_IMAGE:-scrcpygate:local}
+    image: ${SCRCPYGATE_IMAGE:-ghcr.io/ange-katrina/scrcpygate:dev}
     container_name: scrcpygate
+    env_file:
+      - path: .env
+        required: false
     restart: unless-stopped
     ports:
       # Keep the application private; terminate public TLS and WebSocket traffic at the WAF.
@@ -18,10 +14,12 @@ services:
       - "${WEB_SCRCPY_BIND:-127.0.0.1}:${WEB_SCRCPY_PORT:-5000}:5000"
     environment:
       WEB_SCRCPY_DATA_DIR: /app/data
+      WEB_SCRCPY_INTERNAL_BIND: 0.0.0.0
+      WEB_SCRCPY_INTERNAL_PORT: 5000
       # 镜像引用用于更新检查；产品版本优先读取镜像内的 VERSION。
       # SCRCPYGATE_IMAGE 由 compose 自身插值（可含 @sha256:digest），
       # SCRCPYGATE_VERSION 由 deploy.sh --update 写入 .env（tag 或 sha256-<前 12 位>）。
-      SCRCPYGATE_IMAGE: ${SCRCPYGATE_IMAGE:-scrcpygate:local}
+      SCRCPYGATE_IMAGE: ${SCRCPYGATE_IMAGE:-ghcr.io/ange-katrina/scrcpygate:dev}
       SCRCPYGATE_VERSION: ${SCRCPYGATE_VERSION:-}
       # Only used when creating the administrator. Without an explicit password,
       # the default recovery file is data/initial_admin_password.txt (0600).
@@ -38,6 +36,8 @@ services:
       TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-127.0.0.1,::1}
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-}
       ENABLE_API_DOCS: ${ENABLE_API_DOCS:-false}
+      MAX_SESSIONS_PER_USER: ${MAX_SESSIONS_PER_USER:-5}
+      SESSION_LIST_LIMIT: ${SESSION_LIST_LIMIT:-200}
       API_REQUEST_BODY_MAX_BYTES: ${API_REQUEST_BODY_MAX_BYTES:-1048576}
       REQUEST_BODY_IDLE_TIMEOUT_SECONDS: ${REQUEST_BODY_IDLE_TIMEOUT_SECONDS:-15}
       ALAS_UPSTREAM_RESPONSE_MAX_BYTES: ${ALAS_UPSTREAM_RESPONSE_MAX_BYTES:-16777216}

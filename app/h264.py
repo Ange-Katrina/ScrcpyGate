@@ -1,5 +1,7 @@
-import os
 from dataclasses import dataclass
+
+from .config import env_int as _read_env_int
+from .config_defaults import DEFAULTS
 
 
 H264_NAL_NON_IDR = 1
@@ -10,10 +12,13 @@ H264_NAL_PPS = 8
 H264_NAL_AUD = 9
 ANNEXB_START4 = b"\x00\x00\x00\x01"
 ANNEXB_START3 = b"\x00\x00\x01"
-RAW_MAX_NAL_BYTES = max(64 * 1024, int(os.environ.get("SCRCPY_RAW_MAX_NAL_BYTES", "8388608") or "8388608"))
+RAW_MAX_NAL_BYTES = max(
+    64 * 1024,
+    _read_env_int("SCRCPY_RAW_MAX_NAL_BYTES", DEFAULTS["SCRCPY_RAW_MAX_NAL_BYTES"]),
+)
 RAW_MAX_ACCESS_UNIT_BYTES = max(
     RAW_MAX_NAL_BYTES,
-    int(os.environ.get("SCRCPY_RAW_MAX_FRAME_BYTES", "16777216") or "16777216"),
+    _read_env_int("SCRCPY_RAW_MAX_FRAME_BYTES", DEFAULTS["SCRCPY_RAW_MAX_FRAME_BYTES"]),
 )
 FIRST_MB_SCAN_BYTES = 4096
 

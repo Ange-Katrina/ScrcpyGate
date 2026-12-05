@@ -46,11 +46,21 @@ cd ScrcpyGate
 | 路径 | 适用 | 起步命令 |
 | --- | --- | --- |
 | **[deploy.sh](#推荐-deploysh)** | 首次安装，以及希望被引导的主机 | `./deploy.sh --install` |
-| [Docker](#docker-用户-compose) | 你想自己管理 Compose 栈 | `docker compose up -d --build` |
-| [宿主网络 / USB](#特殊场景-宿主网络与-usb) | 复用宿主 adb server、USB 设备、特殊网络 | `docker compose -f compose.host.yaml up -d --build` |
+| [Docker](#docker-用户-compose) | 你想自己管理 Compose 栈 | `docker compose up -d --pull always` |
+| [宿主网络 / USB](#特殊场景-宿主网络与-usb) | 复用宿主 adb server、USB 设备、特殊网络 | `docker compose -f compose.host.yaml up -d --pull always` |
 | [开发](#开发-uvicorn) | 从源码直接跑 | `uvicorn app.main:app` |
 
 无论走哪条，跑的都是同一个镜像里的同一个 `app.main:app`。
+
+默认安装不要求完整 `.env`：应用参数由代码中的集中默认值提供，`.env` 只用于覆盖部署专属的值。
+两份 Compose 文件都通过可选 `env_file` 读取 `.env`，因此可直接启动一个未配置的实例。
+该写法要求 Docker Compose **2.24.0 或更新版本**，启动前可先检查：
+
+```sh
+docker compose version --short
+```
+
+旧版 Compose 不支持可选 `env_file`，`deploy.sh` 会在执行 Compose 操作前明确退出。
 
 ## 目录
 
@@ -76,7 +86,7 @@ cd ScrcpyGate
 | **账号、角色与权限** | 按用户授权设备，观看与控制分离，会话与到期处理，按角色配置工作台。 |
 | **可编排的工作台** | 管理员按角色决定：控制栏按钮、状态条功能块、一级/二级菜单布局、全屏行为开关。 |
 | **审计与通知** | 带哈希链的审计事件、告警与保留策略，应用内通知与观看历史。 |
-| **ALAS 集成** | 可选：嵌入式 ALAS 界面（带可见性策略边界）、出站网关（主机/CIDR 白名单）、加密令牌 —— 密钥文件放数据目录，**绝不写进 `.env`**。 |
+| **ALAS 集成** | 可选：嵌入式 ALAS 界面（带可见性策略边界）、出站网关（主机/CIDR 白名单）、加密令牌和每日保守自愈检查 —— 密钥文件放数据目录，**绝不写进 `.env`**。 |
 | **移动优先的前端** | 无打包器的多页静态前端：宫格视图、全屏投屏、边缘把手、触摸映射、中英 i18n。 |
 | **Docker 优先** | 多架构镜像（amd64 + arm64）、非 root、健康检查，compose 样例带 `cap_drop: ALL` 与 `no-new-privileges`。 |
 | **发布链路** | 镜像出厂前先试跑并扫描，推 GHCR 时带 provenance/SBOM，支持按 digest 部署并自动回滚。每周还会盯着上游 scrcpy：它发了新版就先出一个**未验证的 canary 镜像**，验证通过前 `latest` 不动。 |
@@ -136,7 +146,7 @@ cd ScrcpyGate
 1. 从 `.env.example` 生成 `.env`（或用 `--configure` 进入交互式向导）；
 2. 校验配置，并检查端口/容器冲突；
 3. 创建数据目录；
-4. 构建镜像，再复用 ALAS 令牌加密密钥，或为新数据生成密钥；
+4. 拉取发布的 `ghcr.io/ange-katrina/scrcpygate:dev` 镜像并固定运行 digest，再复用 ALAS 令牌加密密钥，或为新数据生成密钥；
 5. 修正数据目录属主，使其匹配容器用户（`uid 100` / `gid 101`）；
 6. 创建管理员账号并打印密码；
 7. 启动整套服务，并等待 `/healthz` 健康门通过。
@@ -251,7 +261,13 @@ cp .env.example .env
 # 否则启动即 PermissionError: /app/data/.init-db.lock 并反复重启。
 mkdir -p ./data && sudo chown -R 100:101 ./data
 
-docker compose up -d --build
+docker compose up -d --pull always
+```
+
+默认 `compose.yaml` 使用已发布镜像，不会隐式运行 BuildKit。首次安装会拉取配置的镜像，`deploy.sh` 会把实际运行 digest 与 `SCRCPYGATE_UPDATE_IMAGE` 分开保存。需要显式构建当前源码时，使用源码变体：
+
+```sh
+docker compose -f compose.build.yaml up -d --build
 ```
 
 有两件事安装脚本替你做了、而 Compose 不会：上面的数据目录属主，以及创建管理员账号。如果没设密码，
@@ -271,7 +287,7 @@ docker compose up -d --build
 （宿主 `adb devices` 已能看到 USB 直连的手机），或访问只在宿主 loopback 上监听的服务：
 
 ```sh
-docker compose -f compose.host.yaml up -d --build
+docker compose -f compose.host.yaml up -d --pull always
 ```
 
 它从 `compose.yaml` 继承整份服务定义，所以环境变量只有一处要维护。这个模式下没有端口映射：
@@ -303,7 +319,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 5000
 
 在画面上右击可返回或唤醒设备，中键点击可回到主页。**更多**还提供音量、电源键以及明确的关闭/点亮屏幕命令。**关闭设备屏幕**用于请求关闭实体屏幕并继续投屏，支持情况取决于设备。「指令已发送」只表示已传输，请确认设备实际响应。
 
-旋转按钮只改变本地画面；**更多 → 恢复自动方向**恢复自动适配，不修改 Android 的旋转设置。滚轮和触摸坐标随显示方向转换；切换方向或离开浏览器时，会在控制通道可用的情况下释放正在进行的手势。
+旋转按钮只改变本地画面；**更多 → 恢复自动方向**恢复自动适配，不修改 Android 的旋转设置。鼠标滚轮会按 scrcpy 滚动协议发送到 Android 画面，画面留白区域也能触发，且不会带动页面滚动；滚轮和触摸坐标随显示方向转换。切换方向或离开浏览器时，会在控制通道可用的情况下释放正在进行的手势。
 
 控制协议对应项目自带的 scrcpy **3.1** 服务端。参考上游[键盘说明](https://github.com/Genymobile/scrcpy/blob/v3.1/doc/keyboard.md)、[快捷操作](https://github.com/Genymobile/scrcpy/blob/v3.1/doc/shortcuts.md)与 [QtScrcpy FAQ](https://github.com/barry-ran/QtScrcpy/blob/dev/docs/FAQ.md)。ScrcpyGate 尚未提供 scrcpy 的 UHID/AOA 键盘模式。
 
@@ -317,7 +333,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 5000
 
 2.4.6 起，主画面区分设备加载中、此账户无设备绑定及设备服务异常；没有设备时隐藏开始观看按钮。底栏键盘保持固定名称，开关状态只跟随主动操作，不再随画面焦点闪变。侧栏收起与展开时，菜单图标保持水平位置，避免先居中再滑动。ALAS 作为核心功能保留一级入口，手机端收纳其他操作时也不会移入更多；推荐布局将其放在观看与控制之后，保留紧凑状态反馈。设备授权与键盘输入路径保持原有行为。
 
-2.5.0 起，底栏最外侧可见按钮自动匹配外框圆角，排序、隐藏和窄屏收纳后重新计算，中间按钮不变。投屏管理提供电脑／手机预览、功能搜索、位置选择、触屏上下排序、当前角色重置草稿、撤销和保存保护。ARM 模拟器菜单移除电源、息屏和亮屏操作；新增安卓通知栏、快捷设置和收起系统面板三个可选功能，默认不启用，可按角色加入菜单。新指令沿用严格 scrcpy 消息校验和原有控制权检查，保留已保存的自定义布局。
+2.6.1 起，工作台会保留最后一次有效的 ALAS 配置和状态。更新器重启或接口短暂中断时显示“更新中”，按钮不会变成不可用，接口恢复后自动继续轮询。2.6.0 起，鼠标滚轮使用 scrcpy 滚动线协议发送到 Android，并隔离页面滚动。网关新增每日 ALAS 健康检查，检查所有可发现配置；明确异常会自动重启，曾观察到运行后变为停止、空闲或未知的配置也会恢复。检查默认开启，启动 60 秒后首次执行，默认每 24 小时执行一次，可用 `ALAS_HEALTH_CHECK_*` 调整或关闭。2.5.2 起，应用部署参数使用集中代码默认值和可选 `.env` 覆盖，两份 Compose 入口无需完整模板即可启动；宿主端口与容器内部监听分离，管理员、密钥和 GEO 原有机制不变。2.5.1 起，默认安装使用已发布 `dev` 镜像并固定运行 digest，更新来源单独保留，同时提供 `compose.build.yaml` 与 `--build-from-source` 显式源码构建入口。2.5.0 起，底栏最外侧可见按钮自动匹配外框圆角，排序、隐藏和窄屏收纳后重新计算，中间按钮不变。投屏管理提供电脑／手机预览、功能搜索、位置选择、触屏上下排序、当前角色重置草稿、撤销和保存保护。ARM 模拟器菜单移除电源、息屏和亮屏操作；新增安卓通知栏、快捷设置和收起系统面板三个可选功能，默认不启用，可按角色加入菜单。新指令沿用严格 scrcpy 消息校验和原有控制权检查，保留已保存的自定义布局。
 
 ### 应用更新与 ALAS 定时更新
 
@@ -407,7 +423,7 @@ ALAS 保留自身 OnePush 推送；可在同页选择现有 ALAS 配置为模板
 | --- | --- |
 | `./deploy.sh --install` | 安装或更新，带健康门 |
 | `./deploy.sh --configure` / `--menu` | 交互式 `.env` 向导 / 管理菜单 |
-| `./deploy.sh --install-deps` / `--pull` / `--skip-build` | 安装 Docker + Compose、刷新基础镜像、复用已有的本地镜像 |
+| `./deploy.sh --install-deps` / `--build-from-source` / `--pull` / `--skip-build` | 安装依赖、显式选择源码构建、刷新源码基础镜像或复用 `scrcpygate:local` |
 | `./deploy.sh --start` / `--stop` / `--restart` / `--status` | 生命周期与状态 |
 | `./deploy.sh --logs [行数]` | 日志尾部 |
 | `./deploy.sh --check` / `--check-conflicts` / `--check-production` | 只读自检、端口/容器冲突检查、生产边界校验 |
@@ -470,7 +486,15 @@ docker exec -e SCRCPYGATE_SHOW_GENERATED_PASSWORD=true scrcpygate python -m app.
 
 ## 配置
 
-`.env.example` 记录了全部开关（由 `docker compose` 与 `deploy.sh` 读取，应用自身不读）。
+`.env.example` 是**可选的覆盖模板**，不要求逐项填写。未设置的应用参数使用代码默认值；
+宿主端口映射、数据目录和发布镜像等部署层值由 Compose 或脚本处理。
+模板中的源码构建参数只用于 `compose.build.yaml` 和显式 `--build-from-source`。
+
+完整的分层说明、反向代理最小配置和高级变量见
+[配置说明](docs/deployment/configuration.zh.md)。
+
+模板由 `docker compose` 与 `deploy.sh` 读取，应用自身仍不读取 `.env`。
+宿主环境中没有在 Compose `environment` 或 `env_file` 声明的变量不会自动进入容器。
 
 | 分组 | 变量 |
 | --- | --- |
@@ -479,7 +503,7 @@ docker exec -e SCRCPYGATE_SHOW_GENERATED_PASSWORD=true scrcpygate python -m app.
 | ADB 与设备 | `ADB_AUTOCONNECT`、`ADB_PATH`、`ADB_SERVER_SOCKET`、`ADB_HEARTBEAT_INTERVAL`、`ADB_ROTATION_RESTART_FALLBACK`、`ADB_ROTATION_POLL_INTERVAL`、`ADB_CONNECT_TIMEOUT` |
 | 流媒体 | `SCRCPY_STREAM_MODE`、`SCRCPY_SERVER_LOG_LEVEL`、`SCRCPY_I_FRAME_INTERVAL`、`VIDEO_QUEUE_*`、`SCRCPY_RAW_*` |
 | 日志与审计 | `LOG_*`、`AUDIT_*`、`VIEWER_WATCH_RETENTION_DAYS` |
-| ALAS（可选） | `ALAS_EMBED_ORIGIN`、`ALAS_ALLOWED_HOSTS`、`ALAS_ALLOWED_CIDRS`、`ALAS_POLICY_*`、`ALAS_TOKEN_*` |
+| ALAS（可选） | `ALAS_EMBED_ORIGIN`、`ALAS_ALLOWED_HOSTS`、`ALAS_ALLOWED_CIDRS`、`ALAS_POLICY_*`、`ALAS_TOKEN_*`、`ALAS_HEALTH_CHECK_*` |
 | 通知推送（可选） | `NOTIFICATION_ALLOWED_HOSTS`（允许访问的私有主机名或 IP） |
 | 镜像与构建 | `SCRCPYGATE_IMAGE`、`PYTHON_IMAGE`、`PIP_INDEX_URL` |
 

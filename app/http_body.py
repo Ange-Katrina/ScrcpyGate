@@ -3,21 +3,19 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from collections.abc import AsyncIterator
+
+from .config import env_int
+from .config_defaults import DEFAULTS
 
 
 def _bounded_env_int(name: str, default: int, minimum: int, maximum: int) -> int:
-    try:
-        value = int(os.environ.get(name, str(default)) or default)
-    except (TypeError, ValueError):
-        value = default
-    return max(minimum, min(value, maximum))
+    return env_int(name, default, minimum=minimum, maximum=maximum)
 
 
 REQUEST_BODY_IDLE_TIMEOUT_SECONDS = _bounded_env_int(
     "REQUEST_BODY_IDLE_TIMEOUT_SECONDS",
-    15,
+    DEFAULTS["REQUEST_BODY_IDLE_TIMEOUT_SECONDS"],
     1,
     300,
 )

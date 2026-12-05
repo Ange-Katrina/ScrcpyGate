@@ -17,7 +17,8 @@ from fastapi import FastAPI
 
 from . import security, storage
 from . import alas_visibility
-from .access_log import AccessLogWriter, QUEUE_MAX as ACCESS_QUEUE_MAX
+from .config_defaults import DEFAULTS
+from .access_log import AccessLogWriter
 from . import access_gate, geo_access, geo_updater
 from .account_access import account_expiration_monitor
 from .adb_monitor import adb_monitor
@@ -26,6 +27,7 @@ from .logging_config import log_event
 from .mirror_manager import manager
 from .mirror_runtime import VIEWER_DISCONNECT_GRACE
 from .services.alas_expiry_guard import stop_expired_user_alas
+from .services.alas_health_guard import health_check_loop
 from .services.push_service import push_loop
 
 
@@ -44,6 +46,9 @@ class RuntimeState:
     mirror_autostop_task: asyncio.Task | None = None
     account_expiration_task: asyncio.Task | None = None
     push_task: asyncio.Task | None = None
+    alas_health_task: asyncio.Task | None = None
+    alas_health_status: dict[str, str] = field(default_factory=dict)
+    alas_health_last_result: dict[str, Any] = field(default_factory=dict)
     alas_status_cache: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = field(default_factory=dict)
     alas_status_cache_ttl: int = ALAS_STATUS_CACHE_TTL_SECONDS
     alas_status_cache_max_entries: int = ALAS_STATUS_CACHE_MAX_ENTRIES
@@ -240,6 +245,7 @@ async def lifespan(app: FastAPI):
     autostop_loop = overrides.get("mirror_autostop_loop", mirror_autostop_loop)
     expiration_monitor = overrides.get("account_expiration_monitor", account_expiration_monitor)
     revoke_expired = overrides.get("revoke_expired_access_with_audit", revoke_expired_access_with_audit)
+    alas_health_loop_factory = overrides.get("alas_health_loop", health_check_loop)
     log.info("APP_STARTUP")
     storage.init_db()
     # 登录保护：读取管理后台保存的安全机制配置（未设置项回落环境变量默认值）。
@@ -250,14 +256,19 @@ async def lifespan(app: FastAPI):
     alas_visibility.load_visibility_rules()
     dispatcher = dispatcher_factory(
         persist_audit_event_checked,
-        maxsize=security.env_int("AUDIT_QUEUE_SIZE", 512, 16, 65536),
+        maxsize=security.env_int("AUDIT_QUEUE_SIZE", DEFAULTS["AUDIT_QUEUE_SIZE"], 16, 65536),
     )
     state.audit_dispatcher = dispatcher
     access_writer_factory = overrides.get("AccessLogWriter", AccessLogWriter)
     access_writer = access_writer_factory(
         persist_access_batch_checked,
         on_drops=persist_access_drops,
-        maxsize=security.env_int("ACCESS_LOG_QUEUE_SIZE", ACCESS_QUEUE_MAX, 64, 65536),
+        maxsize=security.env_int(
+            "ACCESS_LOG_QUEUE_SIZE",
+            DEFAULTS["ACCESS_LOG_QUEUE_SIZE"],
+            64,
+            65536,
+        ),
     )
     state.access_writer = access_writer
     # 地域限制（GEO）：把求值器注册进网关，并让访问记录能带上国家码/库版本。
@@ -299,6 +310,7 @@ async def lifespan(app: FastAPI):
             expiration_monitor(revoke_expired, maintenance=_run_storage_maintenance)
         )
         state.push_task = asyncio.create_task(push_loop())
+        state.alas_health_task = asyncio.create_task(alas_health_loop_factory(state))
         yield
     except BaseException as exc:
         primary_error = exc
@@ -309,10 +321,12 @@ async def lifespan(app: FastAPI):
             ("mirror_autostop", state.mirror_autostop_task),
             ("account_expiration", state.account_expiration_task),
             ("push", state.push_task),
+            ("alas_health", state.alas_health_task),
         )
         state.mirror_autostop_task = None
         state.account_expiration_task = None
         state.push_task = None
+        state.alas_health_task = None
         for component, task in tasks:
             if task is None:
                 continue

@@ -15,9 +15,14 @@ from datetime import datetime, timezone
 from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
 from pathlib import Path
 
+from .config import env_bool as _read_env_bool
+from .config import env_int as _read_env_int
+from .config import env_str as _read_env_str
+from .config_defaults import DEFAULTS
+
 
 SERVICE_NAME = "scrcpygate"
-DATA_DIR = Path(os.environ.get("WEB_SCRCPY_DATA_DIR", "data"))
+DATA_DIR = Path(_read_env_str("WEB_SCRCPY_DATA_DIR", DEFAULTS["WEB_SCRCPY_DATA_DIR"]) or DEFAULTS["WEB_SCRCPY_DATA_DIR"])
 LOG_FILE = DATA_DIR / "webscrcpy.log"
 SENSITIVE_PROTOCOL_LOGGERS = (
     "uvicorn",
@@ -250,23 +255,19 @@ _atexit_registered = False
 
 
 def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
-    try:
-        value = int(os.environ.get(name, str(default)) or default)
-    except (TypeError, ValueError, OverflowError):
-        value = default
-    return max(minimum, min(value, maximum))
+    return _read_env_int(name, default, minimum=minimum, maximum=maximum)
 
 
 def _env_bool(name: str, default: bool) -> bool:
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
+    return _read_env_bool(name, default)
 
 
 def _refresh_paths() -> None:
     global DATA_DIR, LOG_FILE
-    DATA_DIR = Path(os.environ.get("WEB_SCRCPY_DATA_DIR", "data"))
+    DATA_DIR = Path(
+        _read_env_str("WEB_SCRCPY_DATA_DIR", DEFAULTS["WEB_SCRCPY_DATA_DIR"])
+        or DEFAULTS["WEB_SCRCPY_DATA_DIR"]
+    )
     LOG_FILE = DATA_DIR / "webscrcpy.log"
 
 
@@ -670,19 +671,19 @@ def _protect_protocol_logs() -> None:
 
 
 def _configuration_values() -> tuple:
-    level_name = os.environ.get("LOG_LEVEL", "INFO").strip().upper() or "INFO"
+    level_name = _read_env_str("LOG_LEVEL", DEFAULTS["LOG_LEVEL"]).upper() or DEFAULTS["LOG_LEVEL"]
     level = getattr(logging, level_name, logging.INFO)
-    output_format = os.environ.get("LOG_FORMAT", "json").strip().lower()
+    output_format = _read_env_str("LOG_FORMAT", DEFAULTS["LOG_FORMAT"]).lower()
     if output_format not in {"json", "text"}:
         output_format = "json"
     return (
         str(LOG_FILE.resolve()),
         level,
         output_format,
-        _env_int("LOG_QUEUE_SIZE", 2048, 128, 65536),
-        _env_int("LOG_MAX_BYTES", 5 * 1024 * 1024, 256 * 1024, 1024 * 1024 * 1024),
-        _env_int("LOG_BACKUP_COUNT", 5, 1, 50),
-        _env_bool("LOG_FILE_ENABLED", True),
+        _env_int("LOG_QUEUE_SIZE", DEFAULTS["LOG_QUEUE_SIZE"], 128, 65536),
+        _env_int("LOG_MAX_BYTES", DEFAULTS["LOG_MAX_BYTES"], 256 * 1024, 1024 * 1024 * 1024),
+        _env_int("LOG_BACKUP_COUNT", DEFAULTS["LOG_BACKUP_COUNT"], 1, 50),
+        _env_bool("LOG_FILE_ENABLED", DEFAULTS["LOG_FILE_ENABLED"]),
     )
 
 
@@ -935,7 +936,12 @@ def _tail_log_snapshot(max_lines: int = 300) -> tuple[list[str], str, dict[str, 
             "line_limit_hit": False,
             "partial_first_line": False,
         }
-    max_read = _env_int("LOG_TAIL_MAX_BYTES", 2 * 1024 * 1024, 64 * 1024, 16 * 1024 * 1024)
+    max_read = _env_int(
+        "LOG_TAIL_MAX_BYTES",
+        DEFAULTS["LOG_TAIL_MAX_BYTES"],
+        64 * 1024,
+        16 * 1024 * 1024,
+    )
     block_size = 65536
     # Keep chunks in reverse file order while scanning.  Repeatedly prepending
     # bytes (`chunk + data`) copies the whole accumulated tail on every read;

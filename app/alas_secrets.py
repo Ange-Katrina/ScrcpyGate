@@ -13,6 +13,9 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from .config import env_str
+from .config_defaults import DEFAULTS
+
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
@@ -69,7 +72,7 @@ def _token_key_file_path() -> Path:
     configured = os.environ.get(TOKEN_KEY_FILE_ENV, "").strip()
     if configured:
         return Path(configured).expanduser()
-    data_dir = os.environ.get("WEB_SCRCPY_DATA_DIR", "data").strip() or "data"
+    data_dir = env_str("WEB_SCRCPY_DATA_DIR", DEFAULTS["WEB_SCRCPY_DATA_DIR"]) or DEFAULTS["WEB_SCRCPY_DATA_DIR"]
     return Path(data_dir).expanduser() / TOKEN_KEY_FILE_NAME
 
 
@@ -126,7 +129,10 @@ def _restrict_key_file(path: Path) -> None:
 
 
 def _check_database_before_key_creation() -> None:
-    database = Path(os.environ.get("WEB_SCRCPY_DATA_DIR", "data") or "data") / "webscrcpy.db"
+    database = Path(
+        env_str("WEB_SCRCPY_DATA_DIR", DEFAULTS["WEB_SCRCPY_DATA_DIR"])
+        or DEFAULTS["WEB_SCRCPY_DATA_DIR"]
+    ) / "webscrcpy.db"
     if database.is_symlink():
         raise AlasTokenError("database must not be a symlink during key provisioning")
     if not database.exists():

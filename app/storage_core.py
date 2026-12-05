@@ -14,8 +14,11 @@ import threading
 from functools import lru_cache
 from pathlib import Path
 
+from .config import env_str
+from .config_defaults import DEFAULTS
 
-DATA_DIR = Path(os.environ.get("WEB_SCRCPY_DATA_DIR", "data"))
+
+DATA_DIR = Path(env_str("WEB_SCRCPY_DATA_DIR", DEFAULTS["WEB_SCRCPY_DATA_DIR"]) or DEFAULTS["WEB_SCRCPY_DATA_DIR"])
 DB_PATH = DATA_DIR / "webscrcpy.db"
 INITIAL_ADMIN_PASSWORD_FILE = DATA_DIR / "initial_admin_password.txt"
 LEGACY_USERS_FILE = DATA_DIR / "users.json"

@@ -555,7 +555,14 @@ document.addEventListener('DOMContentLoaded',function(){
       /* ALAS「异常」家族：运行出错、已断开、不可达、连接超时。顶部状态点、面板状态胶囊
          与底部工具栏按钮共用这一份判定，避免再次出现「上面点红、下面按钮灰」的不一致。 */
       var ALAS_FAULT_STATES=['error','disconnected','unreachable','timeout','unknown','invalid_config'];
-      function alasStateIsFault(state){ return ALAS_FAULT_STATES.indexOf(String(state==null?'':state))>=0; }
+      var ALAS_TRANSIENT_STATES=['loading','starting','stopping','restarting','updating','update','maintenance','installing'];
+      function alasStateKey(state){ return String(state==null?'':state).trim().toLowerCase(); }
+      function alasStateIsFault(state){ return ALAS_FAULT_STATES.indexOf(alasStateKey(state))>=0; }
+      function alasStateIsTransient(state){ return ALAS_TRANSIENT_STATES.indexOf(alasStateKey(state))>=0; }
+      function alasStateClass(state){
+        var key=alasStateKey(state);
+        return key==='running'?'running':(alasStateIsTransient(key)?'updating':(alasStateIsFault(key)?'error':'stopped'));
+      }
       function renderAlasPill(configName,state){
         var block=document.getElementById('mirror-alas-status-block');
         var sep=document.getElementById('mirror-alas-sep');
@@ -3509,6 +3516,9 @@ document.addEventListener('DOMContentLoaded',function(){
       var apBusy=false;
       var apConfig=null;
       var apStateData={ state:'idle', label:'未运行', detail:'选择配置后查看运行状态', stopReason:null };
+      var apTransientUntil=0;
+      var apLastKnownDevice='';
+      var apLastKnownState='unknown';
       var apSyncSeq=0;
       var apStatusSeq=0;
       var apStatusPending=null;
@@ -5169,6 +5179,7 @@ document.addEventListener('DOMContentLoaded',function(){
         }
       }
       function apStateText(state){
+        if(alasStateIsTransient(state)) return '更新中';
         var labels={ running:'运行中', error:'异常', unbound:'未绑定', stopped:'已停止', idle:'已停止', loading:'检查中', disabled:'已禁用', unconfigured:'未配置', disconnected:'已断开', unreachable:'不可达', timeout:'连接超时', invalid_config:'配置无效', unknown:'未检查' };
         return labels[state]||'未检查';
       }
@@ -5177,7 +5188,7 @@ document.addEventListener('DOMContentLoaded',function(){
         var state=String(apStateData&&apStateData.state||'unknown');
         var failed=alasStateIsFault(state);
         apBottomToggle.disabled=!apCanToggle();
-        apBottomToggle.setAttribute('aria-busy',String(apBusy||state==='loading'));
+        apBottomToggle.setAttribute('aria-busy',String(apBusy||state==='loading'||alasStateIsTransient(state)));
         apBottomToggle.setAttribute('data-state',state);
         setDockTogglePressed(apBottomToggle,state==='running');
         apBottomToggle.classList.toggle('is-active',state==='running');
@@ -5202,7 +5213,7 @@ document.addEventListener('DOMContentLoaded',function(){
         }
         apConfigName.textContent=c.name;
         apConfigTask.textContent=c.task||'自动化任务';
-        var stateCls=apStateData.state==='running'?'running':(alasStateIsFault(apStateData.state)?'error':'stopped');
+        var stateCls=alasStateClass(apStateData.state);
         var stateTxt=apStateText(apStateData.state);
         apConfigChip.textContent=tr(stateTxt);
         apConfigChip.className='ap-config-state '+stateCls;
@@ -5212,22 +5223,22 @@ document.addEventListener('DOMContentLoaded',function(){
         var cfg=apSelectedConfig();
         apState.setAttribute('data-state',s.state);
         apStateLabel.textContent=tr(apStateText(s.state));
-        var detailFallback={ running:'配置正在运行', stopped:'当前未运行', idle:'当前未运行', loading:'正在获取当前设备状态', disabled:'ALAS 服务已禁用', unconfigured:'ALAS Runtime 未配置', disconnected:'ALAS Runtime 已断开', unreachable:'ALAS Runtime 不可达', timeout:'ALAS Runtime 连接超时', invalid_config:'ALAS 配置无效', unknown:'ALAS 状态未检查', unbound:'该设备未绑定 ALAS 配置' };
+        var detailFallback={ running:'配置正在运行', stopped:'当前未运行', idle:'当前未运行', loading:'正在获取当前设备状态', starting:'ALAS 正在启动', stopping:'ALAS 正在停止', restarting:'ALAS 正在重启', updating:'ALAS 正在更新或重启，完成后会自动恢复', update:'ALAS 正在更新或重启，完成后会自动恢复', maintenance:'ALAS 正在维护，完成后会自动恢复', installing:'ALAS 正在安装更新，完成后会自动恢复', disabled:'ALAS 服务已禁用', unconfigured:'ALAS Runtime 未配置', disconnected:'ALAS Runtime 已断开', unreachable:'ALAS Runtime 不可达', timeout:'ALAS Runtime 连接超时', invalid_config:'ALAS 配置无效', unknown:'ALAS 状态未检查', unbound:'该设备未绑定 ALAS 配置' };
         var stateDetail=s.detail||detailFallback[s.state]||'ALAS 状态已加载';
         apStateDetail.textContent=stateDetail+(s.stopReason?(' · '+s.stopReason):'');
         apRefresh.disabled=apBusy;
         apToggle.disabled=!apCanToggle();
-        apToggle.setAttribute('aria-busy',String(apBusy||s.state==='loading'));
+        apToggle.setAttribute('aria-busy',String(apBusy||s.state==='loading'||alasStateIsTransient(s.state)));
         apToggle.classList.toggle('ap-btn-danger',!!(cfg&&s.state==='running'));
         apToggleLabel.textContent=tr(apToggleText());
         var icon=apToggle.querySelector('[data-lucide]');
         if(icon){
-          icon.setAttribute('data-lucide',s.state==='running'?'square':(s.state==='error'?'rotate-cw':'play'));
+          icon.setAttribute('data-lucide',s.state==='running'?'square':(alasStateIsTransient(s.state)?'loader-circle':(s.state==='error'?'rotate-cw':'play')));
         }
         if(window.lucide) lucide.createIcons();
         if(cfg){
           apConfigChip.textContent=tr(apStateText(s.state));
-          apConfigChip.className='ap-config-state '+(s.state==='running'?'running':(alasStateIsFault(s.state)?'error':'stopped'));
+          apConfigChip.className='ap-config-state '+alasStateClass(s.state);
         }
         apOpenLink.classList.toggle('disabled',!cfg);
         if(cfg && apDevice()) {
@@ -5253,6 +5264,7 @@ document.addEventListener('DOMContentLoaded',function(){
         var state=apStateData.state;
         if(apBusy) return '正在执行…';
         if(state==='loading') return '检查中';
+        if(alasStateIsTransient(state)) return 'ALAS 更新中';
         if(!apConfig) return state==='unbound'?'ALAS 未绑定':'ALAS '+apStateText(state);
         if(state==='running') return '停止 ALAS';
         if(state==='error') return '重启 ALAS';
@@ -5266,7 +5278,7 @@ document.addEventListener('DOMContentLoaded',function(){
       function apSchedulePolling(){
         apStopPolling();
         if(apPageHidden||document.hidden||workbenchAlasVisible===false||!apDevice()) return;
-        apPollTimer=window.setTimeout(apRefreshStatus,AP_POLL_MS);
+        apPollTimer=window.setTimeout(apRefreshStatus,alasStateIsTransient(apStateData.state)?2000:AP_POLL_MS);
       }
       function apRefreshStatus(){
         apStopPolling();
@@ -5277,6 +5289,11 @@ document.addEventListener('DOMContentLoaded',function(){
       function apLoadConfigs(force){
         var deviceId=apDevice();
         if(!deviceId||workbenchAlasVisible===false) return Promise.resolve(null);
+        if(apLastKnownDevice!==deviceId){
+          apLastKnownDevice=deviceId;
+          apLastKnownState='unknown';
+          apTransientUntil=0;
+        }
         var cached=apCache[deviceId];
         if(!force&&cached&&cached.promise&&cached.seq===apSyncSeq) return cached.promise;
         if(!force&&cached&&!cached.promise&&Date.now()-cached.at<AP_CACHE_TTL){
@@ -5317,12 +5334,22 @@ document.addEventListener('DOMContentLoaded',function(){
           return apLoadStatus({force:true});
         }).catch(function(error){
           if(seq===apSyncSeq&&deviceId===apDevice()){
-            delete apCache[deviceId];
-            apConfig=null;
-            apStateData={ state:'unreachable', detail:apiErrorText(error), stopReason:null };
+            var previousConfig=apConfig;
+            var previousState=alasStateKey(apLastKnownState);
+            var transient=!!previousConfig && (Date.now()<apTransientUntil || ['running','starting','stopping','restarting','updating','update'].indexOf(previousState)>=0);
+            if(transient){
+              apTransientUntil=Date.now()+30000;
+              apConfig=previousConfig;
+              apCache[deviceId]={ at:Date.now(), config:previousConfig };
+              apStateData={ state:'updating', detail:'ALAS 正在更新或重启，完成后会自动恢复', stopReason:null };
+            }else{
+              delete apCache[deviceId];
+              apConfig=null;
+              apStateData={ state:'unreachable', detail:apiErrorText(error), stopReason:null };
+            }
             apRenderConfig();
             apRenderState();
-            apSetStatus('ALAS 配置不可用 · '+apiErrorText(error),'error');
+            apSetStatus(transient?'ALAS 更新中 · 稍后自动恢复':'ALAS 配置不可用 · '+apiErrorText(error),transient?'busy':'error');
           }
           return null;
         }).then(function(result){
@@ -5356,17 +5383,32 @@ document.addEventListener('DOMContentLoaded',function(){
           if(!current()) return null;
           var d=payload&&(payload.data&&typeof payload.data==='object'?payload.data:payload)||{};
           var state=String(d.state||d.status||'unknown').toLowerCase();
+          if(alasStateIsTransient(state)) apTransientUntil=Date.now()+30000;
+          else if(state==='running') apTransientUntil=0;
+          if(state!=='unknown'&&!alasStateIsTransient(state)&&state!=='unreachable'&&state!=='disconnected') apLastKnownState=state;
           apStateData={ state:state, detail:String(d.detail||d.message||''), stopReason:d.stopReason||d.stop_reason||null };
           if(typeof d.can_run==='boolean') cfg.can_run=d.can_run;
           apRenderState();
           var failed=alasStateIsFault(state)||state==='unknown';
+          var transientState=alasStateIsTransient(state);
+          if(transientState){
+            if(!silent) apSetStatus('ALAS 更新中 · 稍后自动恢复','busy');
+            return payload;
+          }
           if(!silent) apSetStatus(failed?'状态获取失败':'ALAS 状态已同步',failed?'error':'');
           return failed?null:payload;
         }).catch(function(error){
           if(current()){
-            apStateData={ state:error&&error.code==='TIMEOUT'?'timeout':'unreachable', detail:apiErrorText(error), stopReason:null };
+            var previousState=alasStateKey(apLastKnownState||apStateData.state);
+            var transient=Date.now()<apTransientUntil || ['running','starting','stopping','restarting','updating','update'].indexOf(previousState)>=0;
+            if(transient){
+              apTransientUntil=Date.now()+30000;
+              apStateData={ state:'updating', detail:'ALAS 正在更新或重启，完成后会自动恢复', stopReason:null };
+            }else{
+              apStateData={ state:error&&error.code==='TIMEOUT'?'timeout':'unreachable', detail:apiErrorText(error), stopReason:null };
+            }
             apRenderState();
-            if(!silent) apSetStatus('状态获取失败 · '+apiErrorText(error),'error');
+            if(!silent) apSetStatus(transient?'ALAS 更新中 · 稍后自动恢复':'状态获取失败 · '+apiErrorText(error),transient?'busy':'error');
           }
           return null;
         }).then(function(result){

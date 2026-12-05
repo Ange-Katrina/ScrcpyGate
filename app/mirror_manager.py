@@ -6,8 +6,6 @@ import asyncio
 import inspect
 import json
 import logging
-import math
-import os
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -17,6 +15,8 @@ from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
 from . import storage
+from .config import env_float as _read_env_float
+from .config_defaults import DEFAULTS
 from .devices import public_adb_payload, public_lock_payload, session_payload, sessions_payload
 from .mirror_runtime import (
     VIEWER_DISCONNECT_GRACE,
@@ -31,13 +31,10 @@ log = logging.getLogger("webscrcpy.mirror")
 
 def _event_session_recheck_seconds() -> float:
     """Parse the event-session check interval without making startup fragile."""
-    raw_value = os.environ.get("EVENT_SESSION_RECHECK_SECONDS", "10")
-    try:
-        value = float(raw_value or "10")
-    except (TypeError, ValueError):
-        return 10.0
-    if not math.isfinite(value):
-        return 10.0
+    value = _read_env_float(
+        "EVENT_SESSION_RECHECK_SECONDS",
+        DEFAULTS["EVENT_SESSION_RECHECK_SECONDS"],
+    )
     return min(60.0, max(2.0, value))
 
 
