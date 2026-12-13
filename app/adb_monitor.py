@@ -224,13 +224,14 @@ class AdbDeviceMonitor:
                 ):
                     return dict(current)
 
-                if force or current.get("state") != "online":
+                # Keep the last completed probe visible during periodic retries.
+                if not current.get("last_checked_at") or current.get("state") == "disabled":
                     self._set_status(device_id, "checking", ok=False, detail="checking network and adb state")
                 try:
                     result = await asyncio.to_thread(self._probe, device_id, address)
                 except Exception as exc:
                     log.exception("ADB_PROBE_ERROR device=%s", device_id)
-                    result = {"ok": False, "state": "unknown", "detail": str(exc)}
+                    result = {"ok": False, "state": "check-fail", "detail": str(exc)}
                 if (
                     device_id in self._retired_devices
                     or generation != self._generations.get(device_id, 0)

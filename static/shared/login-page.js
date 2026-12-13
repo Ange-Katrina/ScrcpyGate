@@ -209,6 +209,8 @@
             var submit = document.getElementById('login-submit');
             var name = username ? username.value.trim() : '';
             var secret = password ? password.value : '';
+            var remember = document.getElementById('login-remember');
+            var keepLogin = !!(remember && remember.checked);
             var loginAccepted = false;
             if (!name || !secret) {
                 if (error) { error.textContent = '请输入用户名和密码'; error.style.display = ''; }
@@ -237,7 +239,7 @@
             submit.textContent = '登录中…';
 
             function attempt(proofPayload) {
-                return window.ScrcpyGateApi.post('auth.login', { body: { username: name, password: secret, proof: proofPayload } });
+                return window.ScrcpyGateApi.post('auth.login', { body: { username: name, password: secret, remember: keepLogin, proof: proofPayload } });
             }
 
             submitted = true;
@@ -247,7 +249,16 @@
                     // a Secure cookie on a direct HTTP test URL. Verify the session before
                     // navigating so the user gets an actionable error instead of a redirect loop.
                     loginAccepted = true;
-                    return window.ScrcpyGateApi.get('session.current').then(function () { return login; });
+                    return window.ScrcpyGateApi.get('session.current').then(function (current) {
+                        if (!current || !current.user || !login || !login.user ||
+                            login.user.username !== name || current.user.username !== name ||
+                            !login.csrf_token || current.csrf_token !== login.csrf_token) {
+                            var mismatch = new Error('Session changed');
+                            mismatch.code = 'SESSION_CHANGED';
+                            throw mismatch;
+                        }
+                        return current;
+                    });
                 })
                 .then(function (login) {
                     var user = login && login.user || {};
@@ -289,6 +300,13 @@
                         invalidateProof();
                         if (payload && payload.captcha_required === false) unarmCaptcha();
                         else armCaptcha();
+                    } else if (loginAccepted && (!status || (err && err.code === 'SESSION_CHANGED'))) {
+                        if (error) {
+                            error.textContent = err && err.code === 'SESSION_CHANGED'
+                                ? t('登录账户或会话已变化，请重新登录')
+                                : t('暂时无法确认登录状态，请检查网络后刷新');
+                            error.style.display = '';
+                        }
                     } else if (loginAccepted) {
                         if (error) {
                             error.textContent = status === 401 && window.location.protocol === 'http:'

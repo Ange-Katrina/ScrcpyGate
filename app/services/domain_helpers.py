@@ -234,10 +234,11 @@ def fullscreen_video_options(username: str) -> tuple[dict, str]:
     return options, profile_id
 
 
-def set_session_cookie(response: Response, sid: str) -> None:
+def set_session_cookie(response: Response, sid: str, *, max_age: int | None = None) -> None:
     response.set_cookie(
         security.SESSION_COOKIE,
         sid,
+        max_age=max_age,
         httponly=True,
         secure=security.secure_cookie_enabled(),
         samesite="strict",

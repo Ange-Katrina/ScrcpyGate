@@ -271,8 +271,8 @@ docker compose -f compose.build.yaml up -d --build
 ```
 
 有两件事安装脚本替你做了、而 Compose 不会：上面的数据目录属主，以及创建管理员账号。如果没设密码，
-应用会把生成的密码写进 `./data/initial_admin_password.txt`（权限 `0600`，下次启动即删除），
-不会再把你锁在外面 —— 见[高级与故障恢复](#高级与故障恢复)。
+应用会把生成的密码写进 `./data/initial_admin_password.txt`（权限 `0600`，重启保留，改密或重置后删除，满 24 小时后在启动或定期维护时清理），
+请及时修改密码。清理仅移除明文文件，账号密码仍有效。已有管理员不会被 `INITIAL_ADMIN_PASSWORD` 覆盖，遗失密码请见[高级与故障恢复](#高级与故障恢复)。
 
 容器入口会为新数据或尚未加密的数据配置 ALAS 密钥，复用已有密钥。
 数据库含加密 Token 却缺失密钥时，不生成替代密钥；请恢复匹配密钥，核心服务仍可启动并显示 ALAS 告警。
@@ -319,7 +319,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 5000
 
 在画面上右击可返回或唤醒设备，中键点击可回到主页。**更多**还提供音量、电源键以及明确的关闭/点亮屏幕命令。**关闭设备屏幕**用于请求关闭实体屏幕并继续投屏，支持情况取决于设备。「指令已发送」只表示已传输，请确认设备实际响应。
 
-旋转按钮只改变本地画面；**更多 → 恢复自动方向**恢复自动适配，不修改 Android 的旋转设置。鼠标滚轮会按 scrcpy 滚动协议发送到 Android 画面，画面留白区域也能触发，且不会带动页面滚动；滚轮和触摸坐标随显示方向转换。切换方向或离开浏览器时，会在控制通道可用的情况下释放正在进行的手势。
+旋转按钮只改变本地画面；**更多 → 恢复自动方向**恢复自动适配，不修改 Android 的旋转设置。获取控制后，首次上下滚动会通过 ADB 检查前台窗口，结果短暂缓存。仅识别到碧蓝航线时模拟手指滑动，其他应用或识别失败时使用原生滚轮。按住 Alt 可强制使用原生滚轮，Ctrl + 滚轮保留浏览器缩放。滚轮和触摸坐标随显示方向转换。切换方向或离开浏览器时，会在控制通道可用的情况下释放正在进行的手势。
 
 控制协议对应项目自带的 scrcpy **3.1** 服务端。参考上游[键盘说明](https://github.com/Genymobile/scrcpy/blob/v3.1/doc/keyboard.md)、[快捷操作](https://github.com/Genymobile/scrcpy/blob/v3.1/doc/shortcuts.md)与 [QtScrcpy FAQ](https://github.com/barry-ran/QtScrcpy/blob/dev/docs/FAQ.md)。ScrcpyGate 尚未提供 scrcpy 的 UHID/AOA 键盘模式。
 
@@ -380,12 +380,16 @@ CI/CD 验证 amd64 和 arm64 镜像后发布到 GHCR，服务器手动部署。
 [版本号规范](docs/contributing/versioning.zh.md)。
 全部页面的层级、标签、切换和响应式约定见 [界面布局规范](docs/contributing/ui-layout.zh.md)。
 
+在「用户与权限」中，新增用户时可同时授权设备并绑定 ALAS 配置。点击卡片查看详情，点击右上角铅笔编辑账户和权限。
+
 管理员可在「通知推送」配置 ScrcpyGate 的 OnePush `custom` Webhook 或 go-cqhttp/NapCat 接口。
 用户详情中的 QQ 可选；留空不外推。设备从在线转离线、账户进入提前提醒窗口或到期时，
 服务端按用户定向发送，并按事件去重、失败退避重试。Webhook 正文是 JSON 模板，可用
 `{event}`、`{username}`、`{qq}`、`{device}`、`{title}`、`{message}`、`{expires_at}`、`{days}`。
 接口地址、令牌、请求头和模板加密保存，不在读取接口回显。公开地址须使用 HTTPS；
 私有地址需在 `NOTIFICATION_ALLOWED_HOSTS` 中列出准确主机名。测试发送由管理员手动触发。
+保存渠道后即可预览设备离线、账户到期等示例并手动测试，无需开启自动推送。
+测试不计入投递记录。自定义 Webhook 需在模板值中引用 `{qq}` 才能收到所选 QQ 号。
 ALAS 保留自身 OnePush 推送；可在同页选择现有 ALAS 配置为模板及 QQ 字段路径，
 绑定配置时只替换该字段。修改 QQ 会同步已有托管配置，清空 QQ 会移除可修改的托管收件人。
 已有手工推送或运行中的配置不会被覆盖，写入结果会提示管理员。
@@ -455,7 +459,7 @@ sh tools/deploy_release.sh \
 ## 高级与故障恢复
 
 **忘记管理员密码。** 创建管理员账号时如果没设密码，生成的密码会被写进
-`data/initial_admin_password.txt`（权限 `0600`），并在下次启动时删除；如果它也没了，就重置：
+`data/initial_admin_password.txt`（权限 `0600`），改密或重置后删除，满 24 小时后清理；如果它也没了，就重置：
 
 ```sh
 docker exec -e SCRCPYGATE_SHOW_GENERATED_PASSWORD=true scrcpygate python -m app.cli reset-admin
@@ -527,6 +531,10 @@ docker exec -e SCRCPYGATE_SHOW_GENERATED_PASSWORD=true scrcpygate python -m app.
 - 账户密码以 PBKDF2-HMAC-SHA256 哈希存储（`pbkdf2_sha256$…`，默认 31 万次迭代、每账户随机盐、
   恒定时间比较），不可逆；**会话令牌以 SHA-256 哈希入库**，因此拿到数据库副本也无法冒充在线会话；
   ALAS 令牌用 AES-GCM 加密，密钥存放在数据库之外。数据库文件本身不加密 —— 那一层交给磁盘/卷加密。
+- 自动生成的初始管理员密码和 CLI 重置密码必须在登录后修改。自行配置的初始密码不受影响。
+- 在个人设备勾选保持登录后，普通用户保留 30 天，管理员 7 天。切换角色时撤销原会话。
+  不勾选时使用会话 Cookie，闲置 12 小时或登录满 7 天失效。退出登录或撤销会话会提前失效。
+- 设备状态区分离线、无法连接、ADB 未授权及检测失败。尚无检测结果时显示未检查，后台复查期间保留上次结果。
 - 「安全机制」页可列出当前登录会话（账户、客户端、来源 IP、最近活动）并**按会话踢出** ——
   踢出会同时关闭该会话正在使用的 WebSocket；`MAX_SESSIONS_PER_USER` 限制单账户并发会话数，
   超出时在登录那一刻淘汰最旧的会话。

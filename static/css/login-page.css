@@ -552,3 +552,20 @@ body:has(.login-card) { background: var(--carbon-mid); }
 @keyframes login-pow-check { from { stroke-dashoffset:28; } to { stroke-dashoffset:0; } }
 @media (prefers-reduced-motion:reduce) { .login-pow-button, .login-pow-indicator, .login-pow-indicator path { animation:none !important; transition:none !important; } }
 @media (max-width:360px) { .login-pow-brand { display:none; } }
+
+#login-form .login-remember {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 36px;
+  font-size: 14px;
+  cursor: pointer;
+}
+#login-form #login-remember {
+  appearance: auto;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+}

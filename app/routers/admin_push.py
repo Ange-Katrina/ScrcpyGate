@@ -71,6 +71,10 @@ async def test_push(request: Request):
     security.verify_csrf(request)
     admin = security.require_admin(request)
     payload = await parse_body(request)
+    event = str(payload.get("event") or "test")
+    sample = push_service.test_samples().get(event)
+    if sample is None:
+        raise HTTPException(status_code=400, detail="Invalid sample event")
     qq = str(payload.get("qq") or "").strip()
     if not qq.isascii() or not qq.isdecimal() or not 5 <= len(qq) <= 15:
         raise HTTPException(status_code=400, detail="Invalid QQ number")
@@ -79,9 +83,8 @@ async def test_push(request: Request):
         if not config:
             raise HTTPException(status_code=409, detail="Configure OnePush first")
         await asyncio.to_thread(push_service._send, config, {
-            "event": "test", "username": str(admin["username"]), "qq": qq,
-            "device": "", "title": "ScrcpyGate", "message": "Test notification",
-            "expires_at": "", "days": "",
+            "event": event, "username": str(admin["username"]), "qq": qq,
+            "device": "", "expires_at": "", "days": "", **sample,
         })
     except HTTPException:
         raise

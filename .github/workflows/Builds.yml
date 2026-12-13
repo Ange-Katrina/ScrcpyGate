@@ -129,6 +129,8 @@ jobs:
           IMAGE: scrcpygate-ci:${{ matrix.arch }}
           EXPECTED_VERSION: ${{ needs.checks.outputs.version }}
         run: sh tools/ci_smoke.sh "$IMAGE"
+      - name: Verify Compose first login, password rotation and persistence
+        run: python3 tools/ci_compose.py scrcpygate-ci:${{ matrix.arch }}
       - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567
         with:
           version: v0.74.0

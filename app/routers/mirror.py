@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import re
+import time
+from functools import lru_cache
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
@@ -18,6 +21,56 @@ from ..services.mirror_service import public_mirror_failure, public_sessions_for
 from ..video_options import VideoOptionError, public_video_options
 
 router = APIRouter()
+
+
+# ALAS module/config/server.py: VALID_PACKAGE and confirmed VALID_CHANNEL_PACKAGE.
+_AZUR_LANE = frozenset({
+    "com.bilibili.azurlane", "com.YoStarEN.AzurLane", "com.YoStarJP.AzurLane",
+    "com.hkmanjuu.azurlane.gp", "com.hkmanjuu.azurlane.gp.mc",
+    "com.tencent.tmgp.bilibili.blhx", "com.yiwu.blhx.yx15",
+    *("com.bilibili.blhx." + suffix for suffix in (
+        "huawei", "honor", "mi", "baidu", "qihoo", "nearme.gamecenter", "vivo",
+        "mz", "dl", "lenovo", "uc", "mzw", "m4399", "bilibiliMove",
+    )),
+})
+
+
+def _azur_lane_focused(output: str) -> bool:
+    # Never match background activities in the dump or a partial package name.
+    for marker in ("mCurrentFocus", "mFocusedApp"):
+        match = re.search(r"(?m)^\s*" + marker + r"\s*=([^\n]*)", output)
+        if match:
+            component = re.search(r"(?:^|\s)([\w.]+)/", match[1])
+            return bool(component and component[1] in _AZUR_LANE)
+    return False
+
+
+@lru_cache(maxsize=128)
+def _wheel_touch_mode(address: str, _time_bucket: int) -> bool:
+    from adb_manager import ADBManager
+
+    ok, output = ADBManager()._run_adb_command(
+        ["shell", "dumpsys window | grep -E 'mCurrentFocus=|mFocusedApp='"],
+        device_id=address, timeout=1,
+    )
+    return ok and _azur_lane_focused(output)
+
+
+@router.get("/api/devices/{device_id}/wheel-mode")
+async def api_wheel_mode(device_id: str, request: Request, response: Response):
+    user = security.require_active_user(request)
+    real_id = await asyncio.to_thread(resolve_device_or_404, device_id)
+    owner = await asyncio.to_thread(storage.get_lock, real_id)
+    if not owner or owner["username"] != user["username"] or not await asyncio.to_thread(
+        storage.user_can, user["username"], real_id, "control"
+    ):
+        raise HTTPException(status_code=403, detail=i18n.translate("server.error.device_denied"))
+    device = await asyncio.to_thread(storage.get_device, real_id)
+    if not device or not device["enabled"]:
+        raise HTTPException(status_code=404, detail=i18n.translate("server.error.device_not_found"))
+    response.headers["Cache-Control"] = "no-store"
+    touch = await asyncio.to_thread(_wheel_touch_mode, str(device["address"] or real_id), int(time.monotonic()))
+    return {"touch": touch}
 
 
 @router.get("/api/devices/{device_id}/metrics")

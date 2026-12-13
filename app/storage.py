@@ -88,6 +88,7 @@ ALAS_VISIBLE_UNSET = object()
 ALAS_DEVICE_UNCHANGED = object()
 SESSION_IDLE_SECONDS = 12 * 60 * 60
 SESSION_ABSOLUTE_SECONDS = 7 * 24 * 60 * 60
+REMEMBER_LOGIN_SECONDS = 30 * 24 * 60 * 60
 VIEWER_WATCH_HISTORY_DEFAULT_LIMIT = storage_watch_history.VIEWER_WATCH_HISTORY_DEFAULT_LIMIT
 VIEWER_WATCH_HISTORY_MAX_LIMIT = storage_watch_history.VIEWER_WATCH_HISTORY_MAX_LIMIT
 VIEWER_WATCH_REASON_MAX_LENGTH = storage_watch_history.VIEWER_WATCH_REASON_MAX_LENGTH
@@ -630,17 +631,16 @@ def _migrate_audit_log(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_request_id ON audit_log(request_id, id DESC)")
 
 
-def init_db() -> bool:
+def init_db(*, generated_admin: bool = False) -> bool:
     storage_core.DATA_DIR.mkdir(parents=True, exist_ok=True)
-    _remove_initial_password_file()
     # The web process and every `app.cli` command call init_db(); the lock keeps
     # two migration sequences from interleaving (SQLite only serialises single
     # statements).  Timeout/stale handling lives in storage_core.StartupLock.
     with storage_core.StartupLock():
-        return _init_db_locked()
+        return _init_db_locked(generated_admin=generated_admin)
 
 
-def _init_db_locked() -> bool:
+def _init_db_locked(*, generated_admin: bool = False) -> bool:
     with db_connect() as conn:
         storage_schema.create_base_schema(conn)
         _migrate_user_alas_configs(conn)
@@ -662,7 +662,7 @@ def _init_db_locked() -> bool:
     # Close those rows before accepting new connections so the admin history
     # never reports a permanently active session.
     finalize_open_viewer_watch_sessions()
-    admin_created = migrate_legacy_data()
+    admin_created = migrate_legacy_data(generated_admin=generated_admin)
     migrate_alas_token_storage()
     with db_connect() as conn:
         _migrate_video_quality_presets(conn)
@@ -1346,8 +1346,32 @@ def _migrate_video_quality_presets(conn: sqlite3.Connection) -> None:
 def _remove_initial_password_file() -> None:
     try:
         storage_core.INITIAL_ADMIN_PASSWORD_FILE.unlink(missing_ok=True)
-    except Exception:
-        pass
+    except OSError:
+        AUDIT_LOGGER.warning("INITIAL_ADMIN_PASSWORD_CLEANUP_FAILED")
+
+
+def cleanup_initial_password_file() -> None:
+    """Bound plaintext retention across restarts without changing the account."""
+    path = storage_core.INITIAL_ADMIN_PASSWORD_FILE
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    except OSError:
+        AUDIT_LOGGER.warning("INITIAL_ADMIN_PASSWORD_STAT_FAILED")
+        return
+    if (
+        path.is_symlink()
+        or time.time() - info.st_mtime >= 24 * 3600
+        or not _initial_password_file_enabled()
+    ):
+        _remove_initial_password_file()
+
+
+def _initial_password_file_enabled() -> bool:
+    return _read_env_str(
+        "SCRCPYGATE_ADMIN_PASSWORD_FILE", DEFAULTS["SCRCPYGATE_ADMIN_PASSWORD_FILE"]
+    ).lower() not in ("0", "false", "no", "off")
 
 
 def generate_random_password() -> str:
@@ -1357,14 +1381,9 @@ def generate_random_password() -> str:
 def _write_initial_password_file(password: str) -> bool:
     """把自动生成的初始管理员密码落盘（0600），避免"生成了却无处可取"把人锁在外面。
 
-    只写一次（O_EXCL），并且 init_db() 每次启动都会先删除该文件，因此它只在
-    「首次初始化到下一次重启」这个窗口内存在。用 SCRCPYGATE_ADMIN_PASSWORD_FILE=false
-    可以关闭。
+    Only write during bootstrap. Never refresh its lifetime on restart.
     """
-    if _read_env_str(
-        "SCRCPYGATE_ADMIN_PASSWORD_FILE",
-        DEFAULTS["SCRCPYGATE_ADMIN_PASSWORD_FILE"],
-    ).lower() in ("0", "false", "no", "off"):
+    if not _initial_password_file_enabled():
         return False
     path = storage_core.INITIAL_ADMIN_PASSWORD_FILE
     try:
@@ -1396,12 +1415,12 @@ def _generate_initial_password() -> str:
         AUDIT_LOGGER.warning(
             "INITIAL_ADMIN_PASSWORD_GENERATED file=%s note=%s",
             storage_core.INITIAL_ADMIN_PASSWORD_FILE,
-            "read it and change the password; the file is removed on the next start",
+            "read it and change the password; removed after password change/reset or at cleanup after 24h",
         )
     else:
         AUDIT_LOGGER.warning(
             "INITIAL_ADMIN_PASSWORD_GENERATED file=<none> note=%s",
-            "set INITIAL_ADMIN_PASSWORD or run 'python -m app.cli reset-admin' to recover access",
+            "use reset-admin with SCRCPYGATE_SHOW_GENERATED_PASSWORD=true to recover access",
         )
     return generated
 
@@ -1419,7 +1438,7 @@ def get_initial_admin_password_for_display(admin_created: bool = False) -> str:
     return password
 
 
-def migrate_legacy_data() -> bool:
+def migrate_legacy_data(*, generated_admin: bool = False) -> bool:
     admin_created = False
     try:
         env = storage_core.parse_env_file(storage_core.LEGACY_ENV_FILE)
@@ -1452,17 +1471,21 @@ def migrate_legacy_data() -> bool:
                         ),
                     )
         if conn.execute("SELECT COUNT(*) FROM users WHERE role='admin'").fetchone()[0] == 0:
+            must_change = generated_admin or not _read_env_str(
+                "INITIAL_ADMIN_PASSWORD", DEFAULTS["INITIAL_ADMIN_PASSWORD"]
+            )
             password = _generate_initial_password()
             existing_admin = conn.execute("SELECT username FROM users WHERE username='admin'").fetchone()
             if existing_admin:
                 conn.execute(
-                    "UPDATE users SET password_hash=?, role='admin', must_change_password=0 WHERE username='admin'",
-                    (hash_password(password),),
+                    "UPDATE users SET password_hash=?, role='admin', must_change_password=? WHERE username='admin'",
+                    (hash_password(password), int(must_change)),
                 )
+                conn.execute("DELETE FROM sessions WHERE username='admin'")
             else:
                 conn.execute(
                     "INSERT INTO users(username,password_hash,role,created_at,must_change_password) VALUES(?,?,?,?,?)",
-                    ("admin", hash_password(password), "admin", time.strftime("%Y-%m-%d %H:%M:%S"), 0),
+                    ("admin", hash_password(password), "admin", time.strftime("%Y-%m-%d %H:%M:%S"), int(must_change)),
                 )
             admin_created = True
         if env:
@@ -1944,6 +1967,7 @@ def run_storage_maintenance() -> dict:
     The alert projection is pruned from the audit-log prune path instead: it
     only needs attention when the log itself is trimmed.
     """
+    cleanup_initial_password_file()
     result = {
         "sessions": prune_expired_sessions(),
         "watch_sessions": prune_viewer_watch_history(),
@@ -2854,7 +2878,6 @@ def upsert_user(
                         username,
                     ),
                 )
-                conn.execute("DELETE FROM sessions WHERE username=?", (username,))
             else:
                 conn.execute(
                     "UPDATE users SET role=?, video_mode='normal', expires_at=?, must_change_password=?, enabled=?, "
@@ -2869,6 +2892,8 @@ def upsert_user(
                         username,
                     ),
                 )
+            if password or current["role"] != role:
+                conn.execute("DELETE FROM sessions WHERE username=?", (username,))
             if was_expired or will_be_expired or not normalized_enabled:
                 _revoke_user_access(conn, username)
             if current["role"] == "admin" and role != "admin":
@@ -2901,6 +2926,8 @@ def upsert_user(
                 ),
             )
         conn.commit()
+    if username == "admin" and (password or role != "admin"):
+        _remove_initial_password_file()
 
 
 def revoke_expired_access(now: int | None = None) -> set[str]:
@@ -2930,7 +2957,9 @@ def revoke_expired_access(now: int | None = None) -> set[str]:
     return usernames
 
 
-def change_user_password(username: str, current_password: str, new_password: str) -> None:
+def change_user_password(
+    username: str, current_password: str, new_password: str, *, keep_sid: str | None = None
+) -> int:
     username = (username or "").strip()
     user = get_user(username)
     if not user:
@@ -2943,11 +2972,18 @@ def change_user_password(username: str, current_password: str, new_password: str
     if verify_password(new_password, user["password_hash"]):
         raise ValueError("new_password_must_be_different")
     with db_connect() as conn:
-        conn.execute(
-            "UPDATE users SET password_hash=?, must_change_password=0, password_reminder_pending=0 WHERE username=?",
-            (hash_password(new_password), username),
-        )
+        changed = conn.execute(
+            "UPDATE users SET password_hash=?, must_change_password=0, password_reminder_pending=0 "
+            "WHERE username=? AND password_hash=? AND enabled=1",
+            (hash_password(new_password), username, user["password_hash"]),
+        ).rowcount
+        if not changed:
+            raise ValueError("current_password_invalid")
+        removed = _delete_other_sessions(conn, username, keep_sid)
         conn.commit()
+    if username == "admin":
+        _remove_initial_password_file()
+    return removed
 
 
 def set_password_reminder(username: str, pending: bool) -> bool:
@@ -2973,6 +3009,8 @@ def delete_user(username: str) -> None:
         conn.execute("DELETE FROM sessions WHERE username=?", (username,))
         conn.execute("DELETE FROM control_locks WHERE username=?", (username,))
         conn.commit()
+    if username == "admin":
+        _remove_initial_password_file()
 
 
 def list_devices_for_user(username: str, is_admin: bool = False) -> list[dict]:
@@ -3742,6 +3780,8 @@ def create_session(
     username: str,
     ttl_seconds: int = SESSION_IDLE_SECONDS,
     *,
+    remember: bool = False,
+    authenticated_hash: str | None = None,
     client_ip: str | None = None,
     user_agent: str | None = None,
     device_id: str | None = None,
@@ -3763,11 +3803,21 @@ def create_session(
     ts = now_ts()
     idle_expires_at = ts + requested_idle_seconds
     absolute_expires_at = ts + SESSION_ABSOLUTE_SECONDS
-    expires_at = min(idle_expires_at, absolute_expires_at)
     recorded_ip = str(client_ip or "").strip()[:SESSION_CLIENT_IP_MAX_LENGTH] or None
     recorded_agent = str(user_agent or "").strip()[:SESSION_USER_AGENT_MAX_LENGTH] or None
     recorded_device = str(device_id or "").strip()[:64] or None
     with db_connect() as conn:
+        # Serialize issuance with password resets, role changes and revocations.
+        conn.execute("BEGIN IMMEDIATE")
+        account = conn.execute(
+            "SELECT role, password_hash FROM users WHERE username=? AND enabled=1", (username,)
+        ).fetchone()
+        if not account or (authenticated_hash is not None and account["password_hash"] != authenticated_hash):
+            raise ValueError("account_changed")
+        if remember is True:
+            duration = SESSION_ABSOLUTE_SECONDS if account["role"] == "admin" else REMEMBER_LOGIN_SECONDS
+            idle_expires_at = absolute_expires_at = ts + duration
+        expires_at = min(idle_expires_at, absolute_expires_at)
         cursor = conn.execute(
             """
             INSERT INTO sessions(
@@ -4004,7 +4054,8 @@ def renew_session(sid: str | None) -> dict | None:
             conn.execute("DELETE FROM sessions WHERE sid=?", (sid_hash,))
             conn.commit()
             return None
-        next_idle_expires_at = min(current + SESSION_IDLE_SECONDS, absolute_expires_at)
+        # Never shorten a still-valid persistent session to the ordinary idle window.
+        next_idle_expires_at = min(max(idle_expires_at, current + SESSION_IDLE_SECONDS), absolute_expires_at)
         next_expires_at = min(next_idle_expires_at, absolute_expires_at)
         # last_seen_at 与续期同一条 UPDATE：不额外增加写放大。
         conn.execute(
@@ -4032,15 +4083,18 @@ def delete_other_sessions(username: str, keep_sid: str | None) -> int:
     if not username:
         return 0
     with db_connect() as conn:
-        if keep_sid:
-            cur = conn.execute(
-                "DELETE FROM sessions WHERE username=? AND sid<>?",
-                (username, session_token_hash(keep_sid)),
-            )
-        else:
-            cur = conn.execute("DELETE FROM sessions WHERE username=?", (username,))
+        removed = _delete_other_sessions(conn, username, keep_sid)
         conn.commit()
-        return int(cur.rowcount or 0)
+        return removed
+
+
+def _delete_other_sessions(conn: sqlite3.Connection, username: str, keep_sid: str | None) -> int:
+    if keep_sid:
+        return conn.execute(
+            "DELETE FROM sessions WHERE username=? AND sid<>?",
+            (username, session_token_hash(keep_sid)),
+        ).rowcount
+    return conn.execute("DELETE FROM sessions WHERE username=?", (username,)).rowcount
 
 
 # 固定哑哈希：用户不存在时也执行一次同等代价的校验，消除登录响应时间差带来的用户名枚举。
@@ -4048,6 +4102,8 @@ _DUMMY_PASSWORD_HASH = hash_password(secrets.token_hex(16))
 
 
 def authenticate(username: str, password: str) -> dict | None:
+    if not isinstance(username, str) or not username.strip() or not isinstance(password, str) or not password:
+        return None
     user = get_user(username)
     if not user:
         verify_password(password, _DUMMY_PASSWORD_HASH)
@@ -4058,11 +4114,19 @@ def authenticate(username: str, password: str) -> dict | None:
     # 只有管理员显式停用才不允许登录。
     if not user_login_allowed(user):
         return None
+    verified = dict(user)
     if password_hash_needs_upgrade(user["password_hash"]):
+        upgraded = hash_password(password)
         with db_connect() as conn:
-            conn.execute("UPDATE users SET password_hash=? WHERE username=?", (hash_password(password), user["username"]))
+            changed = conn.execute(
+                "UPDATE users SET password_hash=? WHERE username=? AND password_hash=?",
+                (upgraded, username, user["password_hash"]),
+            ).rowcount
+            if not changed:
+                return None
             conn.commit()
-    return dict(user)
+        verified["password_hash"] = upgraded
+    return verified
 
 
 def acquire_lock(device_id: str, username: str, client_id: str, force: bool = False, ttl_seconds: int = 90) -> dict:

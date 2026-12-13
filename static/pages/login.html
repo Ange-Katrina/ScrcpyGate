@@ -89,6 +89,10 @@
                     <p class="login-verification-hint" id="login-captcha-state" role="status" aria-live="polite">验证在本机完成，无需拖动或识图。</p>
                 </div>
 
+                <label class="login-remember">
+                    <input type="checkbox" id="login-remember" autocomplete="off" />
+                    <span>保持登录（用户 30 天，管理员 7 天）</span>
+                </label>
                 <button id="login-submit" type="submit" class="inline-flex h-14 w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-primary text-base font-semibold text-primary-foreground shadow-[var(--shadow-sm)] hover:brightness-[0.96] active:brightness-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40" style="transition: background-color var(--motion-base) var(--ease-fade), color var(--motion-base) var(--ease-fade), opacity var(--motion-base) var(--ease-fade), filter var(--motion-base) var(--ease-fade)">登录</button>
             </form>
 

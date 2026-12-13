@@ -379,6 +379,8 @@ def _make_handler(file: str, admin_only: bool):
         else:
             if not user:
                 return RedirectResponse("/login", status_code=302)
+            if admin_only and user.get("must_change_password"):
+                return RedirectResponse("/mirror?password_change=1", status_code=302)
             if admin_only and user.get("role") != "admin":
                 return RedirectResponse("/", status_code=302)
         path = STATIC_PAGES / file

@@ -155,7 +155,11 @@ class ScrcpyInput {
         let touchIsPressed = false;
         let activeTouchIdentifier = null;
         let suppressMouseUntil = 0;
+        this._wheelDrag = null;
+        this._wheelModeUntil = 0;
+        this._wheelPending = null;
         this._releasePointer = () => {
+            this.endWheelDrag();
             const wasTouching = leftButtonIsPressed || touchIsPressed;
             leftButtonIsPressed = false;
             touchIsPressed = false;
@@ -183,6 +187,7 @@ class ScrcpyInput {
         this._onMouseDown = (event) => {
             if (Date.now() < suppressMouseUntil) return;
             if (videoElement.contains(event.target)) {
+                this.endWheelDrag();
                 if (this.keyboardActive) {
                     if (this.keyboardInputMode === 'device') this.focusVideo();
                     else try { this._keyboardProxy.focus({ preventScroll: true }); } catch (_) { try { this._keyboardProxy.focus(); } catch (__) {} }
@@ -267,7 +272,8 @@ class ScrcpyInput {
 
         this._onWheel = (event) => {
             // Browser pinch-to-zoom is a local display action, not a device scroll.
-            if (event.ctrlKey) return;
+            if (event.ctrlKey || event.metaKey || this._destroyed || document.hidden) return;
+            if (leftButtonIsPressed || touchIsPressed || rightButtonIsPressed || middleButtonIsPressed || event.buttons) return;
             // Only advertise native scrolling on interactive parts of the
             // surface. The full listening container still receives events while
             // passing through letterbox areas.
@@ -284,21 +290,21 @@ class ScrcpyInput {
             // signed 16-bit fixed point after dividing by 16. Pixel, line and
             // page wheel units need different gains to feel equivalent.
             const unit = event.deltaMode === 1 ? 1 : (event.deltaMode === 2 ? 16 : 1 / 40);
-            let dx = (Number(event.deltaX) || 0) * unit;
-            let dy = (Number(event.deltaY) || 0) * unit;
-            if (this.viewportRotation === 90) [dx, dy] = [dy, -dx];
-            else if (this.viewportRotation === -90) [dx, dy] = [-dy, dx];
-            else if (this.viewportRotation === 180) [dx, dy] = [-dx, -dy];
-            const clamp = value => Math.max(-16, Math.min(16, value));
-            dx = clamp(dx);
-            dy = clamp(-dy);
-            if (!dx && !dy) return;
-            this.sendControlData(this.createScrollProtocolData(point.x, point.y, this.width, this.height, dx, dy, event.buttons || 0));
+            const dx = (Number(event.deltaX) || 0) * unit;
+            const dy = (Number(event.deltaY) || 0) * unit;
+            if (!event.altKey && dy && Math.abs(dy) >= Math.abs(dx) && this.resolveWheelMode) {
+                this.routeVerticalWheel(point, dx, dy);
+                return;
+            }
+            this.endWheelDrag();
+            this.sendNativeWheel(point, dx, dy);
         };
-        videoElement.addEventListener('wheel', this._onWheel, { passive: false });
+        this._wheelSurface = (videoElement.closest && videoElement.closest('#video-surface')) || videoElement;
+        this._wheelSurface.addEventListener('wheel', this._onWheel, { capture: true, passive: false });
 
         this._onTouchStart = (event) => {
             if (!event.changedTouches || event.changedTouches.length < 1 || touchIsPressed) return;
+            this.endWheelDrag();
             const touch = event.changedTouches[0];
             if (!this.keyboardActive) this.closeKeyboard(true);
             const point = this.mapClientToDevice(touch.clientX, touch.clientY, false);
@@ -535,6 +541,113 @@ class ScrcpyInput {
     hasPhysicalPointer() {
         return typeof window !== 'undefined' && typeof window.matchMedia === 'function' &&
             window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+    }
+
+    sendNativeWheel(point, dx, dy) {
+        if (this.viewportRotation === 90) [dx, dy] = [dy, -dx];
+        else if (this.viewportRotation === -90) [dx, dy] = [-dy, dx];
+        else if (this.viewportRotation === 180) [dx, dy] = [-dx, -dy];
+        const clamp = value => Math.max(-16, Math.min(16, value));
+        if (dx || dy) this.sendControlData(this.createScrollProtocolData(
+            point.x, point.y, this.width, this.height, clamp(dx), clamp(-dy), 0));
+    }
+
+    routeVerticalWheel(point, dx, dy) {
+        if (Date.now() < this._wheelModeUntil) {
+            if (this._wheelTouch) this.queueWheelDrag(point, dy);
+            else this.sendNativeWheel(point, dx, dy);
+            return;
+        }
+        if (this._wheelPending) {
+            this._wheelPending.dx += dx;
+            this._wheelPending.dy += dy;
+            return;
+        }
+        this.endWheelDrag();
+        const pending = this._wheelPending = { dx, dy };
+        this.resolveWheelMode().catch(() => false).then(touch => {
+            if (this._wheelPending !== pending || this._destroyed) return;
+            this._wheelPending = null;
+            if (document.hidden || touch == null) return;
+            this._wheelTouch = touch === true;
+            this._wheelModeUntil = Date.now() + 1500;
+            if (!pending.dy) return;
+            if (this._wheelTouch) this.queueWheelDrag(point, pending.dy);
+            else this.sendNativeWheel(point, pending.dx, pending.dy);
+        });
+    }
+
+    endWheelDrag() {
+        this._wheelPending = null;
+        const drag = this._wheelDrag;
+        if (!drag) return;
+        this._wheelDrag = null;
+        clearTimeout(drag.timer);
+        if (drag.pressed) this.sendControlData(this.createTouchProtocolData(
+            1, drag.x, drag.y, this.width, this.height, 0, 0, 0));
+    }
+
+    queueWheelDrag(point, delta) {
+        const rotation = this.viewportRotation;
+        const axis = Math.abs(rotation) === 90 ? 'x' : 'y';
+        const extent = axis === 'x' ? this.width : this.height;
+        const direction = Math.sign(delta) * (rotation === -90 || rotation === 180 ? 1 : -1);
+        if (!Number.isFinite(delta) || extent < 16) return;
+        const distance = Math.min(0.38, Math.abs(delta) * 0.065) * extent;
+        let drag = this._wheelDrag;
+        if (drag && drag.direction !== direction) {
+            this.endWheelDrag();
+            drag = null;
+        }
+        if (drag) {
+            drag.remaining = Math.min(extent * 0.48, drag.remaining + distance);
+            return;
+        }
+        // Move the start inwards only if the pointer is too close to an edge.
+        const pad = Math.ceil(extent * 0.03);
+        const limit = extent - 1 - pad;
+        const room = Math.round(Math.max(0.12 * extent, distance));
+        const origin = { ...point };
+        origin[axis] = direction < 0 ? Math.max(pad + room, Math.min(limit, point[axis]))
+            : Math.min(limit - room, Math.max(pad, point[axis]));
+        drag = this._wheelDrag = { ...origin, direction, remaining: distance, pressed: false };
+        const send = action => this.sendControlData(this.createTouchProtocolData(
+            action, drag.x, drag.y, this.width, this.height, 0, 0, 65535));
+        const tick = () => {
+            if (this._wheelDrag !== drag || this._destroyed) return;
+            if (document.hidden || drag.remaining < 0.5) {
+                this.endWheelDrag();
+                return;
+            }
+            if (!drag.pressed) {
+                // Ignore tiny trackpad tails instead of injecting accidental taps.
+                if (drag.remaining < 0.012 * extent) {
+                    this.endWheelDrag();
+                    return;
+                }
+                drag.x = origin.x;
+                drag.y = origin.y;
+                if (!send(0) || this._wheelDrag !== drag) {
+                    this.endWheelDrag();
+                    return;
+                }
+                drag.pressed = true;
+            }
+            const step = Math.min(Math.round(drag.remaining), Math.ceil(extent * 0.034),
+                direction < 0 ? drag[axis] - pad : limit - drag[axis]);
+            drag[axis] += direction * step;
+            drag.remaining -= step;
+            if (step && !send(2)) {
+                this.endWheelDrag();
+                return;
+            }
+            if (!step || drag[axis] === pad || drag[axis] === limit) {
+                drag.pressed = false;
+                this.sendControlData(this.createTouchProtocolData(1, drag.x, drag.y, this.width, this.height, 0, 0, 0));
+            }
+            if (this._wheelDrag === drag) drag.timer = setTimeout(tick, 16);
+        };
+        drag.timer = setTimeout(tick, 16);
     }
 
     releasePointer() {
@@ -1317,7 +1430,7 @@ class ScrcpyInput {
                 this.videoElement.removeEventListener('focus', this._onVideoFocus);
                 this.videoElement.removeEventListener('blur', this._onVideoBlur);
                 this.videoElement.removeEventListener('contextmenu', this._onContextMenu);
-                this.videoElement.removeEventListener('wheel', this._onWheel);
+                this._wheelSurface.removeEventListener('wheel', this._onWheel, true);
                 this.videoElement.removeEventListener('touchstart', this._onTouchStart);
                 this.videoElement.removeEventListener('touchmove', this._onTouchMove);
                 this.videoElement.removeEventListener('touchend', this._onTouchEnd);

@@ -7,7 +7,7 @@
     var raw = String(value.status || value.state || value.health || '').trim().toLowerCase();
     if (!raw && typeof value.online === 'boolean') return value.online ? 'online' : 'offline';
     if (['online', 'healthy', 'connected', 'running', 'ready', 'ok'].indexOf(raw) >= 0) return 'online';
-    if (['offline', 'disconnected', 'unreachable', 'error', 'failed'].indexOf(raw) >= 0) return 'offline';
+    if (['offline', 'disconnected', 'unreachable', 'error', 'failed', 'check-fail', 'disabled'].indexOf(raw) >= 0) return 'offline';
     return 'unknown';
   }
 
@@ -19,6 +19,7 @@
       name: value.name || value.displayName || value.serial || value.id || '未知设备',
       model: value.model || value.product || '—',
       status: status,
+      connectionLabel: value.connectionLabel,
       online: status === 'online' ? true : (status === 'offline' ? false : null),
       permission: value.permission !== false && value.noPermission !== true,
       // 控制权限要单独保留：只有 can_view 的用户能看点不动，「获取控制」按钮要据此置灰。
@@ -34,7 +35,7 @@
     return JSON.stringify({
       error: !!loadError,
       devices: (items || []).map(function (device) {
-        return [device.id, device.name, device.model, device.status, !!device.online, !!device.permission,
+        return [device.id, device.name, device.model, device.status, device.connectionLabel, !!device.online, !!device.permission,
           device.viewers, device.controller || '', device.alas || '', device.quality && device.quality.name || '',
           device.quality && device.quality.meta || ''];
       })
@@ -66,7 +67,7 @@
         var meta = device.permission ? (device.controller ? '有控制权限' : '可获取控制') : '仅观看';
         return '<div class="device-card' + selected + '" role="button" tabindex="0" data-device-id="' + escHtml(device.id) + '">' +
           '<span class="dev-dot ' + state + '" aria-hidden="true"></span><span class="dev-name">' + escHtml(device.name) + '</span>' +
-          '<span class="dev-status ' + state + '">' + escHtml(tr(device.online === true ? '在线' : (device.online === false ? '离线' : '未检查'))) + '</span>' +
+          '<span class="dev-status ' + state + '">' + escHtml(tr(device.connectionLabel || (device.online === true ? '在线' : (device.online === false ? '离线' : '未检查')))) + '</span>' +
           '<span class="dev-meta">' + escHtml(tr(meta)) + '</span></div>';
       }).join('');
       list.querySelectorAll('[data-device-id]').forEach(function (card) {

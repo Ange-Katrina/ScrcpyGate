@@ -519,6 +519,9 @@
     '用户名': 'Username', '密码': 'Password', '用户名或密码错误': 'Invalid username or password',
     '请输入用户名': 'Enter username', '请输入密码': 'Enter password', '显示密码': 'Show password', '隐藏密码': 'Hide password',
     // Login protection: explicit, self-hosted PoW verification.
+    '保持登录（用户 30 天，管理员 7 天）': 'Stay signed in (users 30 days, admins 7 days)',
+    '登录账户或会话已变化，请重新登录': 'The account or session changed. Please sign in again.',
+    '暂时无法确认登录状态，请检查网络后刷新': 'Unable to verify your session. Check your connection and reload.',
     '点击开始验证': 'Click to verify',
     '正在验证…': 'Verifying…',
     '验证完成': 'Verified',
@@ -899,6 +902,8 @@
     '投屏设备、连接状态与观看会话管理': 'Manage casting devices, connectivity and viewing sessions',
     '新增设备': 'Add device', '在线设备': 'Online devices', '需要处理': 'Needs attention',
     '搜索、筛选和选择设备': 'Search, filter and select a device', '禁用': 'Disabled', '连接中': 'Connecting',
+    '请检查设备连接及 ADB 授权状态': 'Check device connectivity and ADB authorization.',
+    '无法连接': 'Unreachable', 'ADB 未授权': 'ADB unauthorized',
     '检测失败': 'Check failed', '全部投屏': 'All casting', '设备状态刷新失败': 'Failed to refresh devices',
     '请选择设备': 'Select a device', '检测连接': 'Test connection', '停用设备': 'Disable device',
     '在线状态': 'Online state', '启用状态': 'Enabled state', '关联': 'Linked',
@@ -938,6 +943,8 @@
     '确定添加': 'Confirm add', '添加': 'Add', '配置权限': 'Config permissions', '已绑定设备': 'Bound devices',
     '权限变更摘要': 'Permission change summary', '暂无待保存的变更': 'No pending changes', '变更在点击': 'Changes apply after clicking ',
     '后生效': '', '如 username': 'e.g. username', '显示名称': 'Display name', '至少 6 位': 'At least 6 characters',
+    '编辑用户与权限': 'Edit user and permissions',
+    '用户、QQ、设备或 ALAS': 'User, QQ, device or ALAS',
     '搜索用户名或姓名': 'Search by username or name',
     // ALAS 管理
     '管理配置归属、设备关联与运行状态': 'Manage config ownership, device binding and runtime status',

@@ -30,6 +30,7 @@ services:
       SCRCPYGATE_VERSION: ${SCRCPYGATE_VERSION:-}
       # Only used when creating the administrator. Without an explicit password,
       # the default recovery file is data/initial_admin_password.txt (0600).
+      # Survives restarts until password change/reset or cleanup after 24 hours.
       # For an existing administrator use reset-admin with per-command output opt-in.
       INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
       SCRCPYGATE_ADMIN_PASSWORD_FILE: ${SCRCPYGATE_ADMIN_PASSWORD_FILE:-true}

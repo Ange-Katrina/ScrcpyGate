@@ -572,11 +572,11 @@
     .sidebar:not(.is-collapsed) .device-list.device-list-show .device-card:nth-child(n+7) { transition-delay:.39s; }
     .sidebar.is-collapsed .device-card { opacity:0; transform:translateY(2px); transition-duration:.05s; transition-delay:0s; }
     .device-card .dev-dot { width:7px; height:7px; flex:0 0 auto; border-radius:50%; background:#34c759; }
-    .device-card .dev-dot.offline { background:#8e8e93; }
+    .device-card .dev-dot.offline { background:var(--destructive, #e5484d); }
     .device-card .dev-dot.unknown { background:#a7adb7; }
     .device-card .dev-name { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--c-text); font-size:12px; font-weight:500; font-variant-numeric:tabular-nums; }
     .device-card .dev-status { flex:0 0 auto; color:var(--success-text); font-size:11px; }
-    .device-card .dev-status.offline { color:var(--c-text-faint); }
+    .device-card .dev-status.offline { color:var(--destructive, #e5484d); }
     .device-card .dev-status.unknown { color:var(--c-text-faint); }
     .device-card .dev-perm { flex-basis:100%; color:var(--c-text-faint); font-size:10px; }
     .device-card .dev-meta { flex-basis:100%; color:var(--c-text-faint); font-size:10px; font-variant-numeric:tabular-nums; }

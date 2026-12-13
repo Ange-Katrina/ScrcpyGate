@@ -123,6 +123,7 @@
           note: d.note || d.description || '',
           enabled: d.enabled !== false,
           status: status,
+          connectionLabel: d.connectionLabel,
           latency: d.latency == null ? null : d.latency,
           heartbeat: d.heartbeat || d.lastSeen || '—',
           viewers: Number(d.viewers || d.viewerCount || 0),
@@ -593,6 +594,7 @@
         var text = dashboard.statusLabel ? dashboard.statusLabel(st) : (
           st === 'disabled' ? '已禁用' : (st === 'online' ? '在线' : (st === 'offline' ? '离线' : (st === 'connecting' ? '连接中' : (st === 'check-fail' ? '检测失败' : '未检查'))))
         );
+        if (d.connectionLabel) text = tr(d.connectionLabel);
         if (st === 'disabled') { return { chip: 'dev-chip-disabled', text: text }; }
         if (st === 'online') { return { chip: 'dev-chip-online', text: text }; }
         if (st === 'offline') { return { chip: 'dev-chip-offline', text: text }; }
@@ -624,8 +626,8 @@
         $('devStatusOnline').textContent = s.online + ' / ' + s.total + ' 台';
         $('devStatusStreaming').textContent = s.streaming + ' 台设备';
         $('devStatusViewers').textContent = s.viewers + ' 个客户端';
-        var attention = s.offline + s.disabled + s.connecting + s.checkFail;
-        $('devStatusAttention').textContent = attention + ' 台需处理' + (s.unknown ? ' · ' + s.unknown + ' 台未检查' : '');
+        var attention = s.offline + s.disabled + s.checkFail;
+        $('devStatusAttention').textContent = attention + ' 台需处理' + (s.connecting ? ' · ' + s.connecting + ' ' + tr('检查中') : '') + (s.unknown ? ' · ' + s.unknown + ' 台未检查' : '');
         $('devStatusAttentionWrap').classList.toggle('warning', attention > 0);
         $('devStatusSync').textContent = lastSyncText === '从未' ? '从未' : '今天 ' + lastSyncText;
       }
@@ -635,9 +637,9 @@
         var m = statusMeta(d);
         if (d.status === 'online' && d.streaming) { return '<span class="dev-status-chip dev-chip-online"><span class="mini-dot"></span>' + esc(tr('投屏中')) + '</span>'; }
         if (d.status === 'online') { return '<span class="dev-status-chip dev-chip-online"><span class="mini-dot"></span>' + esc(m.text) + '</span>'; }
-        if (d.status === 'check-fail' && !d.adb) { return '<span class="dev-status-chip dev-chip-unconfigured"><span class="mini-dot"></span>' + esc(tr('未配置')) + '</span>'; }
+        if (d.status === 'check-fail' && !d.adb && !d.connectionLabel) { return '<span class="dev-status-chip dev-chip-unconfigured"><span class="mini-dot"></span>' + esc(tr('未配置')) + '</span>'; }
         if (d.noPermission) { return '<span class="dev-status-chip dev-chip-noperm"><span class="mini-dot"></span>' + esc(tr('无权限')) + '</span>'; }
-        return '<span class="dev-status-chip ' + m.chip + '"><span class="mini-dot"></span>' + m.text + '</span>';
+        return '<span class="dev-status-chip ' + m.chip + '"><span class="mini-dot"></span>' + esc(m.text) + '</span>';
       }
       function renderList() {
         var list = $('devList');
@@ -713,7 +715,7 @@
         }
         var m = statusMeta(d);
         var chips = '';
-        chips += '<span class="chip ' + (m.chip === 'dev-chip-online' ? 'ok' : (m.chip === 'dev-chip-offline' ? 'danger' : (m.chip === 'dev-chip-disabled' ? 'warn' : (m.chip === 'dev-chip-connecting' ? 'info' : (m.chip === 'dev-chip-checkfail' ? 'danger' : ''))))) + '">' + m.text + '</span>';
+        chips += '<span class="chip ' + (m.chip === 'dev-chip-online' ? 'ok' : (m.chip === 'dev-chip-offline' ? 'danger' : (m.chip === 'dev-chip-disabled' ? 'warn' : (m.chip === 'dev-chip-connecting' ? 'info' : (m.chip === 'dev-chip-checkfail' ? 'danger' : ''))))) + '">' + esc(m.text) + '</span>';
         if (d.streaming) { chips += '<span class="chip cyan"><span class="mini-dot"></span>投屏中</span>'; }
         else if (d.status === 'online') { chips += '<span class="chip">空闲</span>'; }
         if (d.noPermission) { chips += '<span class="chip">无权限</span>'; }
@@ -826,7 +828,8 @@
           connCheckText = nowTime();
           lastSyncText = nowTime();
           renderAll();
-          toast('连接检测完成', 'success');
+          if (d.status === 'online') toast('连接检测完成', 'success');
+          else toast(statusMeta(d).text, 'error');
         }).catch(function (error) { refreshError(apiError(error)); }).finally(function () { setLoading(btn, false); });
       }
 
@@ -855,7 +858,8 @@
           if (result && typeof result === 'object') Object.assign(d, normalizeDevice(Object.assign({}, d, result)));
           lastSyncText = nowTime();
           renderAll();
-          toast('设备状态已刷新', 'success');
+          if (d.status === 'online') toast('设备状态已刷新', 'success');
+          else toast(statusMeta(d).text, 'error');
         }).catch(function (error) { refreshError(apiError(error)); }).finally(function () { setLoading(btn, false); });
       }
 

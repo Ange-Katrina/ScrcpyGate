@@ -221,8 +221,9 @@ docker compose -f compose.build.yaml up -d --build
 
 Two things the installer did for you and Compose will not: the data-directory ownership above, and
 the admin account. If you skip the password, the app generates one and writes it to
-`./data/initial_admin_password.txt` (mode `0600`, removed again on the next start) instead of
-leaving you locked out — see [Advanced and recovery](#advanced-and-recovery).
+`./data/initial_admin_password.txt` (mode `0600`, retained across restarts until password change/reset or the first startup or maintenance pass after 24 hours) instead of
+leaving you locked out. Change it promptly. Cleanup removes only the plaintext file.
+`INITIAL_ADMIN_PASSWORD` never overrides an existing administrator. See [Advanced and recovery](#advanced-and-recovery).
 
 The container entrypoint provisions an ALAS key for new or unencrypted data. It preserves
 existing keys and refuses to replace a missing key when the database contains encrypted tokens.
@@ -275,7 +276,7 @@ Acquire control of the device before sending keys, text, or touch input. **More 
 
 Right-click the picture to go back or wake the device; middle-click to go home. **More** also contains volume, power-key, and explicit screen-off/screen-on commands. **Turn device screen off** requests mirroring with the physical display off; device support varies. A sent-command message confirms transmission, not the device's response.
 
-The rotate button changes the local picture. **More → Restore automatic orientation** returns to automatic fitting without changing Android's rotation setting. Mouse-wheel scrolling sends scrcpy scroll events to the Android surface, including over letterbox space, and scroll/touch coordinates follow the displayed orientation. Changing orientation or leaving the browser releases active gestures when the control channel is available.
+The rotate button changes the local picture. **More → Restore automatic orientation** returns to automatic fitting without changing Android's rotation setting. With control acquired, vertical wheel input checks the focused Android window via ADB and briefly caches the result. Only recognized Azur Lane clients receive touch swipes. Other apps and failed detection use native scroll. Alt + wheel sends native scroll events. Ctrl + wheel keeps browser zoom. Coordinates follow the displayed orientation. Changing orientation or leaving the browser releases active gestures when the control channel is available.
 
 The protocol follows the bundled scrcpy **3.1** server. See the upstream [keyboard guide](https://github.com/Genymobile/scrcpy/blob/v3.1/doc/keyboard.md), [shortcuts](https://github.com/Genymobile/scrcpy/blob/v3.1/doc/shortcuts.md), and [QtScrcpy FAQ](https://github.com/barry-ran/QtScrcpy/blob/dev/docs/FAQ.md). ScrcpyGate does not expose scrcpy's UHID/AOA keyboard modes.
 
@@ -340,6 +341,8 @@ development builds, and version display.
 The [UI layout rules](docs/contributing/ui-layout.md) define page hierarchy,
 labels, segmented controls, and responsive behavior across the frontend.
 
+In Users & Permissions, grant device access and link an ALAS profile when creating a user. Select a card for details or use the pencil to edit the account and permissions.
+
 Administrators can configure ScrcpyGate's OnePush `custom` webhook or go-cqhttp/NapCat
 delivery on the Notifications page. Each account may have an optional QQ number; blank
 numbers receive no external push. Device-offline and account-expiry events are scoped to
@@ -347,6 +350,9 @@ that recipient, deduplicated, and retried with backoff. JSON body templates acce
 `{event}`, `{username}`, `{qq}`, `{device}`, `{title}`, `{message}`, `{expires_at}`, and `{days}`.
 Destinations, tokens, headers, and templates are encrypted and never echoed by the read API.
 Public endpoints require HTTPS; list private destination hosts in `NOTIFICATION_ALLOWED_HOSTS`.
+Save the channel before testing. Preview an offline or expiry sample, then send it manually
+even with automatic alerts off. Test requests stay out of delivery history. A custom webhook
+must use `{qq}` in a template value to receive the selected QQ number.
 ALAS retains its own OnePush sender. An existing ALAS configuration can be selected as the
 template for bound accounts, replacing only the selected recipient field while
 preserving manual settings and running configurations. Changing an account QQ updates
@@ -423,8 +429,7 @@ sh tools/deploy_release.sh \
 ## Advanced and recovery
 
 **Forgot the admin password.** If no admin password was set when the account was created, the
-generated one was written to `data/initial_admin_password.txt` (mode `0600`) and deleted on the
-next start. If it is gone too, reset the password:
+generated one was written to `data/initial_admin_password.txt` (mode `0600`) and removed after password change/reset or cleanup after 24 hours. If it is gone too, reset the password:
 
 ```sh
 docker exec -e SCRCPYGATE_SHOW_GENERATED_PASSWORD=true scrcpygate python -m app.cli reset-admin
@@ -565,6 +570,11 @@ environment variable does not enter the container unless Compose declares it thr
   stored as SHA-256 hashes, so a copy of the database cannot be replayed as a live session; the
   ALAS token is AES-GCM encrypted with a key that lives outside the database. The database file
   itself is not encrypted — that is what disk/volume encryption is for.
+- Change generated administrator passwords after bootstrap or CLI reset. Explicit initial passwords are unaffected.
+- On a private device, opt in to stay signed in for 30 days (users) or 7 days (admins). Role changes revoke sessions.
+  Otherwise the browser gets a session cookie with a server idle limit of 12 hours and a 7-day cap.
+  Signing out or revoking the session ends access early.
+- Device status distinguishes offline, unreachable, unauthorized and failed checks. Not checked means there is no completed probe yet.
 - Active login sessions are listed on the security page (account, client, source IP, last activity)
   and any of them can be ended from there — ending one also closes the WebSockets it was using.
   `MAX_SESSIONS_PER_USER` caps concurrent sessions per account by dropping the oldest at login.

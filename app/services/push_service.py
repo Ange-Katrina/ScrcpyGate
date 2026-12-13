@@ -126,8 +126,19 @@ def load_config() -> dict | None:
     return config if isinstance(config, dict) else None
 
 
+def test_samples() -> dict:
+    # No real device names, user records or stored webhook secrets.
+    return {
+        "test": {"title": "ScrcpyGate", "message": "Test notification"},
+        "device_offline": {"title": "[测试] 设备离线", "message": "Demo-01", "device": "Demo-01"},
+        "account_expiring": {"title": "[测试] 账户即将到期", "message": "3 天 · 示例账户", "days": "3"},
+        "account_expired": {"title": "[测试] 账户已到期", "message": "0 天 · 示例账户", "days": "0"},
+    }
+
+
 def public_config(config: dict | None = None) -> dict:
     config = config if config is not None else load_config()
+    template = (config or {}).get("template") or DEFAULT_TEMPLATE
     return {
         "configured": bool(config),
         "provider": config.get("provider", "custom") if config else "custom",
@@ -136,6 +147,11 @@ def public_config(config: dict | None = None) -> dict:
         "method": config.get("method", "POST") if config else "POST",
         "endpoint_host": urlsplit(config["url"]).hostname if config else "",
         "variables": VARIABLES,
+        "samples": test_samples(),
+        "uses_qq": bool(config and config.get("provider") == "gocqhttp") or _replace(template, {"qq": ""}) != template,
+        "token_set": bool(config and config.get("token")),
+        "headers_set": bool(config and config.get("headers")),
+        "template_custom": bool(config and config.get("template") != DEFAULT_TEMPLATE),
         "template_set": bool(config and config.get("template")),
     }
 
@@ -319,7 +335,7 @@ def deliver_pending() -> None:
 def recent_deliveries() -> list[dict]:
     with storage.db_connect() as conn:
         rows = conn.execute(
-            "SELECT username,event,state,attempts,created_at FROM push_deliveries ORDER BY id DESC LIMIT 20"
+            "SELECT username,event,state,attempts,created_at,next_attempt_at FROM push_deliveries ORDER BY id DESC LIMIT 20"
         ).fetchall()
     return [dict(row) for row in rows]
 

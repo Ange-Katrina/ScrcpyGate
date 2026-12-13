@@ -341,21 +341,21 @@ document.addEventListener('DOMContentLoaded',function(){
         var raw=String(d.status||d.state||d.health||'').trim().toLowerCase();
         if(!raw&&typeof d.online==='boolean') return d.online?'online':'offline';
         if(['online','healthy','connected','running','ready','ok'].indexOf(raw)>=0) return 'online';
-        if(['offline','disconnected','unreachable','error','failed'].indexOf(raw)>=0) return 'offline';
+        if(['offline','disconnected','unreachable','error','failed','check-fail','disabled'].indexOf(raw)>=0) return 'offline';
         return 'unknown';
       }
-      function mirrorStatusText(d){ return d && d.online===true ? '在线' : (d && d.online===false ? '离线' : '未检查'); }
+      function mirrorStatusText(d){ return tr(d && d.connectionLabel || (d && d.online===true ? '在线' : (d && d.online===false ? '离线' : '未检查'))); }
       function normalizeMirrorDevice(d){
         if(mirrorDeviceTools) return mirrorDeviceTools.normalize(d);
         var status=normalizeMirrorStatus(d);
-        return { id:d.id, name:d.name || d.displayName || d.serial || d.id || '未命名设备', model:d.model || d.product || '—', status:status, online:status==='online' ? true : (status==='offline' ? false : null), permission:d.permission !== false && d.noPermission !== true, viewers:d.viewerCount == null ? (d.viewers || 0) : d.viewerCount, controller:d.controllerName || d.controller || null, alas:d.alasStatus || d.alas && d.alas.status || '未加载', quality:d.quality || null };
+        return { id:d.id, name:d.name || d.displayName || d.serial || d.id || '未命名设备', model:d.model || d.product || '—', status:status, connectionLabel:d.connectionLabel, online:status==='online' ? true : (status==='offline' ? false : null), permission:d.permission !== false && d.noPermission !== true, viewers:d.viewerCount == null ? (d.viewers || 0) : d.viewerCount, controller:d.controllerName || d.controller || null, alas:d.alasStatus || d.alas && d.alas.status || '未加载', quality:d.quality || null };
       }
       function deviceListSignature(items, loadError){
         if(mirrorDeviceTools) return mirrorDeviceTools.signature(items,loadError);
         return JSON.stringify({
           error:!!loadError,
           devices:(items || []).map(function(d){
-            return [d.id,d.name,d.model,d.status,!!d.online,!!d.permission,d.viewers,d.controller || '',d.alas || '',d.quality && d.quality.name || '',d.quality && d.quality.meta || ''];
+            return [d.id,d.name,d.model,d.status,d.connectionLabel,!!d.online,!!d.permission,d.viewers,d.controller || '',d.alas || '',d.quality && d.quality.name || '',d.quality && d.quality.meta || ''];
           })
         });
       }
@@ -546,7 +546,7 @@ document.addEventListener('DOMContentLoaded',function(){
           syncAdminOnly();
           return;
         }
-        list.innerHTML=deviceItems.map(function(d){ var state=d.online===true?'online':(d.online===false?'offline':'unknown'); var meta=d.permission ? (d.controller ? '有控制权限' : '可获取控制') : '仅观看'; return '<div class="device-card' + (selectedDevice && selectedDevice.id===d.id ? ' selected' : '') + '" role="button" tabindex="0" data-device-id="'+escHtml(d.id)+'"><span class="dev-dot '+state+'" aria-hidden="true"></span><span class="dev-name">'+escHtml(d.name)+'</span><span class="dev-status '+state+'">'+mirrorStatusText(d)+'</span><span class="dev-meta">'+escHtml(meta)+'</span></div>'; }).join('');
+        list.innerHTML=deviceItems.map(function(d){ var state=d.online===true?'online':(d.online===false?'offline':'unknown'); var meta=d.permission ? (d.controller ? '有控制权限' : '可获取控制') : '仅观看'; return '<div class="device-card' + (selectedDevice && selectedDevice.id===d.id ? ' selected' : '') + '" role="button" tabindex="0" data-device-id="'+escHtml(d.id)+'"><span class="dev-dot '+state+'" aria-hidden="true"></span><span class="dev-name">'+escHtml(d.name)+'</span><span class="dev-status '+state+'">'+escHtml(mirrorStatusText(d))+'</span><span class="dev-meta">'+escHtml(meta)+'</span></div>'; }).join('');
         list.querySelectorAll('[data-device-id]').forEach(function(card){ card.addEventListener('click',function(){ selectDevice(card.getAttribute('data-device-id')); }); card.addEventListener('keydown',function(e){ if(e.key==='Enter' || e.key===' '){ e.preventDefault(); selectDevice(card.getAttribute('data-device-id')); } }); }); lucide.createIcons();
         syncViewSwitch();
         if(viewMode==='grid'&&gridView) gridView.render(deviceItems);
@@ -594,6 +594,10 @@ document.addEventListener('DOMContentLoaded',function(){
         selectedDevice=deviceById(id); renderDeviceList();
         var d=selectedDevice; if(!d) return;
         document.getElementById('mirror-device-name').textContent=d.name; document.getElementById('mirror-device-status').textContent=mirrorStatusText(d);
+        var offlineTitle=document.querySelector('[data-cstate="offline"] h2');
+        if(offlineTitle) offlineTitle.textContent=d.online===false ? mirrorStatusText(d) : tr('设备离线');
+        var offlineHint=document.querySelector('[data-cstate="offline"] p');
+        if(offlineHint) offlineHint.textContent=tr('请检查设备连接及 ADB 授权状态');
         var ddot=document.getElementById('mirror-device-dot');
         if(ddot){ ddot.classList.remove('off','err','unknown'); if(d.online===false) ddot.classList.add('off'); else if(d.online==null) ddot.classList.add('unknown'); }
         document.getElementById('start-watch').disabled=d.online!==true || !d.permission;

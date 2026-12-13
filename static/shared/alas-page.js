@@ -223,7 +223,7 @@
        function normalizeAlasDevice(d) {
          d = d || {};
          var status = resourceStatus(d);
-         return { id: String(d.id || d.deviceId || d.serial || ''), name: String(d.name || d.displayName || d.model || d.serial || d.id || '未命名设备'), model: String(d.model || d.product || '—'), status: status, online: status === 'online' ? true : (status === 'offline' ? false : null) };
+         return { id: String(d.id || d.deviceId || d.serial || ''), name: String(d.name || d.displayName || d.model || d.serial || d.id || '未命名设备'), model: String(d.model || d.product || '—'), connectionLabel: d.connectionLabel, status: status, online: status === 'online' ? true : (status === 'offline' ? false : null) };
        }
        function normalizeAlasConfig(c) {
          c = c || {};
@@ -964,7 +964,7 @@
         var userOpts = [{ value: '', label: '选择用户' }].concat(USERS.filter(function (item) {
           return item.role !== 'admin' || (mode === 'edit' && rel && item.id === rel.userId);
         }).map(function (item) { return { value: item.id, label: item.name }; }));
-        var devOpts = [{ value: '', label: '选择设备' }].concat(DEVICES.map(function (item) { return { value: item.id, label: item.name + (item.online === true ? '' : (item.online === false ? '（离线）' : '（未检查）')) }; }));
+        var devOpts = [{ value: '', label: '选择设备' }].concat(DEVICES.map(function (item) { return { value: item.id, label: item.name + (item.online === true ? '' : '（' + tr(item.connectionLabel || (item.online === false ? '离线' : '未检查')) + '）') }; }));
         var cfgOpts = [{ value: '', label: '选择 Runtime 配置' }].concat(CONFIGS.filter(function (item) { return item.inRuntime; }).map(function (item) { return { value: item.id, label: item.name + (item.task && item.task !== '—' ? ' · ' + item.task : '') }; }));
         fillSelect($('alasLinkUser'), userOpts, u ? u.id : '');
         fillSelect($('alasLinkDevice'), devOpts, (rel && rel.device) || (cfg && cfg.device) || '');

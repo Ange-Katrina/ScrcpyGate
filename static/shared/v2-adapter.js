@@ -330,8 +330,8 @@
     var method = String(opts.method || 'GET').toUpperCase();
     var body = opts.body;
     // Credential forms must never enter optional mirroring diagnostic exports.
-    var recordedBody = /^\/api\/admin\/geo\/(credentials|downloads)(?:\?|$)/.test(path)
-      ? null : body === undefined ? null : body;
+    var privateForm = /^\/api\/(?:auth|account|admin\/(?:users|geo\/(?:credentials|downloads)))(?:\/|\?|$)/.test(path);
+    var recordedBody = privateForm || body === undefined ? null : body;
     return Api.request(path, {
       method: method,
       query: opts.query,
@@ -362,7 +362,7 @@
         ok: false,
         status: httpStatus(error),
         ms: Date.now() - startedAt,
-        error: String((error && (error.message || error.detail)) || error)
+        error: privateForm ? null : String((error && (error.message || error.detail)) || error)
       });
       throw error;
     });
@@ -920,13 +920,21 @@
 
   /* ---------------- 设备/会话 ---------------- */
 
-  function deviceStatusOf(d) {
-    if (d.enabled === false) return 'disabled';
-    var s = String(d.adb_state || d.status_label || 'unknown').toLowerCase();
-    if (s === 'connected' || s === 'online' || s === 'ready') return 'online';
-    if (s === 'checking' || s === 'connecting') return 'connecting';
-    if (s === 'disconnected' || s === 'offline' || s === 'missing') return 'offline';
-    return 'check-fail';
+  // Group for filters, tri-state availability for controls, precise label for display.
+  function deviceConnection(d) {
+    var raw = String(d.adb_state || d.state || d.status_label || d.status || 'unknown').trim().toLowerCase();
+    function result(status, label) {
+      var pending = status === 'connecting' || status === 'unknown';
+      return { status: status, online: pending ? null : status === 'online', connectionLabel: label };
+    }
+    if (d.enabled === false || raw === 'disabled') return result('disabled', '已禁用');
+    if (['device', 'connected', 'online', 'ready'].includes(raw)) return result('online', '在线');
+    if (['checking', 'connecting'].includes(raw)) return result('connecting', '检查中');
+    if (['network_unreachable', 'unreachable', 'timeout'].includes(raw)) return result('offline', '无法连接');
+    if (['disconnected', 'offline', 'missing'].includes(raw)) return result('offline', '离线');
+    if (raw === 'unauthorized') return result('check-fail', 'ADB 未授权');
+    if (raw === 'unknown' && !d.last_checked_at && !d.last_error) return result('unknown', '未检查');
+    return result('check-fail', '检测失败');
   }
   function lockUsername(sess) {
     var lock = sess && sess.control_lock;
@@ -972,8 +980,7 @@
       name: d.name || d.display_name || 'Device',
       displayName: d.display_name || d.name,
       enabled: d.enabled !== false,
-      status: deviceStatusOf(d),
-      online: deviceStatusOf(d) === 'online',
+      ...deviceConnection(d),
       adb: adb,
       address: adb,
       latency: latency,
@@ -1207,7 +1214,7 @@
           id: publicId,
           name: d.name || d.display_name || String(publicId),
           model: '—',
-          online: deviceStatusOf(d) === 'online'
+          ...deviceConnection(d)
         };
       });
       var configNames = Array.isArray(configCatalogPayload.configs) ? configCatalogPayload.configs.slice() : [];
@@ -1230,7 +1237,7 @@
             var publicId = p.public_device_id || (ref && ref.publicId) || p.device_id;
             var matchedName = ref && ref.name;
             if (deviceIds.indexOf(publicId) < 0) deviceIds.push(publicId);
-            devices.push({ id: publicId, name: matchedName || String(p.device_id), model: '—', online: true });
+            devices.push({ id: publicId, name: matchedName || String(p.device_id), model: '—', online: null });
             devicePermissions.push({ deviceId: publicId, canView: true, canControl: !!p.can_control });
           });
         }
@@ -1495,8 +1502,12 @@
           deviceIds: deviceIds
         };
       });
+      var byPublicId = new Map(((results[2] && results[2].devices) || []).map(function (d) {
+        return [String(d.public_id || d.device_id || d.id), d];
+      }));
       var devices = (perm.devices || []).map(function (d) {
-        return { id: d.device_id, deviceId: d.device_id, name: d.name, online: d.enabled !== false };
+        var current = byPublicId.get(String(d.device_id)) || d;
+        return { id: d.device_id, deviceId: d.device_id, name: d.name, ...deviceConnection(current) };
       });
       var runtimeConfigs = (status.runtime_configs || []).map(function (name) { return String(name); });
       function openUrl(name, deviceId) {
@@ -4189,6 +4200,22 @@
           return false;
         }
       }, target, size.width, size.height, false, null, emitControlFailure);
+      var input = state.scrcpyInput;
+      input.resolveWheelMode = function () {
+        var socket = state.controlSocket;
+        function stillControls() {
+          return state.scrcpyInput === input && state.controlSocket === socket && socket &&
+            socket.readyState === 1 && state.controlOwnership && state.controlSocketDevice === deviceId;
+        }
+        if (!stillControls()) return Promise.resolve(null);
+        return apiRequest('/api/devices/' + encodeURIComponent(deviceId) + '/wheel-mode',
+          { timeout: 1200, cache: false }).then(function (mode) {
+          if (!stillControls()) return null;
+          return mode && mode.touch === true;
+        }).catch(function (error) {
+          return !stillControls() || [401, 403, 404].includes(httpStatus(error)) ? null : false;
+        });
+      };
       state.scrcpyInput.setKeyboardInputMode(state.keyboardInputMode);
       if (state.scrcpyInput.setViewportRotation) state.scrcpyInput.setViewportRotation(state.videoRotation);
       if (state.scrcpyInput.setFullscreenMode) state.scrcpyInput.setFullscreenMode(state.fullscreenMode);
@@ -5736,15 +5763,15 @@
     var cached = state.deviceRefMap[publicId] || {};
     return apiPost('/api/admin/devices/' + encodeURIComponent(internalIdFor(publicId)) + '/adb/test', {}).then(function (r) {
       var d = r || {};
-      var rawState = String(d.adb_state || d.state || '').toLowerCase();
-      var status = d.ok === true || rawState === 'device' || rawState === 'connected' ? 'online' : deviceStatusOf({ enabled: true, adb_state: rawState || 'unknown' });
+      var connection = deviceConnection(Object.assign({}, d, {
+        adb_state: d.adb_state || d.state || (d.ok === true ? 'online' : 'check-fail')
+      }));
       var failed = d.ok === false || !!String(d.last_error || '').trim();
       return {
         device: {
           id: publicId,
           internalId: cached.internalId || internalIdFor(publicId),
-          status: status,
-          online: status === 'online',
+          ...connection,
           adb: d.address || cached.address || '',
           latency: d.latency_ms != null ? d.latency_ms : null,
           heartbeat: fmtTs(d.last_checked_at),
@@ -5976,6 +6003,7 @@
     return apiPost('/api/auth/login', {
       username: body.username,
       password: body.password,
+      remember: body.remember === true,
       proof: body.proof || undefined
     }).then(function (payload) {
       updateCsrfMeta(payload && payload.csrf_token);

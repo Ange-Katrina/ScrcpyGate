@@ -130,8 +130,17 @@ async def api_auth_challenge(request: Request):
 @router.post("/api/auth/login")
 async def api_auth_login(request: Request):
     data = await parse_body(request)
-    username = str(data.get("username", "")).strip()
-    password = str(data.get("password", ""))
+    username = data.get("username")
+    password = data.get("password")
+    if (not isinstance(username, str) or not username.strip()
+            or not isinstance(password, str) or not password
+            or not isinstance(data.get("remember", False), bool)):
+        return JSONResponse(
+            status_code=400,
+            content={"code": "AUTH_INPUT_INVALID", "message": i18n.translate("login.error.invalid_credentials")},
+            headers={"Cache-Control": "no-store"},
+        )
+    username = username.strip()
     client_ip = security.client_ip(request)
     status = security.login_rate_limit_status(request, username)
     if status["limited"]:
@@ -252,10 +261,13 @@ async def api_auth_login(request: Request):
             content=content,
             headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
         )
+    remember = data.get("remember") is True
     try:
         session = await asyncio.to_thread(
             storage.create_session,
             user["username"],
+            remember=remember,
+            authenticated_hash=user["password_hash"],
             client_ip=security.client_ip(request),
             user_agent=request.headers.get("user-agent"),
             # 浏览器侧稳定设备标识（前端 api.js 统一带上）：安全页据此把同一台设备的
@@ -295,7 +307,8 @@ async def api_auth_login(request: Request):
     response = JSONResponse({"user": user_payload(user), "csrf_token": session["csrf_token"]})
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
-    set_session_cookie(response, session["sid"])
+    max_age = max(0, session["expires_at"] - storage.now_ts()) if remember else None
+    set_session_cookie(response, session["sid"], max_age=max_age)
     return response
 
 
@@ -634,13 +647,18 @@ async def api_change_password(request: Request):
     user = security.require_user(request)
     sess = security.get_current_session(request)
     payload = await parse_body(request)
-    current_password = str(payload.get("current_password", ""))
-    new_password = str(payload.get("new_password", ""))
-    confirm_password = str(payload.get("confirm_password", ""))
+    current_password = payload.get("current_password")
+    new_password = payload.get("new_password")
+    confirm_password = payload.get("confirm_password")
+    if not all(isinstance(value, str) and value for value in (current_password, new_password, confirm_password)):
+        raise HTTPException(status_code=400, detail=i18n.translate("server.error.passwords_mismatch"))
     if new_password != confirm_password:
         raise HTTPException(status_code=400, detail=i18n.translate("server.error.passwords_mismatch"))
     try:
-        await asyncio.to_thread(storage.change_user_password, user["username"], current_password, new_password)
+        removed = await asyncio.to_thread(
+            storage.change_user_password, user["username"], current_password, new_password,
+            keep_sid=sess["sid"] if sess else None,
+        )
     except ValueError as exc:
         # ISSUE-066：校验当前密码失败也计入登录失败计数并写审计，堵住持会话者
         # 无限次试错当前密码的口子（下一次登录同样会要求验证码）。
@@ -657,9 +675,6 @@ async def api_change_password(request: Request):
                 target_id=user["username"],
             )
         raise HTTPException(status_code=400, detail=public_error_detail(exc)) from exc
-    removed = await asyncio.to_thread(
-        storage.delete_other_sessions, user["username"], sess["sid"] if sess else None
-    )
     await account_connections.close_user_connections(
         user["username"],
         code=SESSION_REVOKED_CLOSE_CODE,

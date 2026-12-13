@@ -266,6 +266,7 @@
     }
     function statusText(device) {
       if (!device) return '—';
+      if (device.online !== true && device.connectionLabel) return tr(device.connectionLabel);
       if (device.online === false) return tr('离线');
       if (device.online == null) return tr('未检查');
       var parts = [tr('在线')];
@@ -298,7 +299,7 @@
           '</div>' +
           '<footer class="mg-actions">' +
             '<span class="mg-actions-main">' +
-              '<button class="mg-btn mg-btn-primary" type="button" data-action="start" title="' + startLabel + '" aria-label="' + startLabel + '"' + (offline || noPermission ? ' disabled' : '') + '><i data-lucide="play" aria-hidden="true"></i><span class="mg-btn-text">' + startLabel + '</span></button>' +
+              '<button class="mg-btn mg-btn-primary" type="button" data-action="start" title="' + startLabel + '" aria-label="' + startLabel + '"' + (device.online !== true || noPermission ? ' disabled' : '') + '><i data-lucide="play" aria-hidden="true"></i><span class="mg-btn-text">' + startLabel + '</span></button>' +
               '<button class="mg-btn mg-btn-stop" type="button" data-action="stop" title="' + stopLabel + '" aria-label="' + stopLabel + '" hidden><i data-lucide="square" aria-hidden="true"></i><span class="mg-btn-text">' + stopLabel + '</span></button>' +
             '</span>' +
             '<span class="mg-actions-end">' +
@@ -582,7 +583,6 @@
       element.setAttribute('data-state', state);
       var playing = state === 'playing';
       var busy = state === 'starting' || state === 'connecting';
-      var offline = tile.device.online === false;
       var noPermission = tile.device.permission === false;
       element.classList.toggle('is-playing', playing);
       element.classList.toggle('is-busy', busy);
@@ -591,9 +591,9 @@
       tile.buttons.start.hidden = isLive(tile) || state === 'starting';
       tile.buttons.stop.hidden = !isLive(tile) && state !== 'starting';
       tile.buttons.control.hidden = !playing;
-      tile.buttons.start.disabled = offline || noPermission || busy;
+      tile.buttons.start.disabled = tile.device.online !== true || noPermission || busy;
       tile.buttons.stop.disabled = false;
-      var placeholderText = offline ? tr('设备离线') : (noPermission ? tr('仅观看') : tr('未截图'));
+      var placeholderText = tile.device.online !== true ? statusText(tile.device) : (noPermission ? tr('仅观看') : tr('未截图'));
       if (tile.error) placeholderText = tile.error;
       tile.placeholderText.textContent = placeholderText;
       tile.overlayText.textContent = tile.error || (state === 'starting' ? tr('正在开始截图…') : tr('正在连接…'));
@@ -810,7 +810,7 @@
 
     function startTile(tile) {
       if (!tile || isLive(tile)) return;
-      if (tile.device.online !== true) { onNotice(tr('设备离线，无法投屏')); return; }
+      if (tile.device.online !== true) { onNotice(statusText(tile.device)); return; }
       if (tile.device.permission === false) { onNotice(tr('没有该设备的观看权限')); return; }
       if (liveCount() >= maxLive) { onNotice(tr('最多同时预览 ') + maxLive + tr(' 路，请先停止其他格子')); return; }
       setState(tile, 'starting', '');
@@ -936,10 +936,12 @@
         var tile = ensureTile(device);
         if (!tile) return;
         tile.device = device;
+        var dot = tile.element.querySelector('.mg-dot');
+        if (dot) dot.className = 'mg-dot ' + (device.online === true ? 'on' : device.online === false ? 'off' : 'unknown');
         tile.element.querySelector('.mg-stage').setAttribute('aria-label', noticeText('打开设备 {0} 的单视图', [device.name || device.id]));
         if (isLive(tile) && (device.online !== true || device.permission === false)) stopTile(tile);
         var resources = tile.element.querySelector('[data-action="metrics"]');
-        resources.disabled = device.online === false || device.permission === false;
+        resources.disabled = device.online !== true || device.permission === false;
         if (device.online === false || device.permission === false) {
           closeMetrics(tile);
         }
