@@ -5,7 +5,7 @@
       // Only initialise once: resizing and refreshes must not override a user's choice.
       var compactSettings = window.matchMedia('(max-width:767px)').matches;
       document.querySelectorAll('details.admin-disclosure, details.sec-disclosure:not(.ban-editor), details.geo-help').forEach(function (details) {
-        if (!details.closest('dialog')) details.open = !compactSettings;
+        if (!details.closest('dialog') && !details.hasAttribute('data-start-closed')) details.open = !compactSettings;
       });
       if (window.lucide) { lucide.createIcons(); }
 

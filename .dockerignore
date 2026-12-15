@@ -80,3 +80,7 @@ log/
 **/.geo-credentials-*.tmp
 **/.geo-downloads.json
 **/.geo-downloads-*.tmp
+
+/config.yaml
+
+/secrets/

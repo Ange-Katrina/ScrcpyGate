@@ -1203,3 +1203,21 @@ html, body { margin:0; height:100%; }
   outline: 2px solid var(--admin-brand);
   outline-offset: 2px;
 }
+
+.page-quality .quality-dock[hidden], .page-quality .quality-overview[hidden], #seg-panel-runtime[hidden] {display:none!important}
+#runtime-inputs {border:0;margin:0;padding:0;min-width:0}
+#runtime-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,410px),1fr));gap:16px;align-items:start}
+#runtime-fields .runtime-section {padding:18px;min-width:0}
+.runtime-section h3 {font-size:15px;font-weight:650}
+.runtime-section p,.runtime-row small,#runtime-message {display:block;color:var(--c-text-sub);font-size:12px;margin:4px 0}
+.runtime-row {display:grid;grid-template-columns:minmax(0,1fr) minmax(100px,30%) auto;align-items:center;gap:8px;padding:10px 0;border-top:1px solid var(--admin-border);font-size:13px}
+.runtime-row label {overflow-wrap:anywhere}
+#runtime-form .q-input {min-width:0;width:100%}
+#runtime-form .runtime-bar {display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px;margin-bottom:16px;position:sticky;top:0;z-index:10}
+#runtime-form #runtime-scope {max-width:320px}
+#runtime-message {flex:1}
+@media(max-width:540px){
+  .runtime-row {grid-template-columns:1fr auto}
+  .runtime-row label,#runtime-message {grid-column:1/-1;flex-basis:100%}
+  #runtime-form #runtime-scope {max-width:none}
+}

@@ -24,6 +24,7 @@ ROOT_FILES = (
     "compose.host.yaml",
     "compose.build.yaml",
     "compose.yaml",
+    "config.example.yaml",
     "deploy.sh",
     "docker-entrypoint.sh",
     "requirements.txt",

@@ -84,7 +84,7 @@
     updateOverflow();
   });
 
-  var panel = document.querySelector('.sec-layout');
+  var panel = document.getElementById('sec-panel-login');
   if (!panel) return;
   var list = document.getElementById('security-locked-list');
   var summary = document.getElementById('security-guard-summary');
@@ -105,8 +105,8 @@
     { name: 'captcha_enabled', kind: 'bool', id: 'security-guard-captcha' },
     { name: 'captcha_after_failures', kind: 'int', id: 'security-guard-captcha-after' },
     { name: 'lockout_threshold', kind: 'int', id: 'security-guard-lockout-threshold' },
-    { name: 'failure_window_seconds', kind: 'minutes', id: 'security-guard-window-minutes' },
-    { name: 'lockout_seconds', kind: 'minutes', id: 'security-guard-lockout-minutes' },
+    { name: 'failure_window_seconds', kind: 'duration', id: 'security-guard-window-minutes' },
+    { name: 'lockout_seconds', kind: 'duration', id: 'security-guard-lockout-minutes' },
     { name: 'captcha_ttl_seconds', kind: 'int', id: 'security-guard-captcha-ttl' },
     { name: 'captcha_issue_interval_seconds', kind: 'int', id: 'security-guard-issue-interval' },
     { name: 'captcha_bits_base', kind: 'int', id: 'security-pow-bits-base' },
@@ -114,10 +114,9 @@
     { name: 'captcha_bits_max', kind: 'int', id: 'security-pow-bits-max' }
   ];
   var PRESETS = {
-    off: { enabled: false },
-    lenient: { enabled: true, captcha_enabled: true, captcha_after_failures: 3, lockout_threshold: 10, failure_window_seconds: 1800, lockout_seconds: 300, captcha_bits_base: 12, captcha_bits_step: 1, captcha_bits_max: 14 },
-    standard: { enabled: true, captcha_enabled: true, captcha_after_failures: 1, lockout_threshold: 3, failure_window_seconds: 900, lockout_seconds: 300, captcha_bits_base: 14, captcha_bits_step: 2, captcha_bits_max: 18 },
-    strict: { enabled: true, captcha_enabled: true, captcha_after_failures: 1, lockout_threshold: 2, failure_window_seconds: 3600, lockout_seconds: 900, captcha_bits_base: 16, captcha_bits_step: 3, captcha_bits_max: 22 }
+    lenient: { enabled: true, captcha_enabled: true, captcha_ttl_seconds: 120, captcha_issue_interval_seconds: 2, captcha_after_failures: 3, lockout_threshold: 10, failure_window_seconds: 1800, lockout_seconds: 300, captcha_bits_base: 12, captcha_bits_step: 1, captcha_bits_max: 14 },
+    standard: { enabled: true, captcha_enabled: true, captcha_ttl_seconds: 120, captcha_issue_interval_seconds: 2, captcha_after_failures: 1, lockout_threshold: 3, failure_window_seconds: 900, lockout_seconds: 300, captcha_bits_base: 14, captcha_bits_step: 2, captcha_bits_max: 18 },
+    strict: { enabled: true, captcha_enabled: true, captcha_ttl_seconds: 120, captcha_issue_interval_seconds: 2, captcha_after_failures: 1, lockout_threshold: 2, failure_window_seconds: 3600, lockout_seconds: 900, captcha_bits_base: 16, captcha_bits_step: 3, captcha_bits_max: 22 }
   };
   var snapshot = { config: {}, defaults: {}, locked: [], active: [] };
 
@@ -141,9 +140,38 @@
     var node = control(field);
     if (!node) return undefined;
     if (field.kind === 'bool') return node.getAttribute('aria-checked') === 'true';
-    var value = Number(node.value);
-    if (!isFinite(value)) return undefined;
-    return field.kind === 'minutes' ? Math.round(value * 60) : Math.round(value);
+    if (!node.value || !node.validity.valid) return NaN;
+    return Number(node.value) * (field.unit ? Number(field.unit.value) : 1);
+  }
+
+  function updateBounds(field) {
+    var factor = Number(field.unit.value);
+    control(field).min = Math.ceil(10 / factor);
+    control(field).max = 86400 / factor;
+  }
+
+  function durationUnit(seconds) {
+    return seconds % 3600 === 0 ? 3600 : seconds % 60 === 0 ? 60 : 1;
+  }
+
+  function policy(config) {
+    if (!config.enabled) return translate('登录保护已关闭，仍需密码登录。');
+    function duration(value) {
+      var factor = durationUnit(value);
+      if (window.ScrcpyGateI18n && window.ScrcpyGateI18n.getLang() === 'en-US') {
+        return value / factor + ' ' + {1:'s', 60:'min', 3600:'h'}[factor];
+      }
+      return value / factor + ' ' + translate({1:'秒', 60:'分钟', 3600:'小时'}[factor]);
+    }
+    if (Object.values(config).some(Number.isNaN)) return translate('请检查输入范围。');
+    if (window.ScrcpyGateI18n && window.ScrcpyGateI18n.getLang() === 'en-US') {
+      return 'Within ' + duration(config.failure_window_seconds) + ', ' +
+        (config.captcha_enabled ? 'require verification after ' + config.captcha_after_failures + ' failed attempts per IP or account. ' : '') +
+        'Block sign-in from the same IP for ' + duration(config.lockout_seconds) + ' after ' + config.lockout_threshold + ' failed attempts.';
+    }
+    return duration(config.failure_window_seconds) + ' 内，' +
+      (config.captcha_enabled ? '同一 IP 或账号失败 ' + config.captcha_after_failures + ' 次后需验证，' : '') +
+      '同一 IP 失败 ' + config.lockout_threshold + ' 次后限制登录 ' + duration(config.lockout_seconds) + '。';
   }
 
   function writeControl(field, value) {
@@ -153,11 +181,10 @@
       node.setAttribute('aria-checked', value ? 'true' : 'false');
       return;
     }
-    if (field.kind === 'minutes') {
-      // 秒转分钟展示：不足 1 分钟的非零值向上取整为 1，避免显示成 0。
-      var minutes = Math.round(Number(value) / 60);
-      node.value = String(Number(value) > 0 ? Math.max(1, minutes) : 0);
-      return;
+    if (field.unit) {
+      field.unit.value = String(durationUnit(value));
+      updateBounds(field);
+      value /= Number(field.unit.value);
     }
     node.value = String(value);
   }
@@ -167,62 +194,42 @@
     var enabled = readControl(FIELDS[0]) !== false;
     var captcha = enabled && readControl(FIELDS[1]) !== false;
     panel.classList.toggle('is-guard-off', !enabled);
+    if (powBenchmarkBtn) powBenchmarkBtn.disabled = !captcha || powBenchmarkBtn.dataset.busy === 'true';
     FIELDS.forEach(function (field) {
       var node = control(field);
       if (!node) return;
       if (field.name === 'enabled') return;
-      var off = !enabled || (field.name !== 'captcha_enabled' && !captcha);
+      var off = !enabled || (!captcha && field.name.indexOf('captcha_') === 0 && field.name !== 'captcha_enabled');
       node.disabled = off;
+      if (field.unit) field.unit.disabled = off;
       var row = panel.querySelector('.guard-row[data-field="' + field.name + '"]');
       if (row) row.classList.toggle('is-muted', off);
     });
   }
 
-  function serverValue(field) {
-    if (field.kind === 'bool') return snapshot.config[field.name] !== false;
-    return snapshot.config[field.name];
-  }
-
   function matchesServer(field) {
-    // 秒字段以分钟展示，比较时按展示精度归一化，避免加载后立即被判为「已修改」。
-    var value = readControl(field);
-    if (value === undefined) return true;
-    var server = serverValue(field);
-    if (field.kind === 'minutes') {
-      var displayed = Number(server) > 0 ? Math.max(1, Math.round(Number(server) / 60)) * 60 : 0;
-      return value === displayed;
-    }
-    return value === server;
+    return readControl(field) === snapshot.config[field.name];
   }
 
   function dirty() {
-    return FIELDS.some(function (field) { return !matchesServer(field); });
+    return snapshot.config.enabled !== undefined && FIELDS.some(function (field) { return !matchesServer(field); });
   }
 
   function syncPresetState() {
-    // 预置是「当前取值属于哪一档」的显示，不单独存状态：手动改数值后高亮立即跟随。
-    panel.querySelectorAll('.guard-preset:not(.pow-bench)').forEach(function (button) {
-      var preset = PRESETS[button.getAttribute('data-preset')];
-      var active = false;
-      if (preset) {
-        active = Object.keys(preset).every(function (name) {
-          var field = FIELDS.filter(function (item) { return item.name === name; })[0];
-          if (!field) return true;
-          return matchesPresetValue(field, preset[name]);
-        });
-      }
+    var draft = {};
+    FIELDS.forEach(function (field) { draft[field.name] = readControl(field); });
+    var matched = false;
+    panel.querySelectorAll('[data-preset]').forEach(function (button) {
+      var preset = PRESETS[button.dataset.preset];
+      var active = Object.keys(preset).every(function (key) { return draft[key] === preset[key]; });
       button.classList.toggle('active', active);
-      button.setAttribute('aria-pressed', active ? 'true' : 'false');
+      button.setAttribute('aria-pressed', String(active));
+      matched = matched || active;
     });
-  }
-
-  function matchesPresetValue(field, expected) {
-    var value = readControl(field);
-    if (value === undefined) return false;
-    if (field.kind === 'minutes') {
-      return value === (Number(expected) > 0 ? Math.max(1, Math.round(Number(expected) / 60)) * 60 : 0);
-    }
-    return value === expected;
+    document.getElementById('guard-custom').hidden = matched || !draft.enabled;
+    var preview = document.getElementById('guard-policy');
+    preview.hidden = !dirty();
+    preview.textContent = policy(draft);
   }
 
   function syncSaveState() {
@@ -258,6 +265,7 @@
         li.innerHTML = '<span class="guard-locked-ip">' + escapeText(entry.ip) + '</span>'
           + '<span class="guard-locked-meta">剩余 ' + fmtCountdown(entry.retry_after) + '</span>'
           + '<button type="button" class="guard-unlock" data-key="' + escapeText(entry.key) + '">解除</button>';
+        li.querySelector('.guard-locked-meta').dataset.until = Date.now() + entry.retry_after * 1000;
         list.appendChild(li);
       });
       active.forEach(function (entry) {
@@ -277,7 +285,10 @@
     var config = snapshot.config || {};
     var providerLabel = document.getElementById('security-pow-provider');
     if (providerLabel) providerLabel.textContent = snapshot.pow_provider === 'builtin' ? translate('内置 PoW') : String(snapshot.pow_provider || '—');
-    if (!summary) return;
+    document.getElementById('guard-current').textContent = policy(config);
+    document.getElementById('guard-source').textContent = snapshot.overridden.length ? '后台自定义' :
+      snapshot.deployment_configured ? '部署配置' : '系统默认';
+    summary.dataset.enabled = String(config.enabled);
     if (config.enabled === false) {
       summary.textContent = '已关闭';
     } else if (config.captcha_enabled === false) {
@@ -324,32 +335,20 @@
     }
     var feedback = document.getElementById('security-pow-feedback');
     if (feedback) {
+      var ttl = readControl(fieldByName('captcha_ttl_seconds'));
       var high = values && values.max > 20;
-      feedback.dataset.tone = high ? 'warn' : '';
+      var tight = powBench && values && Math.pow(2, values.max) * powBench.msPerHash >= Math.min(30000, ttl * 1000 - 1000);
+      feedback.dataset.tone = high || tight ? 'warn' : '';
       feedback.textContent = values && values.base > values.max ? translate('首题难度不能高于难度上限。')
+        : tight ? translate('本机预计验证时间可能超过有效期或计算时限，请降低难度或延长有效期。')
         : high ? translate('高难度可能让手机验证超过 30 秒计算期限；建议降低上限并实测。')
           : values ? translate('难度阶梯') + ': ' + [0, 1, 2, 3].map(function (index) { return Math.min(values.max, values.base + index * values.step); }).join(' → ') + ' bits' : '';
     }
-    document.querySelectorAll('[data-pow-preset]').forEach(function (button) {
-      var parts = button.dataset.powPreset.split(',').map(Number);
-      button.setAttribute('aria-pressed', String(!!values && values.base === parts[0] && values.step === parts[1] && values.max === parts[2]));
-    });
     if (powMath) {
       powMath.textContent = translate('点击「开始试算」，查看当前难度在这台设备上的预计等待时间。');
       powMath.hidden = !!powBench;
     }
   }
-
-  document.querySelectorAll('[data-pow-preset]').forEach(function (button) {
-    button.addEventListener('click', function () {
-      var values = button.dataset.powPreset.split(',').map(Number);
-      ['captcha_bits_base', 'captcha_bits_step', 'captcha_bits_max'].forEach(function (name, index) {
-        var node = control(fieldByName(name));
-        node.value = String(values[index]);
-        node.dispatchEvent(new Event('input', { bubbles: true }));
-      });
-    });
-  });
 
   function renderPowBenchResult() {
     if (!powBenchResult) return;
@@ -379,11 +378,13 @@
     }
     // 基准难度取 12 bits（期望 4096 次哈希），几十毫秒出结果；再用
     // 「单次哈希耗时 × 2^bits」推算目标难度，避免真去算配置里的 18+ bits。
+    powBenchmarkBtn.dataset.busy = 'true';
     powBenchmarkBtn.disabled = true;
     powBenchmarkBtn.textContent = translate('试算中…');
     var started = performance.now();
     function finish() {
-      powBenchmarkBtn.disabled = false;
+      delete powBenchmarkBtn.dataset.busy;
+      applyDisabledState();
       powBenchmarkBtn.textContent = translate('重新试算');
     }
     solver.benchmark().then(function (result) {
@@ -405,6 +406,7 @@
   function render(payload) {
     snapshot = payload || { config: {}, defaults: {}, locked: [], active: [] };
     snapshot.config = snapshot.config || {};
+    panel.querySelector('.login-card').inert = false;
     renderSummary();
     renderConfig();
     renderLocked();
@@ -420,6 +422,18 @@
 
   function save(body, doneText) {
     if (!window.ScrcpyGateApi) return;
+    var next = body.reset ? snapshot.defaults : Object.assign({}, snapshot.config, body);
+    if (next.enabled && next.captcha_enabled && next.captcha_after_failures >= next.lockout_threshold) {
+      setStatus(translate('验证触发次数必须小于封禁阈值'), 'error');
+      control(fieldByName('captcha_after_failures')).focus();
+      return;
+    }
+    if (next.captcha_bits_base > next.captcha_bits_max) {
+      panel.querySelector('.sec-advanced').open = true;
+      setStatus(translate('初始难度不能超过难度上限'), 'error');
+      return;
+    }
+    panel.querySelector('.login-card').inert = true;
     if (saveBtn) saveBtn.disabled = true;
     setStatus('保存中…', '');
     window.ScrcpyGateApi.configured('login.guard.update', { method: 'PUT', body: body })
@@ -429,8 +443,8 @@
       })
       .catch(function (error) {
         setStatus('保存失败：' + (error && error.message ? error.message : '未知错误'), 'error');
-        if (saveBtn) saveBtn.disabled = false;
-      });
+        saveBtn.disabled = !dirty();
+      }).finally(function () { panel.querySelector('.login-card').inert = false; });
   }
 
   FIELDS.forEach(function (field) {
@@ -452,6 +466,13 @@
         }
       });
     } else {
+      if (field.kind === 'duration') {
+        field.unit = node.parentElement.querySelector('select');
+        field.unit.addEventListener('change', function () {
+          updateBounds(field);
+          syncSaveState();
+        });
+      }
       node.addEventListener('input', syncSaveState);
       node.addEventListener('change', syncSaveState);
     }
@@ -473,31 +494,57 @@
   // 试算按钮复用 guard-preset 的样式，但不是「强度预置」，所以不进预置选择器。
   if (powBenchmarkBtn) powBenchmarkBtn.addEventListener('click', runPowBenchmark);
   if (window.ScrcpyGateI18n && window.ScrcpyGateI18n.on) {
-    window.ScrcpyGateI18n.on(function () { renderPow(); renderPowBenchResult(); });
+    window.ScrcpyGateI18n.on(function () {
+      if (snapshot.config.enabled !== undefined) { renderSummary(); syncPresetState(); }
+      renderPow();
+      renderPowBenchResult();
+    });
   }
 
   if (saveBtn) saveBtn.addEventListener('click', function () {
-    // 只提交被修改过的字段：未触碰的项保持服务端当前值，避免把按秒存储的
-    // 配置按分钟取整后回写。
     var body = {};
-    var pending = 0;
-    FIELDS.forEach(function (field) {
-      if (matchesServer(field)) return;
+    for (var field of FIELDS) {
+      if (control(field).disabled || matchesServer(field)) continue;
       var value = readControl(field);
-      if (value === undefined) return;
+      if (Number.isNaN(value)) {
+        var node = control(field);
+        var details = node.closest('details');
+        if (details) details.open = true;
+        setStatus(node.getAttribute('aria-label') + ' · ' + node.min + '–' + node.max, 'error');
+        node.reportValidity();
+        return;
+      }
       body[field.name] = value;
-      pending += 1;
-    });
-    if (!pending) {
-      setStatus('未修改', '');
-      if (saveBtn) saveBtn.disabled = true;
-      return;
     }
-    save(body, '已保存并立即生效');
+    if (body.enabled === false) {
+      confirmAction({title:'关闭登录保护？', message:'将暂停失败计数、人机验证和临时登录限制。',
+        detail:'仍需密码登录，IP 封禁和地域限制继续生效。', accept:'确认关闭'})
+        .then(function (ok) { if (ok) save(body, '已关闭登录保护'); });
+    } else save(body, '已保存并立即生效');
   });
-  if (resetBtn) resetBtn.addEventListener('click', function () {
-    save(snapshot.defaults || {}, '已恢复为环境变量默认值');
+  resetBtn.addEventListener('click', function () {
+    confirmAction({title:'恢复默认设置？', message:'清除登录保护的后台设置，放弃未保存的修改，立即跟随部署配置。',
+      detail:snapshot.defaults ? policy(snapshot.defaults) : '', accept:'恢复默认'})
+      .then(function (ok) { if (ok) save({reset:true}, '已恢复默认'); });
   });
+  window.addEventListener('beforeunload', function (event) {
+    if (!dirty()) return;
+    event.preventDefault();
+    event.returnValue = '';
+  });
+
+  function refreshActivity(payload) {
+    if (snapshot.config.enabled !== undefined && panel.querySelector('.login-card').inert) return;
+    if (!dirty()) return render(payload);
+    snapshot.locked = payload.locked;
+    snapshot.active = payload.active;
+    renderLocked();
+  }
+  function refresh() {
+    window.ScrcpyGateApi.configured('login.guard').then(refreshActivity)
+      .catch(function () { count.textContent = '刷新失败'; });
+  }
+  document.getElementById('guard-refresh').addEventListener('click', refresh);
 
   list.addEventListener('click', function (event) {
     var button = event.target && event.target.closest ? event.target.closest('.guard-unlock') : null;
@@ -505,15 +552,21 @@
     var key = button.getAttribute('data-key');
     if (!key || !window.ScrcpyGateApi) return;
     window.ScrcpyGateApi.configured('login.guard.unlock', { method: 'POST', body: { key: key } })
-      .then(function (payload) { render(payload && payload.snapshot); })
+      .then(function (payload) { refreshActivity(payload.snapshot); })
       .catch(function () { if (count) count.textContent = '解除失败'; });
   });
 
-  // 每 60 秒刷新一次封禁列表，但不覆盖正在编辑的控件（有未保存修改时跳过）。
   window.setInterval(function () {
-    if (!window.ScrcpyGateApi || dirty()) return;
-    window.ScrcpyGateApi.configured('login.guard').then(render).catch(function () {});
+    if (!panel.hidden && !document.hidden) refresh();
   }, 60000);
+  window.setInterval(function () {
+    if (panel.hidden || document.hidden) return;
+    list.querySelectorAll('[data-until]').forEach(function (node) {
+      var remaining = Math.ceil((Number(node.dataset.until) - Date.now()) / 1000);
+      node.textContent = remaining > 0 ? '剩余 ' + fmtCountdown(remaining) : '已到期';
+      if (remaining <= 0) node.removeAttribute('data-until');
+    });
+  }, 1000);
 
   // ---- 登录会话：谁登录了系统，可一键踢出（login.sessions / login.sessions.revoke） ----
   var sessionList = document.getElementById('login-sessions-list');

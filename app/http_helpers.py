@@ -65,6 +65,8 @@ SERVER_ERROR_MESSAGE_KEYS = {
     "invalid_login_guard_config": "server.error.invalid_request",
     "invalid_login_guard_field": "server.error.invalid_request",
     "invalid_login_guard_boolean": "server.error.invalid_boolean",
+    "captcha_after_failures must be below lockout_threshold": "server.error.invalid_guard_threshold",
+    "invalid_login_guard_difficulty": "server.error.invalid_guard_difficulty",
     "invalid_login_guard_value": "server.error.invalid_guard_value",
     "device_view_permission_required": "server.error.device_view_permission_required",
     "account_expired_or_missing": "server.error.account_expired_or_missing",

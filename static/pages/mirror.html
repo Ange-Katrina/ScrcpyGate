@@ -23,7 +23,6 @@
   <main class="app" data-viewport-mode="app-shell">
     <header class="topnav">
       <div class="topnav-left">
-        <button class="mobile-menu-btn" id="mobile-menu-btn" type="button" aria-label="打开菜单" title="菜单"><i data-lucide="menu"></i></button>
         <span class="app-icon" aria-hidden="true"><i data-lucide="monitor"></i></span>
         <nav class="topnav-nav" aria-label="页面导航">
           <a class="topnav-link active" href="/mirror" aria-current="page">投屏工作台</a>
@@ -34,6 +33,9 @@
         </div>
       </div>
       <div class="topnav-actions">
+        <a id="mirror-admin-link" data-dom-id="mirror-admin-link" data-admin-only style="display:none" class="workbench-admin" href="/admin" title="后台管理">
+          <i data-lucide="shield"></i><span class="menu-text"><b>后台管理</b></span>
+        </a>
         <button class="tool-btn" id="themeToggle" aria-label="切换主题" title="切换主题"><i data-lucide="sun-moon"></i></button>
         <button class="tool-btn" id="notify-btn" aria-label="通知" title="通知" aria-haspopup="true" aria-expanded="false"><i data-lucide="bell"></i><span class="notify-dot" id="notify-dot" hidden></span></button>
         <button class="topnav-user" id="topnav-account" type="button" aria-label="账户设置" aria-haspopup="dialog" aria-controls="up-panel" title="账户设置">
@@ -52,31 +54,11 @@
       </div>
     </div>
     <aside class="sidebar" id="sidebar" aria-label="主导航">
-      <button class="collapse-btn" id="sidebarToggle" aria-label="收起侧边栏" title="收起侧边栏" aria-expanded="true"><i data-lucide="panel-left-close"></i></button>
-      <nav class="sidebar-nav" aria-label="工作区导航">
-        <a class="menu-item" href="#" id="visual-item" title="画面" aria-haspopup="dialog" aria-controls="vp-panel">
-          <i data-lucide="sliders-horizontal"></i><span class="menu-text"><b>画面</b></span>
-        </a>
-        <a class="menu-item" href="#" id="alas-item" title="ALAS" aria-haspopup="dialog" aria-controls="ap-panel">
-          <i data-lucide="bot"></i><span class="menu-text"><b>ALAS</b></span>
-        </a>
-        <a class="menu-item" href="#" id="record-item" data-admin-only title="投屏记录" aria-haspopup="dialog" aria-controls="tl-panel">
-          <i data-lucide="activity"></i><span class="menu-text"><b>投屏记录</b></span><i class="rec-dot" id="record-dot" hidden aria-hidden="true"></i>
-        </a>
-        <a class="menu-item" href="#" title="账户" id="acct-item" aria-haspopup="dialog" aria-controls="up-panel">
-          <i data-lucide="user-round"></i><span class="menu-text"><b>账户</b></span>
-        </a>
-      </nav>
-      <nav class="sidebar-nav" aria-label="管理导航">
-        <a id="mirror-admin-link" data-dom-id="mirror-admin-link" data-admin-only class="menu-item" href="/admin" title="后台管理">
-          <i data-lucide="monitor"></i><span class="menu-text"><b>后台管理</b></span>
-        </a>
-      </nav>
-      <div class="sidebar-divider dev-divider"></div>
       <section class="device-panel" id="device-panel" aria-label="设备管理面板">
         <button class="device-entry" type="button" title="设备管理" aria-label="设备管理"><i data-lucide="smartphone"></i></button>
         <div class="device-head">
           <div class="device-title"><b>设备</b><span id="device-count">—</span></div>
+          <button class="collapse-btn" id="sidebarToggle" aria-label="收起侧边栏" title="收起侧边栏" aria-expanded="true"><i data-lucide="panel-left-close"></i></button>
         </div>
         <div class="device-list" id="device-list" data-scroll-region="devices">
           <div class="device-empty" id="device-empty">
@@ -89,13 +71,17 @@
         </div>
         <div class="device-scrollbar" id="device-scrollbar" aria-hidden="true"></div>
       </section>
-      <section class="sidebar-prefs" aria-label="账户与投屏偏好">
-        <span class="sidebar-prefs-title">账户与投屏</span>
+      <nav class="workbench-shortcuts" aria-label="投屏设置">
+        <a class="menu-item" href="#" id="visual-item" title="画面" aria-haspopup="dialog" aria-controls="vp-panel">
+          <i data-lucide="sliders-horizontal"></i><span class="menu-text"><b>画面设置</b></span>
+        </a>
+        <a class="menu-item" href="#" id="alas-item" title="ALAS" aria-haspopup="dialog" aria-controls="ap-panel">
+          <i data-lucide="bot"></i><span class="menu-text"><b>ALAS 设置</b></span>
+        </a>
+      </nav>
+      <details open class="sidebar-prefs" aria-label="账户与投屏偏好">
+        <summary class="sidebar-prefs-title"><i data-lucide="settings"></i><span>投屏偏好</span><i data-lucide="chevron-down" aria-hidden="true"></i></summary>
         <div class="sidebar-prefs-card">
-          <div class="sidebar-pref-row sidebar-pref-expiry">
-            <span class="sidebar-pref-icon" aria-hidden="true"><i data-lucide="calendar-days"></i></span>
-            <div class="up-expiry" id="up-expiry" data-state="ok" data-i18n-skip aria-label="账号有效期"><span id="up-expiry-text">—</span></div>
-          </div>
           <div class="ap-switch-row sidebar-pref-row" id="sidebar-exit-guard">
             <span class="sidebar-pref-icon" aria-hidden="true"><i data-lucide="refresh-cw"></i></span>
             <span class="ap-switch-copy"><b>退出后检测 ALAS</b></span>
@@ -106,17 +92,19 @@
             <span class="ap-switch-copy"><b>观看时获取控制</b></span>
             <button class="ap-switch sg-switch" id="watch-auto-control" type="button" role="switch" aria-checked="false" aria-label="投屏自动获取控制" title="开始观看时，仅在有权限且控制权空闲时尝试获取"><i></i></button>
           </div>
+          <a class="menu-item" href="#" id="record-item" data-admin-only style="display:none" title="投屏记录" aria-haspopup="dialog" aria-controls="tl-panel">
+            <i data-lucide="activity"></i><span class="menu-text"><b>投屏记录</b></span><i class="rec-dot" id="record-dot" hidden aria-hidden="true"></i>
+          </a>
         </div>
-      </section>
-      <div class="sidebar-divider logout-divider"></div>
-      <nav class="sidebar-nav logout-nav" aria-label="退出">
-        <a class="menu-item logout" data-logout href="/login" title="退出登录">
-          <i data-lucide="log-out"></i><span class="menu-text"><b>退出</b></span>
-        </a>
-      </nav>
+      </details>
+      <div class="sidebar-pref-row sidebar-pref-expiry">
+        <span class="sidebar-pref-icon" aria-hidden="true"><i data-lucide="calendar-days"></i></span>
+        <span>账户有效期</span><div class="up-expiry" id="up-expiry" data-state="ok" data-i18n-skip aria-label="账号有效期"><span id="up-expiry-text">—</span></div>
+      </div>
     </aside>
     <div class="mobile-scrim" id="mobile-scrim" aria-hidden="true"></div>
     <div class="workspace overflow-y-auto" id="workspace" data-scroll-region="primary">
+        <button class="mobile-menu-btn" id="mobile-menu-btn" aria-expanded="false" type="button" aria-label="展开侧边栏" title="展开侧边栏" aria-controls="sidebar"><i data-lucide="panel-left-open"></i></button>
       <div class="control-loss-notice" id="control-loss-notice" hidden>
         <span id="control-loss-text" role="status" aria-live="polite" aria-atomic="true"></span>
         <button id="control-loss-dismiss" type="button" aria-label="关闭提示" title="关闭提示"><i data-lucide="x" aria-hidden="true"></i></button>
@@ -501,54 +489,18 @@
             </div>
             <p class="vp-note">只改变本页显示尺寸,不会重启视频流。</p>
           </section>
-          <div class="vp-tabs" role="tablist" aria-label="画质设置">
-            <span class="vp-seg-thumb" aria-hidden="true"></span>
-            <button class="vp-tab active" type="button" role="tab" id="vp-tab-presets" data-vp-seg="presets" aria-selected="true" aria-controls="vp-panel-presets"><i data-lucide="layout-grid"></i><span>预设</span></button>
-            <button class="vp-tab" type="button" role="tab" id="vp-tab-tuning" data-vp-seg="tuning" aria-selected="false" aria-controls="vp-panel-tuning" tabindex="-1"><i data-lucide="sliders-horizontal"></i><span>微调</span></button>
-          </div>
-          <section class="vp-group" id="vp-panel-presets" data-vp-panel="presets" role="tabpanel" aria-labelledby="vp-tab-presets">
+          <section class="vp-group" id="vp-panel-presets">
             <div class="vp-group-title"><h3>画质预设</h3><span class="vp-hint">点击即应用</span></div>
             <div class="vp-profiles" id="vp-presets" role="radiogroup" aria-label="画质预设"></div>
-            <p class="vp-note" id="vp-custom-hint" hidden>当前使用手动微调参数，可在「微调」页签修改。</p>
           </section>
-          <section class="vp-group" id="vp-panel-tuning" data-vp-panel="tuning" role="tabpanel" aria-labelledby="vp-tab-tuning" hidden>
-            <div class="vp-group-title" id="vp-custom-title"><h3>参数微调</h3><span class="vp-hint vp-hint-warn">修改后点击应用画质</span></div>
-            <div class="vp-custom" id="vp-custom">
-              <label class="vp-field">输出尺寸
-                <span class="vp-input-wrap"><select id="vp-res" aria-label="输出尺寸">
-                  <option value="854x480">854 × 480</option>
-                  <option value="1280x720" selected>1280 × 720</option>
-                  <option value="1920x1080">1920 × 1080</option>
-                  <option value="custom">自定义</option>
-                </select></span>
-              </label>
-              <div class="vp-res-custom" id="vp-res-custom" hidden>
-                <label class="vp-field">宽
-                  <span class="vp-input-wrap"><input id="vp-resw" type="number" min="320" max="1920" step="1" inputmode="numeric"><span class="vp-unit">px</span></span>
-                </label>
-                <label class="vp-field">高
-                  <span class="vp-input-wrap"><input id="vp-resh" type="number" min="240" max="1920" step="1" inputmode="numeric"><span class="vp-unit">px</span></span>
-                </label>
-              </div>
-              <label class="vp-field">帧率上限
-                <span class="vp-input-wrap"><input id="vp-fps" type="number" min="15" max="240" step="1" inputmode="numeric"><span class="vp-unit">fps</span></span>
-              </label>
-              <label class="vp-field">目标码率
-                <span class="vp-input-wrap"><input id="vp-bitrate" type="number" min="0.5" max="10" step="0.5" inputmode="decimal"><span class="vp-unit">Mbps</span></span>
-              </label>
-            </div>
-            <button class="vp-apply" id="vp-apply" type="button">应用画质</button>
-            <p class="vp-note">尺寸按长边上限缩放，保持设备比例；帧率为上限，静止画面会降低帧率。建议先选 30 fps，游戏可尝试 60 fps；卡顿时先降低分辨率或码率。</p>
-          </section>
-          <div class="vp-group-title vp-group-title-extra" id="vp-fullscreen-title"><h3>全屏默认画质</h3></div>
-          <label class="vp-field vp-field-select" id="vp-fullscreen-field">
-            <span class="vp-input-wrap"><select id="vp-fullscreen" aria-label="全屏默认画质"></select></span>
-          </label>
+          <div id="vp-fullscreen-field" hidden>
+            <span>全屏默认画质</span><strong id="vp-fullscreen"></strong>
+          </div>
           <div class="vp-status" id="vp-status" role="status" aria-live="polite">
             <span class="vp-status-dot" id="vp-status-dot"><i data-lucide="check"></i></span>
             <span id="vp-status-text">画质设置已同步</span>
           </div>
-          <p class="vp-note">预设一键应用；手动参数需点击应用画质。修改编码参数可能短暂重启共享视频流。</p>
+          <p class="vp-note">切换预设可能短暂重启共享视频流。</p>
         </div>
       </section>
       <div class="vp-backdrop" id="ap-backdrop" aria-hidden="true"></div>
@@ -620,7 +572,7 @@
       <section class="vp-panel up-panel" id="up-panel" role="dialog" aria-modal="true" aria-label="账户设置" aria-hidden="true" inert>
         <span class="vp-grabber" aria-hidden="true"></span>
         <header class="vp-head">
-          <div class="vp-head-copy"><h2 id="up-title">账户</h2><p id="up-subtitle">资料、偏好与安全</p></div>
+          <div class="vp-head-copy"><h2 id="up-title">账户</h2><p id="up-subtitle">账户信息与安全</p></div>
           <button class="vp-close" id="up-close" type="button" aria-label="关闭"><i data-lucide="x"></i></button>
         </header>
         <div class="vp-body">
@@ -634,6 +586,7 @@
                 <span class="up-role" id="up-role"></span>
               </span>
             </div>
+            <div class="up-last-login"><i data-lucide="calendar-days"></i><span id="up-expiry-info" data-i18n-skip></span></div>
             <div class="up-last-login"><i data-lucide="clock"></i><span id="up-last-login">上次登录 —</span></div>
 
             <div class="vp-group-title vp-group-title-extra"><h3>修改密码</h3><span class="vp-hint">至少 12 位</span></div>
@@ -662,6 +615,7 @@
               <span id="up-status-text">账户信息已同步</span>
             </div>
 
+            <button class="ap-btn up-other-sessions" id="up-revoke-others" type="button"><i data-lucide="monitor-off"></i>退出其他设备</button>
             <button class="ap-btn up-logout" id="up-logout" type="button"><i data-lucide="log-out"></i>退出登录</button>
             <p class="vp-note">账号状态由管理员维护；退出后需要重新登录才能继续使用。</p>
           </section>

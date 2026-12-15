@@ -851,28 +851,20 @@
   </section>
  </div>
  <div aria-labelledby="sec-tab-login" class="sec-tab-panel" hidden="" id="sec-panel-login" role="tabpanel" tabindex="0">
-  <p class="sec-hint sec-section-intro">
-   只管理登录验证与失败限制。访问记录、IP 封禁和地域限制分别设置，不受登录保护开关影响。
-  </p>
-  <div class="sec-layout">
-   <div class="sec-col">
-    <section aria-labelledby="sec-switch-title" class="panel sec-card" data-card="switch">
-     <div class="panel-header">
-      <h2 class="panel-title" id="sec-switch-title">
-       登录保护
-       <span class="panel-subtitle" id="security-guard-summary">
-        加载中…
-       </span>
-      </h2>
-     </div>
-     <div class="guard-body">
+  <div class="login-layout">
+   <section class="login-card" aria-labelledby="sec-switch-title" inert>
+    <header class="login-head">
+     <h2 id="sec-switch-title"><i data-lucide="shield-check"></i>登录保护</h2>
+     <span id="security-guard-summary">加载中…</span>
+    </header>
+    <div class="guard-body">
       <div class="guard-row" data-field="enabled">
        <div class="guard-copy">
         <b>
          登录保护
         </b>
         <span>
-         失败计数、人机验证与封禁的总开关；关闭后登录不再有任何限制
+         关闭后暂停失败计数、人机验证和临时登录限制，保留设置。
         </span>
        </div>
        <button aria-checked="true" aria-label="登录保护" class="guard-switch sg-switch" data-field="enabled" id="security-guard-enabled" role="switch" type="button">
@@ -886,7 +878,7 @@
          人机验证
         </b>
         <span>
-         失败后点击验证按钮完成工作量证明；关闭则只保留失败计数与封禁
+         达到失败次数后要求完成验证，关闭后仍会限制登录。
         </span>
        </div>
        <button aria-checked="true" aria-label="人机验证" class="guard-switch sg-switch" data-field="captcha_enabled" id="security-guard-captcha" role="switch" type="button">
@@ -894,20 +886,12 @@
         </i>
        </button>
       </div>
-     </div>
-    </section>
-    <section aria-labelledby="sec-limits-title" class="panel sec-card" data-card="limits">
-     <div class="panel-header">
-      <h2 class="panel-title" id="sec-limits-title">
-       阈值与时长
-       <span class="panel-subtitle">
-        失败累计后触发验证与封禁
-       </span>
-      </h2>
+    </div>
+    <div class="login-head">
+     <h3 id="sec-limits-title">保护强度</h3>
+     <small id="guard-custom" hidden>自定义</small>
+    </div>
       <div aria-label="常用强度预设" class="guard-presets" role="group">
-       <button aria-pressed="false" class="guard-preset" data-preset="off" type="button">
-        停用
-       </button>
        <button aria-pressed="false" class="guard-preset" data-preset="lenient" type="button">
         宽松
        </button>
@@ -918,15 +902,14 @@
         严格
        </button>
       </div>
-     </div>
-     <div class="guard-body">
+    <div class="login-fields">
       <div class="guard-row" data-field="captcha_after_failures">
        <div class="guard-copy">
         <b>
          触发人机验证
         </b>
         <span>
-         连续失败多少次后开始要求验证码
+         同一 IP 或同一账号达到次数后，下一次登录需要验证
         </span>
        </div>
        <div class="guard-field">
@@ -962,10 +945,8 @@
         </span>
        </div>
        <div class="guard-field">
-        <input aria-label="统计窗口分钟数" data-field="failure_window_seconds" id="security-guard-window-minutes" max="1440" min="1" step="1" type="number"/>
-        <span class="guard-unit">
-         分钟
-        </span>
+        <input aria-label="统计窗口" data-field="failure_window_seconds" id="security-guard-window-minutes" max="86400" min="1" step="1" type="number"/>
+        <select aria-label="统计窗口单位"><option value="1">秒</option><option value="60">分钟</option><option value="3600">小时</option></select>
        </div>
       </div>
       <div class="guard-row" data-field="lockout_seconds">
@@ -978,16 +959,52 @@
         </span>
        </div>
        <div class="guard-field">
-        <input aria-label="封禁时长分钟数" data-field="lockout_seconds" id="security-guard-lockout-minutes" max="1440" min="1" step="1" type="number"/>
+        <input aria-label="封禁时长" data-field="lockout_seconds" id="security-guard-lockout-minutes" max="86400" min="1" step="1" type="number"/>
+        <select aria-label="封禁时长单位"><option value="1">秒</option><option value="60">分钟</option><option value="3600">小时</option></select>
+       </div>
+      </div>
+     </div>
+    <p class="login-policy" id="guard-policy" aria-live="polite"></p>
+    <details class="sec-disclosure sec-advanced" data-start-closed>
+     <summary>
+      高级验证设置
+      <i aria-hidden="true" data-lucide="chevron-down">
+      </i>
+     </summary>
+     <div class="guard-body">
+      <div class="guard-row" data-field="captcha_ttl_seconds">
+       <div class="guard-copy">
+        <b>
+         验证码有效期
+        </b>
+        <span>
+         签发的挑战在多少秒内有效
+        </span>
+       </div>
+       <div class="guard-field">
+        <input aria-label="验证码有效期秒数" data-field="captcha_ttl_seconds" id="security-guard-captcha-ttl" max="3600" min="10" step="1" type="number"/>
         <span class="guard-unit">
-         分钟
+         秒
+        </span>
+       </div>
+      </div>
+      <div class="guard-row" data-field="captcha_issue_interval_seconds">
+       <div class="guard-copy">
+        <b>
+         挑战签发间隔
+        </b>
+        <span>
+         同一 IP 两次签发挑战的最小间隔；设为 0 表示不限流
+        </span>
+       </div>
+       <div class="guard-field">
+        <input aria-label="挑战签发间隔秒数" data-field="captcha_issue_interval_seconds" id="security-guard-issue-interval" max="60" min="0" step="1" type="number"/>
+        <span class="guard-unit">
+         秒
         </span>
        </div>
       </div>
      </div>
-    </section>
-   </div>
-   <div class="sec-col">
     <section aria-labelledby="sec-pow-title" class="panel sec-card" data-card="pow">
      <div class="panel-header">
       <h2 class="panel-title" id="sec-pow-title">
@@ -1051,12 +1068,6 @@
         </span>
        </div>
       </div>
-      <div class="pow-presets" role="group" aria-label="PoW 难度预设">
-       <button class="guard-preset" data-pow-preset="12,1,14" type="button">轻量 · 12–14 bits</button>
-       <button class="guard-preset" data-pow-preset="14,2,18" type="button">均衡 · 14–18 bits</button>
-       <button class="guard-preset" data-pow-preset="16,2,20" type="button">加强 · 16–20 bits</button>
-      </div>
-      <p class="sec-hint">以上预设只调整计算难度。每增加 1 bit，期望计算量约翻倍；建议先试算，再用手机验证登录体验。点击「保存登录设置」后对新挑战生效。</p>
       <p class="pow-feedback" id="security-pow-feedback" role="status" aria-live="polite"></p>
       <div class="guard-row" id="security-pow-bench-row">
        <div class="guard-copy">
@@ -1080,61 +1091,35 @@
       </div>
      </div>
     </section>
-
-   </div>
-  </div>
-    <details class="sec-disclosure sec-advanced">
-     <summary>
-      高级登录设置
-      <i aria-hidden="true" data-lucide="chevron-down">
-      </i>
-     </summary>
-     <div class="guard-body">
-      <div class="guard-row" data-field="captcha_ttl_seconds">
-       <div class="guard-copy">
-        <b>
-         验证码有效期
-        </b>
-        <span>
-         签发的挑战在多少秒内有效
-        </span>
-       </div>
-       <div class="guard-field">
-        <input aria-label="验证码有效期秒数" data-field="captcha_ttl_seconds" id="security-guard-captcha-ttl" max="3600" min="10" step="10" type="number"/>
-        <span class="guard-unit">
-         秒
-        </span>
-       </div>
-      </div>
-      <div class="guard-row" data-field="captcha_issue_interval_seconds">
-       <div class="guard-copy">
-        <b>
-         挑战签发间隔
-        </b>
-        <span>
-         同一 IP 两次签发挑战的最小间隔；设为 0 表示不限流
-        </span>
-       </div>
-       <div class="guard-field">
-        <input aria-label="挑战签发间隔秒数" data-field="captcha_issue_interval_seconds" id="security-guard-issue-interval" max="60" min="0" step="1" type="number"/>
-        <span class="guard-unit">
-         秒
-        </span>
-       </div>
-      </div>
-     </div>
     </details>
-  <div class="sec-layout sec-login-activity">
-   <div class="sec-col">
-    <section aria-labelledby="sec-locked-title" class="panel sec-card" data-card="locked">
-     <div class="panel-header">
-      <h2 class="panel-title" id="sec-locked-title">
-       自动登录限制
-       <span class="panel-subtitle" id="security-locked-count">
-        等待数据
-       </span>
-      </h2>
-     </div>
+  <div aria-label="保存安全设置" class="login-actions" role="group">
+   <span aria-live="polite" class="guard-status" id="security-guard-status" role="status">
+    未修改
+   </span>
+   <span aria-hidden="true" class="sec-foot-spacer">
+   </span>
+   <button class="guard-btn ghost" id="security-guard-reset" type="button">
+    恢复默认
+   </button>
+   <button class="guard-btn primary" disabled="" id="security-guard-save" type="button">
+    <i data-lucide="save"></i>保存设置
+   </button>
+  </div>
+   </section>
+   <div class="login-side">
+    <section class="login-card">
+     <header class="login-head"><h2><i data-lucide="sliders-horizontal"></i>当前策略</h2>
+      <small id="guard-source"></small>
+     </header>
+     <p id="guard-current"></p>
+     <p class="sec-hint">访问记录、IP 封禁和地域限制独立生效。</p>
+    </section>
+    <section class="login-card" data-card="locked">
+     <header class="login-head">
+      <h2 id="sec-locked-title"><i data-lucide="activity"></i>登录限制</h2>
+      <button class="guard-btn ghost" id="guard-refresh" type="button">刷新</button>
+     </header>
+     <small id="security-locked-count">等待数据</small>
      <div class="guard-body">
       <ul aria-label="当前封禁与失败计数" class="guard-locked" id="security-locked-list">
        <li class="table-empty">
@@ -1147,12 +1132,10 @@
       </ul>
      </div>
     </section>
-   </div>
-   <div class="sec-col">
-    <details aria-labelledby="sec-login-sessions-title" class="panel sec-card sec-disclosure" data-card="login-sessions">
+    <details aria-labelledby="sec-login-sessions-title" class="login-card sec-disclosure" data-card="login-sessions">
      <summary class="panel-header">
       <h2 class="panel-title" id="sec-login-sessions-title">
-       登录会话
+       <i data-lucide="users"></i>登录会话
        <span class="panel-subtitle" id="login-sessions-count">
         等待数据
        </span>
@@ -1178,19 +1161,6 @@
      </div>
     </details>
    </div>
-  </div>
-  <div aria-label="保存安全设置" class="sec-foot" role="group">
-   <span aria-live="polite" class="guard-status" id="security-guard-status" role="status">
-    未修改
-   </span>
-   <span aria-hidden="true" class="sec-foot-spacer">
-   </span>
-   <button class="guard-btn ghost" id="security-guard-reset" type="button">
-    恢复默认
-   </button>
-   <button class="guard-btn primary" disabled="" id="security-guard-save" type="button">
-    保存登录设置
-   </button>
   </div>
  </div>
  <dialog class="sec-confirm ban-dialog" id="ban-dialog" aria-labelledby="ban-dialog-title" aria-describedby="ban-dialog-help">

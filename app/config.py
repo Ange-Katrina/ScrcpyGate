@@ -11,12 +11,31 @@ from __future__ import annotations
 
 import os
 import math
+from pathlib import Path
 from collections.abc import Mapping
 from typing import TypeVar
 
 
 _T = TypeVar("_T")
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
+def secret_value(key: str) -> str:
+    path = os.getenv(key + "_FILE", "").strip()
+    if not path:
+        return os.getenv(key, '').strip()
+    if os.getenv(key, "").strip():
+        raise ValueError(f"Choose either {key} or {key}_FILE")
+    try:
+        if not Path(path).is_file():
+            raise ValueError
+        with open(path, encoding="utf-8") as f:
+            value = f.read(8193)
+        if not value.strip() or len(value) > 8192 or "\x00" in value:
+            raise ValueError
+    except (ValueError, OSError):
+        raise ValueError(f"Invalid {key}_FILE") from None
+    return value.strip()
 
 
 def _raw(name: str, environ: Mapping[str, str] | None) -> str | None:
@@ -43,7 +62,7 @@ def env_str(
 
 def env_bool(name: str, default: bool = False, *, environ: Mapping[str, str] | None = None) -> bool:
     raw = _raw(name, environ)
-    if raw is None:
+    if raw is None or not raw.strip():
         return default
     return raw.strip().lower() in _TRUE_VALUES
 

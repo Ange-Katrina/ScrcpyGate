@@ -569,3 +569,15 @@ body:has(.login-card) { background: var(--carbon-mid); }
   accent-color: var(--primary);
   cursor: pointer;
 }
+#login-title, .login-notice { overflow-wrap:anywhere; }
+.login-notice { margin:12px auto 0; font-size:14px; line-height:1.6; text-align:center; white-space:pre-wrap; }
+#login-proof-time { margin-left:auto; white-space:nowrap; font-size:12px; font-variant-numeric:tabular-nums; }
+.login-pow-button[data-state="verified"] .login-pow-brand { display:none; }
+.login-pow-button[data-state="verified"] { background:color-mix(in srgb,var(--primary) 7%,var(--card)); }
+.login-pow-button[data-state="expired"] { border-style:dashed; }
+.login-pow-brand { min-width:0; max-width:38%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#login-captcha-label { overflow-wrap:anywhere; }
+@media (max-width:480px) {
+  .login-pow-button { padding:12px; gap:8px; min-height:54px; }
+  .login-lock-countdown { font-size:16px; }
+}

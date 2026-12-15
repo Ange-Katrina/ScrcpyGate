@@ -181,6 +181,15 @@ def revoke_session(gateway_sid: str | None) -> None:
             _sessions.pop(value, None)
 
 
+def revoke_source_sessions(hashes: set[str]) -> None:
+    from .storage_core import session_token_hash
+    with _lock:
+        for collection in (_tickets, _sessions):
+            for key, record in tuple(collection.items()):
+                if session_token_hash(record.session_id) in hashes:
+                    collection.pop(key, None)
+
+
 def revoke_user_contexts(username: str | None) -> int:
     """Revoke pending tickets and redeemed sessions for one account."""
     value = str(username or "").strip()
@@ -190,7 +199,7 @@ def revoke_user_contexts(username: str | None) -> int:
     with _lock:
         for collection in (_tickets, _sessions):
             for key, record in tuple(collection.items()):
-                if secrets.compare_digest(str(record.username), value):
+                if record.username == value:
                     collection.pop(key, None)
                     removed += 1
     return removed
@@ -208,7 +217,7 @@ def revoke_device_contexts(device_id: str | None, username: str | None = None) -
             for key, record in tuple(collection.items()):
                 if str(record.device_id) != device:
                     continue
-                if owner and not secrets.compare_digest(str(record.username), owner):
+                if owner and record.username != owner:
                     continue
                 collection.pop(key, None)
                 removed += 1

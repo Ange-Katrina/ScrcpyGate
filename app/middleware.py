@@ -359,7 +359,7 @@ async def security_middleware(request: Request, call_next):
                     try:
                         await asyncio.to_thread(
                             storage.renew_session,
-                            request.cookies.get(security.SESSION_COOKIE),
+                            request.cookies.get(security.session_cookie_name()),
                         )
                     except Exception:  # pragma: no cover - session refresh is best effort
                         log.debug("session idle renewal failed", exc_info=True)

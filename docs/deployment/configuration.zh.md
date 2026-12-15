@@ -3,7 +3,7 @@
 ScrcpyGate 的部署参数分成三层。
 
 1. Compose 部署层负责镜像、宿主端口、数据目录和网络模式。
-2. 应用环境层负责安全、ADB、投屏、日志和 ALAS 限制。
+2. 应用环境层通过环境变量和可选的运行参数 YAML 管理安全、ADB、投屏、日志和 ALAS 限制。
 3. 数据库设置层由管理后台和 SQLite 负责。
 
 普通部署可以不创建 `.env`。应用环境层使用代码默认值，只有需要覆盖默认行为时才把变量写入 `.env`。
@@ -16,7 +16,7 @@ Compose 通过可选的 `env_file` 加载该文件，文件不存在时继续使
 | 宿主端口 | `WEB_SCRCPY_BIND` | `127.0.0.1` | bridge 模式只控制宿主发布地址，容器内部仍监听 `0.0.0.0:5000` |
 | 宿主端口 | `WEB_SCRCPY_PORT` | `5000` | bridge 映射的宿主端口 |
 | 数据目录 | `WEB_SCRCPY_DATA_HOST` | `./data` | Compose bind mount 的宿主路径 |
-| 公网地址 | `PUBLIC_BASE_URL` | 空 | 反向代理后的完整 HTTP/HTTPS 地址 |
+| 公网地址 | `PUBLIC_BASE_URL` | `http://127.0.0.1:5000`（Compose） | 反向代理后的完整 HTTP/HTTPS 地址 |
 | 镜像 | `SCRCPYGATE_IMAGE` | `ghcr.io/ange-katrina/scrcpygate:dev` | 可指定 tag 或 digest |
 | ADB | `ADB_AUTOCONNECT` | `true` | 是否允许网路 ADB 自动执行 `adb connect` |
 | ADB | `ADB_SERVER_SOCKET` | 空 | 只在宿主网络模式下复用宿主 ADB server |
@@ -27,6 +27,136 @@ Compose 通过可选的 `env_file` 加载该文件，文件不存在时继续使
 | ALAS 自愈 | `ALAS_HEALTH_CHECK_STARTUP_DELAY_SECONDS` | `60` | 应用启动后首次检查前的等待时间 |
 | 日志 | `LOG_LEVEL` | `INFO` | 应用日志级别 |
 | 文档 | `ENABLE_API_DOCS` | `false` | 是否启用 API 文档入口 |
+
+## 运行参数
+
+默认无需 YAML。仅需临时调整时，管理员可直接打开 **画质与传输 → 运行设置**。
+需要在多台主机上复用同一套初始值时，可按以下步骤部署。
+
+1. 将 [示例](../../config.example.yaml) 复制为 `./data/config.yaml`。自定义挂载目录时用实际宿主数据目录。只保留需要的分组和字段。
+2. 在项目 `.env` 中写入 `SCRCPYGATE_CONFIG_FILE=/app/data/config.yaml`，然后执行 `docker compose up -d`。路径以容器内为准。直接运行 Python 时请导出指向本地文件的同名环境变量。
+3. 修改 YAML 后执行 `docker compose restart scrcpygate`。修改环境变量或移除配置路径后执行 `docker compose up -d` 以重建容器。
+4. 在后台检查继承来源和数值。已有覆盖需要点击“继承”并保存后，才会采用下一级设置。
+
+同一字段优先级从高到低为设备编码设置、全局后台设置、非空环境变量、YAML、Compose 默认值、应用默认值。设备码率仍受全局上限约束。
+YAML 使用下表的分组名和原始键名，区分大小写。数值和布尔值不要加引号。小写字段仅支持 YAML 和后台。
+仅允许以下运行参数。密钥、访问边界和端口请使用部署环境配置。显式指定的文件必须可读且不超过 64 KiB，未知键、重复键、别名和无效值会阻止启动。若保存的队列限制与新 YAML 冲突，请先恢复原文件，再通过后台调整限制。
+下表默认值按 Compose 部署列出。直接运行 Python 时队列软限制为 8，每用户连接上限为 12。队列软限制必须小于容量，启动等待不能超过流健康超时。
+
+### `encoder`
+
+设备或全局设置，下次启动投屏生效。
+
+| 配置项 | 用途 | 默认值 | 可选值或范围 |
+| --- | --- | --- | --- |
+| `SCRCPY_BITRATE_MODE` | 码率模式 | `auto` | auto / cbr / vbr |
+| `max_mbps` | 码率上限 (Mbps) | `10.0` | 0.1 – 10 |
+| `SCRCPY_I_FRAME_INTERVAL` | 关键帧间隔 (秒) | `1` | 1 – 60 |
+| `SCRCPY_LOW_LATENCY_ENCODER_HINTS` | 低延迟提示 | `true` | true / false |
+
+### `adb`
+
+全局设置，下次检测生效，转屏策略需重新投屏。
+
+| 配置项 | 用途 | 默认值 | 可选值或范围 |
+| --- | --- | --- | --- |
+| `SCRCPY_CODEC_PROBE` | 自动检测编码能力 | `true` | true / false |
+| `cache_seconds` | 能力缓存 (秒) | `86400` | 60 – 604800 |
+| `retry_seconds` | 探测失败重试间隔 (秒) | `300` | 10 – 86400 |
+| `probe_timeout` | 探测执行超时 (秒) | `4` | 1 – 30 |
+| `ADB_AUTOCONNECT` | 自动连接 | `true` | true / false |
+| `ADB_HEARTBEAT_INTERVAL` | 心跳间隔 (秒) | `15` | 3 – 3600 |
+| `ADB_CONNECT_TIMEOUT` | 连接超时 (秒) | `8` | 2 – 60 |
+| `ADB_RECONNECT_BACKOFF` | 重连退避 (秒) | `5` | 1 – 300 |
+| `ADB_HEARTBEAT_CONCURRENCY` | 并发检测数 | `4` | 1 – 32 |
+| `ADB_ROTATION_RESTART_FALLBACK` | 转屏重启兼容模式 | `false` | true / false |
+| `ADB_ROTATION_POLL_INTERVAL` | 转屏轮询 (秒，0 关闭) | `3` | 0 – 60 |
+
+### `transport`
+
+全局设置，队列与连接限制用于新连接。
+
+| 配置项 | 用途 | 默认值 | 可选值或范围 |
+| --- | --- | --- | --- |
+| `VIDEO_QUEUE_MAXSIZE` | 队列容量 (项) | `24` | 8 – 256 |
+| `VIDEO_QUEUE_SOFT_LIMIT` | 软限制 (项，0 跟随容量) | `0` | 0 – 255 |
+| `VIDEO_QUEUE_MAX_BYTES` | 队列字节上限 | `8388608` | 262144 – 67108864 |
+| `MAX_VIDEO_CONNECTIONS_PER_USER` | 每用户视频连接上限 | `4` | 1 – 128 |
+| `VIDEO_SEND_TIMEOUT_SECONDS` | 视频发送超时 (秒) | `3.0` | 1 – 60 |
+| `VIDEO_RESET_COOLDOWN` | 重置冷却 (秒) | `0.75` | 0.1 – 60 |
+| `SCRCPY_STREAM_START_RESPONSE_TIMEOUT` | 启动等待 (秒) | `0.5` | 0.25 – 30 |
+| `MIRROR_VIEWER_DISCONNECT_GRACE` | 断线宽限 (秒) | `5.0` | 1 – 600 |
+
+### `logs`
+
+全局设置，应用日志即时生效，设备日志在下次起流生效，保留天数在下次清理生效。
+
+| 配置项 | 用途 | 默认值 | 可选值或范围 |
+| --- | --- | --- | --- |
+| `LOG_LEVEL` | 应用日志级别 | `INFO` | DEBUG / INFO / WARNING / ERROR |
+| `SCRCPY_SERVER_LOG_LEVEL` | 设备端日志级别（下次起流） | `VERBOSE` | VERBOSE / DEBUG / INFO / WARN / ERROR |
+| `LOG_FILE_ENABLED` | 写入日志文件 | `true` | true / false |
+| `LOG_MAX_BYTES` | 单文件字节上限 | `5242880` | 262144 – 1073741824 |
+| `LOG_BACKUP_COUNT` | 日志备份份数 | `5` | 1 – 50 |
+| `VIEWER_WATCH_RETENTION_DAYS` | 观看记录保留天数（0 永久） | `180` | 0 – 3650 |
+
+### `sessions`
+
+管理员在 **画质与传输 → 运行设置 → 全局设置** 中修改登录策略。普通登录以空闲期限和绝对期限中较早者为准，保持登录使用角色对应的固定期限。更改策略不会立即踢出已有会话。新登录按当前数量上限淘汰最旧会话，已有普通会话续期不能超过签发时的绝对期限。需要立即停止访问时请撤销会话。
+
+| 配置项 | 用途 | 默认值 | 范围 |
+| --- | --- | --- | --- |
+| `REMEMBER_ENABLED` | 是否允许保持登录，关闭后隐藏复选框并在服务端忽略请求 | true | true / false |
+| `SESSION_IDLE_HOURS` | 普通登录空闲小时数 | 12 | 1–168 |
+| `SESSION_MAX_DAYS` | 普通登录最长天数 | 7 | 1–90 |
+| `REMEMBER_ADMIN_DAYS` | 管理员保持登录天数 | 7 | 1–90 |
+| `REMEMBER_USER_DAYS` | 用户保持登录天数 | 30 | 1–365 |
+| `MAX_SESSIONS_PER_USER` | 每人会话数，0 不限 | 5 | 0–500 |
+
+### `login`
+
+| 配置项 | 用途 | 默认值 | 范围 |
+| --- | --- | --- | --- |
+| `site_title` | 登录页名称 | ScrcpyGate | 1–40 字符 |
+| `login_notice` | 公开纯文本公告，禁止填写秘密 | 空 | 0–240 字符 |
+| `show_version` | 登录页显示版本号 | true | true / false |
+
+## 启动前检查
+
+使用包含这些功能的新镜像或源码。先检查 Compose，再检查应用参数。源码运行时请先导出环境变量。
+
+```sh
+docker compose config --quiet
+docker compose run --rm --no-deps scrcpygate python -m app.deployment check
+# 源码部署
+python -m app.deployment check
+```
+
+检查会读取指定 YAML、密钥文件及已有数据库中的全局运行设置，不初始化数据库。退出码 0 表示检查通过，1 表示配置失败。PUBLIC_BASE_URL 为 HTTPS 时始终启用安全 Cookie，显式关闭时诊断会提示该选项已被覆盖。该检查不连接 ADB 或外部代理。后台全局运行设置中可展开“部署诊断”检查协议、Cookie、代理信任范围数量和被环境变量覆盖的 YAML 键。
+
+升级前核对旧配置。布尔值使用 true/false、yes/no、on/off 或 1/0。无效的安全开关、运行参数越界、开启代理时使用无效网段或全网段都会阻止启动。旧配置中曾依靠自动截断的数值请改为表内允许范围。关闭代理信任时不会解析或使用代理列表进行鉴权。
+
+## 密钥文件
+
+可在 Compose 服务下挂载只读文件，使用容器内路径。请确保容器用户有读取权限。明文变量与对应文件路径不能同时非空。修改后请重启服务。
+
+```yaml
+services:
+  scrcpygate:
+    environment:
+      INITIAL_ADMIN_PASSWORD_FILE: /run/secrets/admin_password
+      GEO_LICENSE_KEY_FILE: /run/secrets/geo_license
+    secrets:
+      - admin_password
+      - geo_license
+secrets:
+  admin_password:
+    file: ./secrets/admin_password
+  geo_license:
+    file: ./secrets/geo_license
+```
+
+仅在首次创建管理员时使用初始密码，已有账户不会重置。`SCRCPYGATE_ADMIN_PASSWORD_FILE` 是控制自动生成密码是否写入数据目录的旧开关。使用 Geo 密钥时还需配置 `GEO_ACCOUNT_ID`。不使用 Geo 时可删除对应条目。
 
 ## 反向代理最小配置
 
@@ -62,9 +192,24 @@ SESSION_COOKIE_SECURE=true
 Compose 的插值和容器环境是两个阶段。`${VAR:-default}` 在 Compose 解析阶段处理，`env_file` 将变量传入容器，
 服务中的 `environment` 显式值优先级更高。宿主 shell 变量也不会自动进入容器，除非 Compose 显式声明。
 
+使用 `--env-file` 时，请在指定文件中一并填写 `SCRCPYGATE_CONFIG_FILE` 等需要透传的变量。服务的同名空映射可能覆盖项目 `.env` 中的值。
+
 官方参考：
 
 - [Docker Compose 环境变量](https://docs.docker.com/compose/how-tos/environment-variables/)
 - [Docker Compose 环境变量优先级](https://docs.docker.com/compose/how-tos/environment-variables/envvars-precedence/)
 - [Compose `env_file` 规范](https://docs.docker.com/reference/compose-file/container-spec/#env_file)
 - [Compose 插值](https://docs.docker.com/reference/compose-file/interpolation/)
+
+## 登录验证与锁定
+
+在 **安全机制 → 登录保护** 中调整。关闭人机验证后，失败计数与来源锁定仍可单独使用。启用时，`LOGIN_CAPTCHA_AFTER_FAILURES` 必须小于 `LOGIN_RATE_LIMIT_MAX`。升级前请检查旧配置。锁定时长由 `LOGIN_LOCKOUT_SECONDS` 或后台保存的值决定，登录页以分、秒显示倒计时，结束后再次查询服务端。
+
+内置验证依赖 Web Crypto。公网请使用 HTTPS，本地调试可用 localhost。登录页的“验证已就绪”表示浏览器已准备好提交结果。服务端会在登录时校验，客户端倒计时预留 1 秒用于提交。修改用户名或过期后需重新验证。后台试算使用当前浏览器估计耗时，建议使用低性能手机复核。计算限时 30 秒，有效期过短可能提前结束验证。
+
+## 登录会话与升级
+
+- 将 `PUBLIC_BASE_URL` 设置为实际对外 HTTPS 地址。HTTPS 部署使用 `__Host-wsid`，固定 Secure、HttpOnly、SameSite=Strict 和根路径，不设置 Domain。旧版 `wsid` 不再作为 HTTPS 登录凭据，升级后需要重新登录。HTTP 仅建议用于本机开发。
+- 每次登录重新签发会话。改密同时替换当前会话和 CSRF 令牌、撤销其他会话并关闭已有实时连接。当前浏览器刷新工作台，不延长原到期时间，改密后需再次登录才能重新选择保持登录。其他标签页需要刷新。
+- 工作台右上角打开账户，输入当前密码并点击“退出其他设备”。这会保留当前会话，包括共享同一 Cookie 的其他标签页。管理员重置已有账户密码或删除用户时需在请求体提供自己的 `current_password`。更新使用这些接口的自定义客户端后再升级。
+- 上次登录 IP 改变或与最近一条会话的浏览器标识不同时，会向本人发送站内提醒。网络切换或使用无痕窗口也可能触发。标识仅用于提示，不作为身份凭据。

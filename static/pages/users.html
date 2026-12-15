@@ -281,6 +281,10 @@
       <div class="modal-head"><h3 class="modal-title" id="del-title">删除用户</h3><button class="modal-close" type="button" data-close aria-label="关闭"><i data-lucide="x"></i></button></div>
       <div class="modal-body">
         <p class="delete-target">即将删除用户 <b id="del-user-name"></b></p>
+        <div class="field">
+          <label class="field-label" for="del-admin-password">当前管理员密码</label>
+          <input class="field-input" id="del-admin-password" type="password" autocomplete="current-password">
+        </div>
         <div class="delete-warn">删除后该用户将无法登录，此操作不可撤销</div>
       </div>
       <div class="modal-foot">
@@ -295,6 +299,10 @@
     <div class="modal-card">
       <div class="modal-head"><h3 class="modal-title" id="reset-title">重置密码</h3><button class="modal-close" type="button" data-close aria-label="关闭"><i data-lucide="x"></i></button></div>
       <form class="modal-body" id="reset-form" novalidate>
+        <div class="field">
+          <label class="field-label" for="reset-admin-password">当前管理员密码</label>
+          <input class="field-input" id="reset-admin-password" type="password" autocomplete="current-password">
+        </div>
         <div class="field" id="f-reset-password">
           <label class="field-label" for="reset-password"><b>新密码</b></label>
           <input class="field-input" id="reset-password" type="password" placeholder="至少 12 位" autocomplete="new-password">

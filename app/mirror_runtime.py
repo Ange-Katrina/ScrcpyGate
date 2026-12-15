@@ -10,11 +10,12 @@ from typing import Any, Awaitable, Callable
 from fastapi import WebSocket
 
 from scrcpy import Scrcpy
+from .codec_probe import resolve as resolve_encoder, supported_limits
 from . import storage
-from .config import env_bool as _read_env_bool
 from .config import env_float as _read_env_float
 from .config import env_int as _read_env_int
 from .config import env_str as _read_env_str
+from . import runtime_settings as rt
 from .config_defaults import DEFAULTS
 from .adb_monitor import adb_monitor
 from .h264 import (
@@ -385,8 +386,9 @@ class ClientSession:
     # 宫格观看端：宫格一路多端混进单画面的记录里只会互相干扰，因此不参与投屏记录。
     grid_view: bool = False
     connected_at: int = field(default_factory=lambda: int(time.time()))
-    queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=VIDEO_QUEUE_MAXSIZE))
-    queue_max_bytes: int = VIDEO_QUEUE_MAX_BYTES
+    queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=rt.get("VIDEO_QUEUE_MAXSIZE", VIDEO_QUEUE_MAXSIZE)))
+    queue_max_bytes: int = field(default_factory=lambda: rt.get("VIDEO_QUEUE_MAX_BYTES", VIDEO_QUEUE_MAX_BYTES))
+    queue_limit: int = field(default_factory=lambda: rt.get("VIDEO_QUEUE_SOFT_LIMIT", VIDEO_QUEUE_SOFT_LIMIT), init=False)
     queue_bytes: int = 0
     drops: int = 0
     needs_keyframe: bool = True
@@ -458,11 +460,11 @@ class ClientSession:
 
     def soft_limit(self) -> int:
         maxsize = self.queue.maxsize or VIDEO_QUEUE_MAXSIZE
-        if VIDEO_QUEUE_SOFT_LIMIT <= 0:
+        if self.queue_limit <= 0:
             return maxsize
-        if VIDEO_QUEUE_SOFT_LIMIT >= maxsize:
+        if self.queue_limit >= maxsize:
             return max(1, int(maxsize * 0.75))
-        return max(1, VIDEO_QUEUE_SOFT_LIMIT)
+        return max(1, self.queue_limit)
 
     def _push_payload(self, payload: bytes, *, keyframe: bool = False) -> bool:
         if self.terminated:
@@ -574,9 +576,11 @@ class MirrorSession:
         # can produce its first keyframe before the HTTP start request returns.
         self._latest_raw_keyframe: bytes | None = None
         self._latest_legacy_keyframe: tuple[bytes, bytes] | None = None
+        self.encoder = None
         self.video_options = settings_to_video_options(storage.get_settings())
         self.stream_mode = _stream_mode()
         self.effective_stream_mode = "none"
+        self._startup_signal = asyncio.Event()
         self.stream_health = "idle"
         self.last_keyframe_at: int | None = None
         self.stream_started_at: int | None = None
@@ -644,6 +648,12 @@ class MirrorSession:
             return
         self._record_scrcpy_timing(stage, elapsed_ms)
 
+    def _video_payload(self):
+        video = public_video_options(self.video_options)
+        if self.encoder:
+            video["encoder"] = dict(self.encoder)
+        return video
+
     def snapshot(self) -> dict[str, Any]:
         lock = storage.get_lock(self.device_id)
         with self._clients_lock:
@@ -657,8 +667,8 @@ class MirrorSession:
             "viewer_count": len(clients),
             "pending_viewers": pending_viewers,
             "client_drops": sum(client.drops for client in clients),
-            "queue_soft_limit": VIDEO_QUEUE_SOFT_LIMIT,
-            "queue_max_bytes": VIDEO_QUEUE_MAX_BYTES,
+            "queue_soft_limit": rt.get("VIDEO_QUEUE_SOFT_LIMIT", VIDEO_QUEUE_SOFT_LIMIT),
+            "queue_max_bytes": rt.get("VIDEO_QUEUE_MAX_BYTES", VIDEO_QUEUE_MAX_BYTES),
             "client_queue_bytes": sum(client.queue_bytes for client in clients),
             "client_queues": {client.id: client.queue_snapshot() for client in clients},
             "last_error": self.last_error,
@@ -682,7 +692,7 @@ class MirrorSession:
             "adb": self.last_adb_status,
             "capture_display_rotation": self.capture_display_rotation,
             "control_lock": lock,
-            "video": public_video_options(self.video_options),
+            "video": self._video_payload() if self.running else public_video_options(self.video_options),
         }
 
     def client_snapshots(self) -> list[dict[str, Any]]:
@@ -932,7 +942,9 @@ class MirrorSession:
                 await self._stop_scrcpy_bounded(scpy, "restart")
         await self._await_transport_cleanup_bounded("start")
         self.last_client_left_at = None
-        adb_status = await adb_monitor.ensure_connected({"id": self.device_id, "address": self.address, "enabled": True})
+        adb_status = await adb_monitor.ensure_connected(
+            {"id": self.device_id, "address": self.address, "enabled": True}, capture=True
+        )
         self.last_adb_status = adb_status
         if not adb_status.get("ok"):
             self.running = False
@@ -949,9 +961,27 @@ class MirrorSession:
             mode = "raw"
         enabled_modes = await asyncio.to_thread(storage.get_setting, "scrcpy_enabled_stream_modes", "raw")
         mode = stream_mode_or_default(mode, enabled_stream_modes_value(enabled_modes))
-        modes = [mode]
+        report = adb_status.get("codec") if adb_monitor.codec_probe and adb_status.get("address") == self.address else None
+        options = await asyncio.to_thread(rt.encoder_options, self.device_id)
+        bit_rate = min(bit_rate, round(options["max_mbps"] * 1000000))
+        selected = resolve_encoder(report, bit_rate, options["SCRCPY_BITRATE_MODE"])
+        if selected["name"]:
+            max_size, max_fps = supported_limits(report, max_size, max_fps)
+        limit_source = "encoder" if selected["bitrate"] < bit_rate else (
+            options["limit_source"] if bit_rate < target_options["video_bit_rate"] else "preset"
+        )
+        selected["interval"] = options["SCRCPY_I_FRAME_INTERVAL"]
+        selected["low_latency"] = options["SCRCPY_LOW_LATENCY_ENCODER_HINTS"]
+        startup_wait = rt.get("SCRCPY_STREAM_START_RESPONSE_TIMEOUT", STREAM_START_RESPONSE_TIMEOUT)
+        attempts = [selected]
+        if selected["name"]:
+            # Vendor declarations may be wrong. Retry without forcing encoder or mode.
+            attempts.append(resolve_encoder(None, selected["bitrate"], "auto"))
         last_error = ""
-        for mode in modes:
+        for encoder in attempts:
+            encoder.update(max_size=max_size, max_fps=max_fps, limit_source=limit_source)
+            self.encoder = encoder
+            bit_rate = encoder["bitrate"]
             log.info(
                 "MIRROR_START device=%s address=%s mode=%s bitrate=%s max_size=%s max_fps=%s",
                 self.device_id,
@@ -964,15 +994,15 @@ class MirrorSession:
             self._reset_video_state(mode)
             generation = self._current_video_generation()
             start_task = asyncio.create_task(
-                asyncio.to_thread(self._start_scrcpy, bit_rate, max_size, max_fps, mode, generation)
+                asyncio.to_thread(self._start_scrcpy, bit_rate, max_size, max_fps, mode, generation, encoder)
             )
             try:
                 ok = await asyncio.shield(start_task)
                 if not self._generation_is_current(generation):
-                    ok = False
+                    return False
                 self.running = ok
                 healthy = (
-                    await self._wait_for_stream_health(mode, timeout=STREAM_START_RESPONSE_TIMEOUT)
+                    await self._wait_for_stream_health(mode, timeout=startup_wait)
                     if ok
                     else False
                 )
@@ -986,10 +1016,7 @@ class MirrorSession:
                     self.stream_started_at = int(time.time())
                     # Only the opt-in encoder workaround needs an ADB baseline.
                     self.capture_display_rotation = None
-                    if _read_env_bool(
-                        "ADB_ROTATION_RESTART_FALLBACK",
-                        DEFAULTS["ADB_ROTATION_RESTART_FALLBACK"],
-                    ):
+                    if adb_monitor.rotation_interval > 0:
                         self.capture_display_rotation = await asyncio.to_thread(
                             read_capture_display_rotation, self.address
                         )
@@ -1017,7 +1044,7 @@ class MirrorSession:
                         self.device_id,
                         mode,
                         self.stream_health,
-                        STREAM_START_RESPONSE_TIMEOUT,
+                        startup_wait,
                     )
                     self._reprime_clients_after_restart(force_restart)
                     return True
@@ -1029,6 +1056,7 @@ class MirrorSession:
                 log.warning("MIRROR_START_FAILED device=%s mode=%s error=%s", self.device_id, mode, last_error)
         self.running = False
         self.stream_health = "failed"
+        self._startup_signal.set()
         self.started_at = None
         self.stream_started_at = None
         self.last_error = last_error or "failed to start scrcpy"
@@ -1223,8 +1251,15 @@ class MirrorSession:
         max_fps: int,
         mode: str,
         expected_generation: int | None = None,
+        encoder: dict | None = None,
     ) -> bool:
         scpy = Scrcpy()
+        if encoder:
+            scpy.encoder_name = encoder["name"]
+            if "interval" in encoder:
+                scpy.frame_interval = encoder["interval"]
+                scpy.low_latency = encoder["low_latency"]
+            scpy.bitrate_mode = encoder["mode"]
         scpy.device_id = self.device_id
         scpy.device_address = self.address
         generation = self._current_video_generation() if expected_generation is None else expected_generation
@@ -1276,6 +1311,7 @@ class MirrorSession:
         self.running = False
         self.scrcpy = None
         self.stream_health = "failed"
+        self._startup_signal.set()
         self.started_at = None
         self.stream_started_at = None
         self.last_error = reason or "video stream ended"
@@ -1339,6 +1375,7 @@ class MirrorSession:
         if self._video_reset_task and not self._video_reset_task.done():
             self._video_reset_task.cancel()
         self._video_reset_task = None
+        self._startup_signal.clear()
         self.stream_health = "starting"
         self.effective_stream_mode = mode
         self.last_keyframe_at = None
@@ -1347,20 +1384,18 @@ class MirrorSession:
         self._protocol_invalid_logged = False
         self._protocol_payload_logged = False
         for client in self.clients.values():
-            client.push_stream_reset(generation, public_video_options(self.video_options))
+            client.push_stream_reset(generation, self._video_payload())
 
     async def _wait_for_stream_health(self, mode: str, timeout: float | None = None) -> bool:
-        deadline = time.monotonic() + (STREAM_HEALTH_TIMEOUT if timeout is None else max(0.1, float(timeout)))
-        while time.monotonic() < deadline:
-            if self.stream_health == "healthy" and self.last_keyframe_at and self.codec_config():
-                return True
-            if not self.running:
-                return False
-            # Polling at 50 ms keeps the short start window responsive without
-            # creating a busy loop; the actual first frame remains asynchronous
-            # and is delivered from the cached keyframe path when available.
-            await asyncio.sleep(0.05)
-        return False
+        # Publication and transport-close callbacks run on the event loop.
+        # An already published keyframe also satisfies a late waiter.
+        wait = STREAM_HEALTH_TIMEOUT if timeout is None else max(0.1, float(timeout))
+        if self.running and not self._startup_signal.is_set():
+            try:
+                await asyncio.wait_for(self._startup_signal.wait(), timeout=wait)
+            except asyncio.TimeoutError:
+                pass
+        return bool(self.running and self.stream_health == "healthy" and self.last_keyframe_at and self.codec_config())
 
     async def _stop_scrcpy_only(self) -> None:
         scpy = self.scrcpy
@@ -1607,6 +1642,7 @@ class MirrorSession:
             # Legacy Annex-B clients need both codec configuration and the IDR
             # NAL; retain them together for late viewers.
             self._latest_legacy_keyframe = (bytes(nal), bytes(config))
+            self._startup_signal.set()
         reset_needed = False
         with self._clients_lock:
             clients = list(self.clients.values())
@@ -1692,6 +1728,7 @@ class MirrorSession:
             # sequence and config generation remain consistent for a viewer
             # joining after this frame was produced.
             self._latest_raw_keyframe = packet
+            self._startup_signal.set()
         reset_needed = False
         with self._clients_lock:
             clients = list(self.clients.values())
@@ -1809,7 +1846,7 @@ class MirrorSession:
                 or not self.single_client_reset_allowed()
             ):
                 return False
-            wait_seconds = VIDEO_RESET_COOLDOWN - (time.monotonic() - self._last_video_reset_at)
+            wait_seconds = rt.get("VIDEO_RESET_COOLDOWN", VIDEO_RESET_COOLDOWN) - (time.monotonic() - self._last_video_reset_at)
             if wait_seconds > 0:
                 await asyncio.sleep(wait_seconds)
             if (

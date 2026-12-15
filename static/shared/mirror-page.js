@@ -6,6 +6,16 @@ document.addEventListener('DOMContentLoaded',function(){
       }catch(error){}
       lucide.createIcons();
       var sidebar=document.getElementById('sidebar');
+      var prefs=sidebar.querySelector('.sidebar-prefs');
+      var prefsKey='scrcpygate-mirror-prefs-open';
+      prefs.open=window.innerHeight>=720;
+      try{
+        var savedPrefs=localStorage.getItem(prefsKey);
+        if(savedPrefs!==null) prefs.open=savedPrefs==='true';
+      }catch(e){}
+      prefs.addEventListener('toggle',function(){
+        try{ localStorage.setItem(prefsKey,String(prefs.open)); }catch(e){}
+      });
       var themeToggle=document.getElementById('themeToggle');
       if(themeToggle){
         themeToggle.addEventListener('click',function(){
@@ -47,10 +57,9 @@ document.addEventListener('DOMContentLoaded',function(){
           var sh=deviceList.scrollHeight,ch=deviceList.clientHeight;
           var overflow=sh>ch+1;
           if(overflow){
-            var trackH=ch;
             var thumbH=Math.max(24,Math.round(ch*ch/sh));
             deviceScrollbar.style.height=thumbH+'px';
-            deviceScrollbar.style.top=Math.round(deviceList.scrollTop*(ch-thumbH)/(sh-ch))+4+'px';
+            deviceScrollbar.style.top=deviceList.offsetTop+Math.round(deviceList.scrollTop*(ch-thumbH)/(sh-ch))+'px';
             deviceScrollbar.classList.add('visible');
           }else{
             deviceScrollbar.classList.remove('visible','bright');
@@ -67,22 +76,25 @@ document.addEventListener('DOMContentLoaded',function(){
         deviceList.addEventListener('mouseenter',function(){ showDeviceScrollbar(false); });
         deviceList.addEventListener('mouseleave',function(){ window.clearTimeout(sbTimer); deviceScrollbar.classList.remove('visible','bright'); });
         window.addEventListener('resize',updateDeviceScrollbar);
+        if(window.ResizeObserver) new ResizeObserver(updateDeviceScrollbar).observe(deviceList);
         updateDeviceScrollbar();
         deviceScrollbar.classList.remove('visible','bright');
       }
       requestAnimationFrame(function(){ if(deviceList){ deviceList.classList.add('device-list-show'); } });
       function setCollapsed(collapsed){
-        // Keep the icon rail stable while CSS interpolates the sidebar width.
         sidebar.classList.toggle('is-collapsed',collapsed);
         app.classList.toggle('sidebar-collapsed',collapsed);
         toggle.setAttribute('aria-expanded',String(!collapsed));
-        toggle.setAttribute('aria-label',collapsed?'展开侧边栏':'收起侧边栏');
-        toggle.title=collapsed?'展开侧边栏':'收起侧边栏';
-        toggle.innerHTML='<i data-lucide="'+(collapsed?'panel-left-open':'panel-left-close')+'"></i>';
-        lucide.createIcons();
       }
+      var expandSidebar=document.getElementById('mobile-menu-btn');
+      var drawerMode=window.matchMedia('(max-width: 767px), (max-height: 500px) and (pointer: coarse)');
       toggle.addEventListener('click',function(){
-        setCollapsed(!sidebar.classList.contains('is-collapsed'));
+        if(!drawerMode.matches) setCollapsed(true);
+        requestAnimationFrame(function(){ expandSidebar.focus({preventScroll:true}); });
+      });
+      expandSidebar.addEventListener('click',function(){
+        if(!drawerMode.matches) setCollapsed(false);
+        requestAnimationFrame(function(){ toggle.focus({preventScroll:true}); });
       });
       window.addEventListener('sg-mobile-nav-open',function(e){
         if(e.detail && e.detail.wasCollapsed) setCollapsed(false);
@@ -103,7 +115,29 @@ document.addEventListener('DOMContentLoaded',function(){
       // 画质胶囊:配置值(qualityMetaBase)与客户端实测码率(measuredMbps)分开维护,
       // 这样切换设备或打开画质面板时都能保留实时读数。
       var qualityMetaBase='—';
+      var encoderText='';
+      function encoderSummary(quality){
+        var e=quality&&quality.encoder;
+        if(!e) return '';
+        var lines=[(e.name||tr('默认编码器'))+' · '+e.mode.toUpperCase()];
+        if(e.max) lines.push(tr('编码器声明上限')+' '+(e.max/1000000)+' Mbps');
+        lines.push(tr('配置码率')+' '+quality.requestedMbps+' Mbps');
+        lines.push(tr('运行目标')+' '+(e.bitrate/1000000)+' Mbps');
+        var source={device:'设备码率上限',global:'全局码率上限',encoder:'编码器声明上限'};
+        if(source[e.limit_source]) lines.push(tr(source[e.limit_source]));
+        if(e.max_size) lines.push(tr('长边上限')+' '+e.max_size+' px'+(e.max_fps?' · ≤'+e.max_fps+' fps':''));
+        return '\n'+lines.join('\n');
+      }
       var measuredMbps=0;
+      var videoAverage=null;
+      function rateText(mbps){
+        return mbps>0&&mbps<0.05?'<0.1':mbps.toFixed(1);
+      }
+      function averageText(){
+        if(!videoAverage) return '';
+        return '\n'+tr('接收均值')+' ('+videoAverage.seconds.toFixed(1)+' s) · '
+          +videoAverage.fps.toFixed(1)+' fps · '+rateText(videoAverage.mbps)+' Mbps';
+      }
       // 实测码率只在「投屏中」展示：投屏期间**始终**保留这一格（低到 0.0 也不隐藏），
       // 停止投屏才收起。以前 measuredMbps<=0 就把整格去掉，结果读数在低位时
       // 一会出现一会消失，状态条宽度跟着跳。
@@ -112,14 +146,14 @@ document.addEventListener('DOMContentLoaded',function(){
         var el=document.getElementById('mirror-quality-meta');
         if(!el) return;
         var hasBase=!!qualityMetaBase&&qualityMetaBase!=='—';
-        if(!(rateShown&&hasBase)){ el.textContent=qualityMetaBase; el.removeAttribute('title'); return; }
+        if(!rateShown){ el.textContent=qualityMetaBase; el.removeAttribute('title'); return; }
         // 配置码率/实测码率:实测值单独着色;移动端省略单位,避免状态栏尾部被挤出可视区。
         var compact=window.matchMedia&&window.matchMedia('(max-width:767px)').matches;
-        el.textContent=qualityMetaBase+'/';
-        el.title=tr('配置码率/实测码率');
+        el.textContent=hasBase?qualityMetaBase+' / ':'';
+        el.title=(hasBase?tr('目标码率 / 接收码率'):tr('接收码率'))+encoderText+averageText();
         var rate=document.createElement('span');
         rate.className='pill-rate';
-        rate.textContent=measuredMbps.toFixed(1)+(compact?'':' Mbps');
+        rate.textContent=videoAverage?rateText(measuredMbps)+(compact&&hasBase?'':' Mbps'):'—';
         el.appendChild(rate);
       }
       /* 实测帧率：紧挨分辨率显示（用户要求「分辨率旁边增加帧数」）。
@@ -131,8 +165,8 @@ document.addEventListener('DOMContentLoaded',function(){
         if(!el) return;
         if(!fpsShown){ el.hidden=true; el.textContent='—'; el.classList.remove('is-low'); return; }
         el.hidden=false;
-        el.textContent=Math.round(Number(measuredFps)||0)+' fps';
-        el.title=tr('实测接收帧率；静止画面会自动降低帧率，不代表卡顿');
+        el.textContent=videoAverage?Math.round(measuredFps)+' fps':'— fps';
+        el.title=tr('实测接收帧率；静止画面会自动降低帧率，不代表卡顿')+averageText();
         el.classList.remove('is-low');
       }
       function closeMoreMenu(restoreFocus){
@@ -173,27 +207,6 @@ document.addEventListener('DOMContentLoaded',function(){
             exitFullscreen();
           }
         }
-      });
-
-      /* ---------- 侧栏菜单 ---------- */
-      var menuItems=sidebar.querySelectorAll('.menu-item');
-      menuItems.forEach(function(item){
-        if(item.id==='acct-item'||item.id==='visual-item'||item.id==='alas-item') return;
-        // 「投屏记录」的高亮不跟点击走：它必须反映「现在是否真的在记录」，
-        // 否则打开过一次就永远蓝着（用户反馈）。点击只负责打开面板。
-        if(item.id==='record-item') return;
-        item.addEventListener('click',function(event){
-          var isExternal=item.getAttribute('href')!=='#';
-          if(!isExternal) event.preventDefault();
-          menuItems.forEach(function(m){ m.classList.remove('active'); m.removeAttribute('aria-current'); });
-          item.classList.add('active');
-          item.setAttribute('aria-current','page');
-          if(sidebar.classList.contains('is-collapsed')){
-            setCollapsed(false);
-          }else{
-            setCollapsed(true);
-          }
-        });
       });
 
       /* ---------- 通知中心 ---------- */
@@ -547,7 +560,17 @@ document.addEventListener('DOMContentLoaded',function(){
           return;
         }
         list.innerHTML=deviceItems.map(function(d){ var state=d.online===true?'online':(d.online===false?'offline':'unknown'); var meta=d.permission ? (d.controller ? '有控制权限' : '可获取控制') : '仅观看'; return '<div class="device-card' + (selectedDevice && selectedDevice.id===d.id ? ' selected' : '') + '" role="button" tabindex="0" data-device-id="'+escHtml(d.id)+'"><span class="dev-dot '+state+'" aria-hidden="true"></span><span class="dev-name">'+escHtml(d.name)+'</span><span class="dev-status '+state+'">'+escHtml(mirrorStatusText(d))+'</span><span class="dev-meta">'+escHtml(meta)+'</span></div>'; }).join('');
-        list.querySelectorAll('[data-device-id]').forEach(function(card){ card.addEventListener('click',function(){ selectDevice(card.getAttribute('data-device-id')); }); card.addEventListener('keydown',function(e){ if(e.key==='Enter' || e.key===' '){ e.preventDefault(); selectDevice(card.getAttribute('data-device-id')); } }); }); lucide.createIcons();
+        list.querySelectorAll('[data-device-id]').forEach(function(card){
+          function choose(){
+            selectDevice(card.getAttribute('data-device-id'));
+            if(document.body.classList.contains('sg-mobile-nav')) toggle.click();
+          }
+          card.addEventListener('click',choose);
+          card.addEventListener('keydown',function(e){
+            if(e.key==='Enter'||e.key===' '){ e.preventDefault(); choose(); }
+          });
+        });
+        lucide.createIcons();
         syncViewSwitch();
         if(viewMode==='grid'&&gridView) gridView.render(deviceItems);
       }
@@ -605,6 +628,7 @@ document.addEventListener('DOMContentLoaded',function(){
         if(!preserveSession){
           document.getElementById('mirror-viewers').textContent=d.viewers == null ? '—' : d.viewers;
           document.getElementById('mirror-quality-name').textContent=d.quality && d.quality.name || '未加载';
+          encoderText=encoderSummary(d.quality);
           qualityMetaBase=d.quality && d.quality.meta || '—';
           renderQualityMeta();
           controlState=deviceControlState(d);
@@ -892,7 +916,7 @@ document.addEventListener('DOMContentLoaded',function(){
         }
         if(live!==rateShown){
           rateShown=live;
-          if(!live){ measuredMbps=0; measuredFps=0; }
+          if(!live){ encoderText=''; measuredMbps=0; measuredFps=0; videoAverage=null; }
           renderQualityMeta();
         }
         if(live!==fpsShown){
@@ -900,6 +924,7 @@ document.addEventListener('DOMContentLoaded',function(){
           renderQualityFps();
         }
         if(watching){
+          setFullscreenQuality(fullscreenActive,!fullscreenActive);
           startCountdown();
         }else{
           stopCountdown();
@@ -947,14 +972,14 @@ document.addEventListener('DOMContentLoaded',function(){
         if(fullscreenActive) exitFullscreen();
         var deviceId=selectedDevice&&selectedDevice.id;
         if(deviceId) delete recentlyWatchedDevices[String(deviceId)];
-        var hadSession=!!currentSession;
+        var cancelledGeneration=watchRequestGeneration;
         currentSession=null;
         controlState='free';
         controlOwner='';
         setWatchState('idle');
-        if(!deviceId||!hadSession) return;
+        if(!deviceId) return;
         window.ScrcpyGateApi.configured('sessions.stop',{params:{deviceId:deviceId},method:'POST'}).catch(function(error){
-          showToast(apiErrorText(error));
+          if(cancelledGeneration===watchRequestGeneration) showToast(apiErrorText(error));
         });
       }
       function suspendCurrentWatchForSwitch(){
@@ -1288,7 +1313,7 @@ document.addEventListener('DOMContentLoaded',function(){
       // 视频管道生命周期(adapter 派发):断线进入"正在恢复",重连成功回到观看,彻底失败进入失败态。
       ['scrcpygate:videodrop','scrcpygate:videoopen','scrcpygate:videohello','scrcpygate:videokeyframe','scrcpygate:videoplaying','scrcpygate:videofailed'].forEach(function(name){
         document.addEventListener(name,function(){
-          if(name==='scrcpygate:videodrop'){ if(watchState==='playing'||watchState==='keyframe'||watchState==='hello') setWatchState('resuming'); }
+          if(name==='scrcpygate:videodrop'){ fullscreenRequest=null; if(watchState==='playing'||watchState==='keyframe'||watchState==='hello') setWatchState('resuming'); }
           else if(name==='scrcpygate:videoopen'){ if(watchState==='connecting'||watchState==='resuming') setWatchState('websocket'); }
           else if(name==='scrcpygate:videohello'){ if(watchState==='websocket'||watchState==='connecting') setWatchState('hello'); syncVideoOrientation(); }
           else if(name==='scrcpygate:videokeyframe'){ if(watchState==='hello'||watchState==='websocket'||watchState==='resuming') setWatchState('keyframe'); }
@@ -1299,6 +1324,7 @@ document.addEventListener('DOMContentLoaded',function(){
       document.addEventListener('scrcpygate:quality',function(event){
         var detail=event&&event.detail||{};
         if(!selectedDevice||String(detail.deviceId||'')!==String(selectedDevice.id)||!streamLive()) return;
+        encoderText=encoderSummary(detail);
         if(detail.meta) qualityMetaBase=String(detail.meta);
         var nameEl=document.getElementById('mirror-quality-name');
         if(nameEl&&detail.name) nameEl.textContent=String(detail.name);
@@ -1306,6 +1332,7 @@ document.addEventListener('DOMContentLoaded',function(){
       });
       document.addEventListener('scrcpygate:videorate',function(event){
         var detail=event&&event.detail||{};
+        videoAverage=detail.average||null;
         measuredMbps=Math.max(0,Number(detail.mbps)||0);
         if(!rateShown&&streamLive()){ rateShown=true; }
         renderQualityMeta();
@@ -2126,29 +2153,36 @@ document.addEventListener('DOMContentLoaded',function(){
         target.appendChild(cbPop);
       }
       /* ---------- 全屏画质：进全屏切「全屏预设」，退出全屏恢复 ---------- */
-      var fullscreenQualityBusy=false;
-      var fullscreenQualityApplied=false;
+      // Serialize fullscreen changes within one watch. An older response cannot
+      // update a new device, even when the same device is selected again.
+      var fullscreenRequest=null;
       function setFullscreenQuality(enabled,silent){
-        if(fullscreenQualityBusy) return Promise.resolve(null);
+        var generation=watchRequestGeneration;
+        if(fullscreenRequest && fullscreenRequest.generation===generation){
+          if(fullscreenRequest.busy || fullscreenRequest.enabled===enabled) return;
+        }else if(!enabled) return;
         // 没有正在播放的会话时不打扰后端：进全屏但还没开始观看时，画质切换没有意义。
         if(watchState!=='playing') return Promise.resolve(null);
         var api=window.ScrcpyGateApi;
         if(!api||!api.isConfigured||!api.isConfigured('mirror.fullscreen')) return Promise.resolve(null);
         var deviceId=(window.ScrcpyGateV2&&window.ScrcpyGateV2.state&&window.ScrcpyGateV2.state.deviceId)||'';
         if(!deviceId) return Promise.resolve(null);
-        fullscreenQualityBusy=true;
+        var request=fullscreenRequest={generation:generation,enabled:enabled,busy:true};
+        function current(){
+          return request===fullscreenRequest && generation===watchRequestGeneration &&
+            selectedDevice && String(selectedDevice.id)===String(deviceId);
+        }
         return api.configured('mirror.fullscreen',{method:'PUT',params:{deviceId:deviceId},body:{fullscreen:!!enabled,deviceId:deviceId}})
           .then(function(result){
-            fullscreenQualityBusy=false;
+            if(!current() || enabled!==fullscreenActive) return;
             var d=result&&(result.data&&typeof result.data==='object'?result.data:result)||{};
-            if(enabled) fullscreenQualityApplied=!!d.fullscreen_profile;
-            else fullscreenQualityApplied=false;
             if(silent) return d;
-            var effective=d.effective||{};
-            var fps=Number(effective.max_fps)||0;
-            var bitrate=Number(effective.video_bit_rate)||0;
-            var bits=bitrate>0?((Math.round(bitrate/100000)/10)+'Mbps'):'';
-            var quality=[bits,(fps?fps+'fps':'')].filter(Boolean).join(' · ');
+            var session=d.sessions && d.sessions[deviceId];
+            var effective=session && session.video || d.effective || {};
+            var encoder=effective.encoder || {};
+            var fps=Number(encoder.max_fps || effective.max_fps)||0;
+            var bitrate=Number(encoder.bitrate || effective.video_bit_rate)||0;
+            var quality=[bitrate?rateText(bitrate/1000000)+' Mbps':'',fps?'≤'+fps+' fps':''].filter(Boolean).join(' · ');
             if(!enabled){
               showToast('已退出全屏 · 恢复原画质');
             }else if(d.deferred){
@@ -2160,9 +2194,12 @@ document.addEventListener('DOMContentLoaded',function(){
             }
             return d;
           },function(error){
-            fullscreenQualityBusy=false;
-            if(!silent) showToast('全屏画质切换失败 · '+apiErrorText(error));
+            if(!current()) return;
+            if(!silent && enabled===fullscreenActive) showToast('全屏画质切换失败 · '+apiErrorText(error));
             return null;
+          }).finally(function(){
+            request.busy=false;
+            if(current() && enabled!==fullscreenActive) setFullscreenQuality(fullscreenActive,!fullscreenActive);
           });
       }
       function applyFullscreenState(active,nativeMode){
@@ -2200,14 +2237,7 @@ document.addEventListener('DOMContentLoaded',function(){
         if(window.ScrcpyGateV2&&typeof window.ScrcpyGateV2.setFullscreenMode==='function'){
           window.ScrcpyGateV2.setFullscreenMode(next);
         }
-        if(next!==wasActive){
-          if(next){
-            setFullscreenQuality(true);
-          }else{
-            if(fullscreenQualityApplied) setFullscreenQuality(false,true);
-            fullscreenQualityApplied=false;
-          }
-        }
+        if(next!==wasActive) setFullscreenQuality(next,!next);
         updateFullscreenButton();
         updateFullscreenDockToggle();
         applyDockAnchor();
@@ -2707,6 +2737,40 @@ document.addEventListener('DOMContentLoaded',function(){
         saveDockHandle();
         noteDockActivity();
       }
+      // Windowed mode uses the workspace bounds, independent of fullscreen anchors.
+      function bindFloatingToggle(button){
+        var drag=null;
+        button.addEventListener('pointerdown',function(e){
+          if(fullscreenActive || drag || !e.isPrimary || e.button!==0) return;
+          drag={id:e.pointerId,x:e.clientX,y:e.clientY,moved:false};
+          button.setPointerCapture(e.pointerId);
+        });
+        button.addEventListener('pointermove',function(e){
+          if(!drag || drag.id!==e.pointerId || fullscreenActive) return;
+          if(!drag.moved && Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<5) return;
+          var parent=button.offsetParent;
+          if(!parent) return;
+          var rect=parent.getBoundingClientRect();
+          var x=e.clientX-rect.left, y=e.clientY-rect.top;
+          drag.moved=true;
+          button.dataset.floatSide=x<rect.width/2?'left':'right';
+          button.style.setProperty('--float-x',clampNumber(x-22,0,rect.width-44)+'px');
+          button.style.setProperty('--float-y',clampNumber(y-22,0,rect.height-44)/rect.height*100+'%');
+          button.classList.add('floating');
+        });
+        function finish(e){
+          if(!drag || drag.id!==e.pointerId) return;
+          if(drag.moved){
+            button.classList.remove('floating');
+            dockDragEndedAt=Date.now();
+          }
+          drag=null;
+        }
+        ['pointerup','pointercancel','lostpointercapture'].forEach(function(type){
+          button.addEventListener(type,finish);
+        });
+      }
+      if(fullscreenDockToggle) bindFloatingToggle(fullscreenDockToggle);
       function bindDockDragTargets(){
         var grip=dockGrip();
         [fullscreenDockToggle,grip].forEach(function(el){
@@ -2715,6 +2779,7 @@ document.addEventListener('DOMContentLoaded',function(){
           // 把手双击 = 回到右侧居中；控制栏握把双击 = 控制栏复位到底部居中。
           el.addEventListener('dblclick',function(event){
             event.preventDefault();
+            if(!fullscreenActive) return;
             if(el===fullscreenDockToggle) resetDockHandle(true); else resetDockAnchor(true);
           });
         });
@@ -3059,50 +3124,17 @@ document.addEventListener('DOMContentLoaded',function(){
       var vpStatus=document.getElementById('vp-status');
       var vpStatusDot=document.getElementById('vp-status-dot');
       var vpStatusText=document.getElementById('vp-status-text');
-      var vpRes=document.getElementById('vp-res');
-      var vpResW=document.getElementById('vp-resw');
-      var vpResH=document.getElementById('vp-resh');
-      var vpResCustom=document.getElementById('vp-res-custom');
-      var vpFps=document.getElementById('vp-fps');
-      var vpBitrate=document.getElementById('vp-bitrate');
       var vpFullscreen=document.getElementById('vp-fullscreen');
       var vpLoaded=false;
       var vpBusy=false;
       var vpPresets=[];
       var vpSelectedPresetId='';
-      var vpParams={ resMode:'1280x720', customW:1280, customH:720, fps:24, bitrate:2.4 };
+      var vpParams={ resMode:'1280x720', customW:1280, customH:720, fps:30, bitrate:3 };
       var vpMode='rawV2';
       var vpModeOptions=['rawV2'];
-      var vpFullscreenValue='';
-      var vpAllowTuning=true;
       var vpFit='contain';
       var vpApplyPending=false;
       function vpPresetById(id){ for(var i=0;i<vpPresets.length;i++){ if(vpPresets[i].id===id) return vpPresets[i]; } return null; }
-      /* 输出尺寸档位与后台同源（resolution_cap_options），只列出不超过分辨率上限的档位。 */
-      function vpRenderResolutionOptions(payload){
-        if(!vpRes) return;
-        var cap=Number(payload&&payload.max_size_limit)||1920;
-        var options=Array.isArray(payload&&payload.resolution_cap_options)?payload.resolution_cap_options:[];
-        var html='';
-        options.forEach(function(o){
-          var edge=Number(o.value)||0;
-          if(!(edge>0)||edge>cap) return;
-          var parts=String(o.description||'').split(' x ');
-          if(parts.length!==2) return;
-          var key=Number(parts[0])+'x'+Number(parts[1]);
-          html+='<option value="'+escHtml(key)+'">'+escHtml(parts[0]+' × '+parts[1])+'</option>';
-        });
-        // 后端没给档位表时保留原来的静态两项，避免下拉为空。
-        if(!html) html='<option value="854x480">854 × 480</option><option value="1280x720">1280 × 720</option><option value="1920x1080">1920 × 1080</option>';
-        if(vpParams.resMode&&vpParams.resMode!=='custom'){
-          var key=String(vpParams.resMode);
-          if(html.indexOf('value="'+key+'"')<0){
-            var parts=key.split('x');
-            html='<option value="'+escHtml(key)+'">'+escHtml(parts[0]+' × '+parts[1])+'</option>'+html;
-          }
-        }
-        vpRes.innerHTML=html+'<option value="custom">自定义</option>';
-      }
       function vpParamsSpec(){
         var dims=vpParams.resMode==='custom' ? [vpParams.customW,vpParams.customH] : String(vpParams.resMode).split('x');
         var edge=Math.max(Number(dims[0]),Number(dims[1]));
@@ -3119,38 +3151,7 @@ document.addEventListener('DOMContentLoaded',function(){
         thumb.style.width=active.offsetWidth+'px';
         thumb.style.transform='translateX('+(active.offsetLeft-parseFloat(getComputedStyle(thumb).left))+'px)';
       }
-      function vpSyncSegs(){ vpSyncSeg(vpFitSeg); vpSyncSeg(vpModeSeg); vpSyncSeg(document.querySelector('.vp-tabs')); }
-      var vpActiveSegment='presets';
-      function vpShowSegment(name, moveFocus){
-        if(name!=='tuning') name='presets';
-        vpActiveSegment=name;
-        var tabs=document.querySelectorAll('.vp-tab');
-        tabs.forEach(function(tab){
-          var on=tab.getAttribute('data-vp-seg')===name;
-          tab.classList.toggle('active',on);
-          tab.setAttribute('aria-selected',on?'true':'false');
-          tab.tabIndex=on?0:-1;
-          if(on&&moveFocus&&typeof tab.focus==='function') tab.focus();
-        });
-        document.querySelectorAll('[data-vp-panel]').forEach(function(panel){
-          panel.hidden=panel.getAttribute('data-vp-panel')!==name;
-        });
-        vpSyncSeg(document.querySelector('.vp-tabs'));
-        if(window.lucide) lucide.createIcons();
-      }
-      document.querySelectorAll('.vp-tab').forEach(function(tab, index, all){
-        tab.addEventListener('click',function(){ vpShowSegment(tab.getAttribute('data-vp-seg'),false); });
-        tab.addEventListener('keydown',function(e){
-          if(['ArrowRight','ArrowLeft','Home','End'].indexOf(e.key)<0) return;
-          e.preventDefault();
-          var next=index;
-          if(e.key==='ArrowRight') next=(index+1)%all.length;
-          else if(e.key==='ArrowLeft') next=(index-1+all.length)%all.length;
-          else if(e.key==='Home') next=0;
-          else if(e.key==='End') next=all.length-1;
-          vpShowSegment(all[next].getAttribute('data-vp-seg'),true);
-        });
-      });
+      function vpSyncSegs(){ vpSyncSeg(vpFitSeg); vpSyncSeg(vpModeSeg); }
       function vpSetStatus(text,state){
         vpStatus.classList.remove('busy','error','draft');
         if(state) vpStatus.classList.add(state);
@@ -3160,7 +3161,6 @@ document.addEventListener('DOMContentLoaded',function(){
       }
       function vpRenderPresets(){
         if(!vpPresetsBox) return;
-        // 预设列表只镜像后台配置的预设；「手动微调」不是预设，放在「微调」页签里。
         var html=vpPresets.map(function(p){
           var on=p.id===vpSelectedPresetId;
           return '<button class="vp-profile-card'+(on?' active':'')+'" type="button" role="radio" aria-checked="'+(on?'true':'false')+'" data-preset-id="'+escHtml(p.id)+'">'
@@ -3175,28 +3175,12 @@ document.addEventListener('DOMContentLoaded',function(){
             var preset=vpPresetById(id);
             if(preset){
               vpParams={ resMode:preset.width+'x'+preset.height, customW:preset.width, customH:preset.height, fps:preset.fps, bitrate:preset.bitrate };
-              vpSyncParamsFields();
             }
             vpRenderPresets();
             vpApply();
           });
         });
-        var hint=document.getElementById('vp-custom-hint');
-        if(hint) hint.hidden=!!vpSelectedPresetId;
         if(window.lucide) lucide.createIcons();
-      }
-      function vpSyncParamsFields(){
-        var custom=vpParams.resMode==='custom';
-        vpRes.value=custom?'custom':vpParams.resMode;
-        vpResW.value=String(vpParams.customW);
-        vpResH.value=String(vpParams.customH);
-        vpResCustom.hidden=!custom;
-        vpFps.value=String(vpParams.fps);
-        vpBitrate.value=String(vpParams.bitrate);
-      }
-      function vpReadParams(){
-        var custom=vpRes.value==='custom';
-        return { resMode:custom?'custom':vpRes.value, customW:Number(vpResW.value)||1280, customH:Number(vpResH.value)||720, fps:Number(vpFps.value)||24, bitrate:Number(vpBitrate.value)||2.4 };
       }
       function vpRenderModes(){
         // 传输模式已从工作台移除(协议属于后台「传输链路」);保留状态以便保存时不丢失该字段。
@@ -3222,19 +3206,12 @@ document.addEventListener('DOMContentLoaded',function(){
         });
         vpSyncSeg(vpModeSeg);
       }
-      function vpRenderFullscreen(){
-        var html='<option value="">跟随当前预设</option>';
-        vpPresets.filter(function(p){ return p.fullscreenAllowed; }).forEach(function(p){
-          html+='<option value="'+escHtml(p.id)+'"'+(vpFullscreenValue===p.id?' selected':'')+'>'+escHtml(p.name)+'</option>';
-        });
-        vpFullscreen.innerHTML=html;
-      }
       function vpPayload(){
-        return { deviceId:selectedDevice&&selectedDevice.id||'', presetId:vpSelectedPresetId||null, resMode:vpParams.resMode, customW:vpParams.customW, customH:vpParams.customH, fps:vpParams.fps, bitrate:vpParams.bitrate, defaultMode:vpMode, fullscreenQuality:vpFullscreenValue };
+        return { deviceId:selectedDevice&&selectedDevice.id||'', presetId:vpSelectedPresetId, defaultMode:vpMode };
       }
       function vpUpdatePill(confirmed){
         var preset=vpPresetById(vpSelectedPresetId);
-        var name=preset?preset.name:tr('手动微调');
+        var name=preset?preset.name:tr('默认画质');
         var el=document.getElementById('mirror-quality-name');
         // Keep unsaved preferences out of the live stream status.
         if(confirmed&&!streamLive()){
@@ -3264,17 +3241,12 @@ document.addEventListener('DOMContentLoaded',function(){
         if(selected && vpPresetById(selected)) vpSelectedPresetId=selected;
         else if(effective && effective.profile && vpPresetById(String(effective.profile))) vpSelectedPresetId=String(effective.profile);
         else if(effective && effective.profile==='custom') vpSelectedPresetId='';
-        vpSyncParamsFields();
         vpRenderPresets();
         vpUpdatePill(true);
       }
       function vpApply(){
         if(vpBusy){ vpApplyPending=true; return; }
-        var fields=[vpFps,vpBitrate].concat(vpRes.value==='custom'?[vpResW,vpResH]:[]);
-        if(!vpSelectedPresetId&&fields.some(function(field){ return !field.value||!field.reportValidity(); })){
-          vpSetStatus('请填写有效的画质参数','error');
-          return;
-        }
+        if(!vpPresetById(vpSelectedPresetId)) return;
         vpBusy=true;
         vpApplyPending=false;
         vpSetStatus('正在应用…','busy');
@@ -3285,7 +3257,7 @@ document.addEventListener('DOMContentLoaded',function(){
           : Promise.reject(new Error('画质服务未连接'));
         p.then(function(result){
           if(result&&result.stale||payload.deviceId!==(selectedDevice&&selectedDevice.id||'')) return;
-          if(submitted!==JSON.stringify(vpPayload())){ vpSetStatus('参数已修改，点击应用画质','draft'); return; }
+          if(submitted!==JSON.stringify(vpPayload())) return;
           vpAdoptQualityResult(result);
           vpSetStatus(result&&result.deferred?'已保存 · 当前有多个观看端，视频重启已延后':(result&&result.restarted?'已应用 · 视频流已重启':'已应用'));
         }).catch(function(error){
@@ -3306,27 +3278,23 @@ document.addEventListener('DOMContentLoaded',function(){
           if(d){
             var rawPresets=(d.presets&&d.presets.items)?d.presets.items:(d.presets||[]);
             vpPresets=(Array.isArray(rawPresets)?rawPresets:[]).map(function(p){
-              return { id:String(p.id||p.presetId||''), name:String(p.name||p.displayName||'未命名预设'), width:Number(p.width||0), height:Number(p.height||0), fps:Number(p.fps||p.frameRate||24), bitrate:Number(p.bitrate||p.bitrateMbps||2.4), builtin:!!(p.builtin||p.system), enabled:p.enabled!==false, projectionAllowed:p.projectionAllowed!==false && p.projection_allowed!==false, fullscreenAllowed:p.fullscreenAllowed!==false && p.fullscreen_allowed!==false, fullscreenOnly:p.fullscreenOnly===true || p.fullscreen_only===true };
+              return { id:String(p.id||p.presetId||''), name:String(p.name||p.displayName||'未命名预设'), width:Number(p.width||0), height:Number(p.height||0), fps:Number(p.fps||p.frameRate||30), bitrate:Number(p.bitrate||p.bitrateMbps||3), builtin:!!(p.builtin||p.system), enabled:p.enabled!==false, projectionAllowed:p.projectionAllowed!==false && p.projection_allowed!==false, fullscreenAllowed:p.fullscreenAllowed!==false && p.fullscreen_allowed!==false, fullscreenOnly:p.fullscreenOnly===true || p.fullscreen_only===true };
             }).filter(function(p){ return p.id; });
-            var _presetSession=(window.ScrcpyGateSession&&window.ScrcpyGateSession.current&&window.ScrcpyGateSession.current())||null;
-            var _presetAdmin=!!_presetSession&&(_presetSession.roleKey==='admin'||_presetSession.role==='管理员'||_presetSession.isAdmin===true);
             var _enabledPresets=Array.isArray(d.enabled_presets)?d.enabled_presets.map(function(id){ return String(id); }):[];
             var _selectedForFilter=String(d.selectedPresetId||d.presetId||'');
             // 后台预设卡片上的「工作台可选」开关对所有人生效（含管理员的工作台）：
             // 关掉的预设不在这里出现，但保留当前正在使用的那个，避免选中的预设消失。
+            var fullscreenId=String(d.fullscreenQuality||(d.config||{}).fullscreenQuality||'');
+            var fullscreenPreset=vpPresetById(fullscreenId);
+            vpFullscreen.textContent=fullscreenPreset?fullscreenPreset.name:tr('跟随当前预设');
+            document.getElementById('vp-fullscreen-field').hidden=false;
             vpPresets=vpPresets.filter(function(p){
               if(p.projectionAllowed===false) return false;
               if(!_enabledPresets.length) return true;
               return _enabledPresets.indexOf(p.id)>=0||p.id===_selectedForFilter;
             });
             var params=d.config||d.settings||d.params||d.current||{};
-            vpParams={ resMode:String(params.resMode||'1280x720'), customW:Number(params.customW||1280), customH:Number(params.customH||720), fps:Number(params.fps||24), bitrate:Number(params.bitrate||2.4) };
-            vpRenderResolutionOptions(d);
-            var cap=Number(d.max_size_limit)||1920;
-            if(Number(vpParams.customW)>cap) vpParams.customW=cap;
-            if(Number(vpParams.customH)>cap) vpParams.customH=Math.max(240,Math.round(cap*9/16));
-            if(vpResW) vpResW.max=String(cap);
-            if(vpResH) vpResH.max=String(cap);
+            vpParams={ resMode:String(params.resMode||'1280x720'), customW:Number(params.customW||1280), customH:Number(params.customH||720), fps:Number(params.fps||30), bitrate:Number(params.bitrate||3) };
             vpSelectedPresetId=String(d.selectedPresetId||d.presetId||'');
             var modes=[];
             if(d.rawV2===true||params.rawV2===true) modes.push('rawV2');
@@ -3335,38 +3303,15 @@ document.addEventListener('DOMContentLoaded',function(){
             if(!modes.length) modes.push('rawV2');
             vpModeOptions=modes;
             vpMode=String(d.defaultMode||params.defaultMode||'rawV2');
-            vpFullscreenValue=String(d.fullscreenQuality||params.fullscreenQuality||'');
-            // 画质控制: 普通用户微调开关与全屏档可用性(由后台"用户画质控制"决定)
-            try{
-              var _su=(window.ScrcpyGateSession&&window.ScrcpyGateSession.current&&window.ScrcpyGateSession.current())||null;
-              var _isAdmin=!!_su&&(_su.roleKey==='admin'||_su.role==='管理员'||_su.isAdmin===true);
-              var _allowTuning=d.allowCustomTuning!==false&&params.allowCustomTuning!==false;
-              var _showTuning=_allowTuning||_isAdmin;
-              vpAllowTuning=_showTuning;
-              var _tuneTab=document.getElementById('vp-tab-tuning');
-              if(_tuneTab) _tuneTab.hidden=!_showTuning;
-              if(!_showTuning&&vpActiveSegment==='tuning') vpShowSegment('presets',false);
-              // 当前配置是手动微调时，直接打开「微调」页签，避免预设列表看起来「没选中」。
-              else if(_showTuning&&!vpSelectedPresetId&&vpActiveSegment==='presets') vpShowSegment('tuning',false);
-              var _fsTitle=document.getElementById('vp-fullscreen-title');
-              var _fsField=document.getElementById('vp-fullscreen-field');
-              var _showFs=!!vpFullscreenValue;
-              if(_fsTitle) _fsTitle.style.display=_showFs?'':'none';
-              if(_fsField) _fsField.style.display=_showFs?'':'none';
-            }catch(e){}
           }
           vpRenderPresets();
-          vpSyncParamsFields();
           vpRenderModes();
-          vpRenderFullscreen();
           vpSyncSegs();
           vpUpdatePill(true);
           vpSetStatus(d?'画质设置已同步':'画质服务未连接,使用内置默认值');
         }).catch(function(){
           vpRenderPresets();
-          vpSyncParamsFields();
           vpRenderModes();
-          vpRenderFullscreen();
           vpSyncSegs();
           vpSetStatus('画质数据不可用,当前为内置默认值','error');
         });
@@ -3457,26 +3402,6 @@ document.addEventListener('DOMContentLoaded',function(){
           if(fitBox) fitBox.classList.add('fit-original');
         }
       }catch(e){}
-      function vpOnManualEdit(){
-        vpParams=vpReadParams();
-        vpSelectedPresetId='';
-        vpRenderPresets();
-        vpUpdatePill();
-        vpSetStatus('参数已修改，点击应用画质','draft');
-      }
-      vpRes.addEventListener('change',function(){
-        vpResCustom.hidden=vpRes.value!=='custom';
-        vpOnManualEdit();
-      });
-      vpResW.addEventListener('input',vpOnManualEdit);
-      vpResH.addEventListener('input',vpOnManualEdit);
-      vpFps.addEventListener('input',vpOnManualEdit);
-      vpBitrate.addEventListener('input',vpOnManualEdit);
-      document.getElementById('vp-apply').addEventListener('click',vpApply);
-      vpFullscreen.addEventListener('change',function(){
-        vpFullscreenValue=vpFullscreen.value;
-        vpApply();
-      });
       window.addEventListener('resize',function(){ if(vpPanel.classList.contains('open')) vpSyncSegs(); });
 
       /* ---------- ALAS 菜单（与后台"ALAS 管理"对齐 · Apple 风格） ---------- */
@@ -4745,6 +4670,8 @@ document.addEventListener('DOMContentLoaded',function(){
         var trigger=document.getElementById('record-item');
         if(trigger) trigger.addEventListener('click',function(e){
           e.preventDefault();
+          if(!mirrorIsAdmin()) return;
+          if(document.body.classList.contains('sg-mobile-nav')) toggle.click();
           // 管理员先选记录方式；已经选过（或正在记录、或正在参与）时直接回到面板，
           // 而不是每次都重新弹「选择记录方式」。参与中的普通用户直接看自己那份记录。
           if(mirrorIsAdmin()&&!recordParticipantActive()&&!recordModeChosen()) openRecordModeDialog();
@@ -4864,28 +4791,15 @@ document.addEventListener('DOMContentLoaded',function(){
         tlArchiveRender();
         // 适配器派发的多端记录事件
         document.addEventListener('scrcpygate:record-invite',function(e){ showRecordInvite(e.detail); });
-        document.addEventListener('scrcpygate:record-responded',function(e){
-          // 普通用户同意参与后，把「投屏记录」入口露出来：他能看到自己正在分享什么。
-          var detail=e&&e.detail||{};
-          if(detail.accept){
-            var item=document.getElementById('record-item');
-            if(item) item.style.display='';
-          }
-          tlRenderSession();
-        });
-        document.addEventListener('scrcpygate:record-started',function(){
-          var item=document.getElementById('record-item');
-          if(item) item.style.display='';
-          tlRenderSession();
-        });
+        // Sidebar access stays admin-only. Invited viewers retain their session indicator.
+        document.addEventListener('scrcpygate:record-responded',function(){ tlRenderSession(); });
+        document.addEventListener('scrcpygate:record-started',function(){ tlRenderSession(); });
         document.addEventListener('scrcpygate:record-participants',function(){ tlRenderSession(); });
         document.addEventListener('scrcpygate:record-bundle',function(){ tlRenderSession(); });
         // 服务端在握手后对齐会话（晚到者补邀请、发起端刷新页面后拿回主导权）。
         document.addEventListener('scrcpygate:record-session',function(e){
           var detail=e&&e.detail||{};
           var role=String(detail.role||'');
-          var item=document.getElementById('record-item');
-          if(item) item.style.display='';
           if(detail.grid&&detail.session){
             // 宫格观看端：适配器没有这条会话，记进影子状态供面板/悬浮窗显示。
             gridRecord.session=detail.session;
@@ -5799,21 +5713,25 @@ document.addEventListener('DOMContentLoaded',function(){
         var lastSpan=document.getElementById('up-last-login');
         if(lastSpan) lastSpan.textContent=lastLogin?('上次登录 '+lastLogin+(lastClient?' · '+lastClient:'')):'上次登录 —';
         var expires=u&&u.expiresAt||'';
+        var expiresMs=u&&Number(u.expires_at)*1000;
         var box=document.getElementById('up-expiry');
         var textEl=document.getElementById('up-expiry-text');
         var label;
         if(!expires){
-          box.setAttribute('data-state','ok');
+          box.setAttribute('data-state','permanent');
           label=tr('长期有效');
         }else{
-          var days=Math.ceil((new Date(expires+'T00:00:00')-Date.now())/86400000);
-          var state=days<0?'expired':(days<=30?'warn':'ok');
+          var remaining=(expiresMs||new Date(expires+'T00:00:00').getTime())-Date.now();
+          var days=Math.ceil(remaining/86400000);
+          var state=days<=3?'expired':(days<=7?'warn':'ok');
           box.setAttribute('data-state',state);
-          label=days<0
+          label=days===0 ? tr('已过期') : days<0
             ? tr(days===-1?'已过期 1 天':'已过期 {0} 天').replace('{0}',String(Math.abs(days)))
             : tr(days===1?'剩余 1 天':'剩余 {0} 天').replace('{0}',String(days));
         }
         textEl.textContent=label;
+        box.title=expiresMs?new Date(expiresMs).toLocaleString():expires||label;
+        document.getElementById('up-expiry-info').textContent=tr('账户有效期')+' · '+box.title;
         box.setAttribute('aria-label',tr('账号有效期')+'：'+label);
       }
       function upSetStatus(text,state){
@@ -5835,7 +5753,7 @@ document.addEventListener('DOMContentLoaded',function(){
         upSave.disabled=true;
         upSetStatus('正在保存…','busy');
         var p=(window.ScrcpyGateApi&&window.ScrcpyGateApi.isConfigured('account.password'))
-          ? window.ScrcpyGateApi.configured('account.password',{ method:'PUT', body:{ current:cur, password:nw, new_password:nw } })
+          ? window.ScrcpyGateApi.configured('account.password',{ method:'PUT', body:{ current:cur, password:nw, confirm:cf } })
           : Promise.reject(new Error('账户服务未连接'));
         p.then(function(){
           upBusy=false;
@@ -5844,8 +5762,7 @@ document.addEventListener('DOMContentLoaded',function(){
           upNew.value='';
           upConfirm.value='';
           upReminder.hidden=true;
-          if(forcedPasswordChange){ window.location.replace('/mirror'); return; }
-          upSetStatus('密码已更新');
+          window.location.replace('/mirror');
         }).catch(function(error){
           upBusy=false;
           upSave.disabled=false;
@@ -5881,6 +5798,7 @@ document.addEventListener('DOMContentLoaded',function(){
       }
       function upClose(){
         if(forcedPasswordChange) return;
+        if(upPasswordForm) upPasswordForm.reset();
         upPanel.classList.remove('open');
         upBackdrop.classList.remove('open');
         releasePanelFocus(upPanel);
@@ -5932,10 +5850,6 @@ document.addEventListener('DOMContentLoaded',function(){
           }
         }).catch(function(){});
       }
-      document.getElementById('acct-item').addEventListener('click',function(e){
-        e.preventDefault();
-        upOpen();
-      });
       document.getElementById('topnav-account').addEventListener('click',upOpen);
       document.getElementById('up-close').addEventListener('click',upClose);
       upBackdrop.addEventListener('click',upClose);
@@ -5944,6 +5858,20 @@ document.addEventListener('DOMContentLoaded',function(){
         upPasswordForm.addEventListener('submit',function(e){ e.preventDefault(); upChangePassword(); });
       }
       if(window.ScrcpyGateI18n&&typeof window.ScrcpyGateI18n.on==='function') window.ScrcpyGateI18n.on(upRenderExpiry);
+      document.getElementById('up-revoke-others').addEventListener('click',function(){
+        if(upBusy) return;
+        if(!upCur.value){ upSetStatus('请输入当前密码','error'); upCur.focus(); return; }
+        var button=this;
+        upBusy=true;
+        button.disabled=true;
+        upSetStatus('正在处理…','busy');
+        window.ScrcpyGateApi.request('/api/security/sessions/revoke-others',{
+          method:'POST', body:{ current_password:upCur.value }
+        }).then(function(result){
+          upSetStatus(result.removed?'其他设备已退出':'没有其他登录会话');
+        }).catch(function(error){ upSetStatus(apiErrorText(error),'error'); })
+          .finally(function(){upBusy=false;button.disabled=false;upCur.value='';});
+      });
       document.getElementById('up-logout').addEventListener('click',upLogout);
 
       /* 断点切换会同时改变面板的停靠方向与隐藏方向（>640px 为右侧抽屉、关闭时
@@ -5983,7 +5911,10 @@ document.addEventListener('DOMContentLoaded',function(){
           showForcedPasswordChange();
           return;
         }
-        if(user) upRenderExpiry();
+        if(user){
+          upRenderExpiry();
+          if(user.expires_at) window.setInterval(upRenderExpiry,60000);
+        }
         watchAutoControl=savedWatchAutoControl();
         renderWatchAutoControlToggle();
         if(workbenchAlasVisible) apLoadExitGuard();

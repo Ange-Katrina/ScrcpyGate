@@ -7,11 +7,8 @@ import asyncio
 from fastapi import APIRouter, HTTPException, Request
 
 from .. import alas, alas_gateway, i18n, security, storage
-from ..account_access import (
-    SESSION_REVOKED_CLOSE_CODE,
-    SESSION_REVOKED_CLOSE_REASON,
-    account_connections,
-)
+from .. import runtime_settings as rt
+from ..account_access import account_connections
 from ..adb_monitor import adb_monitor
 from ..booleans import InvalidBooleanValue, parse_bool_strict
 from ..devices import address_error, device_name_error, devices_payload
@@ -21,6 +18,7 @@ from ..mirror_runtime import acquire_control_lock
 from ..services.alas_service import admin_alas_permissions_payload
 from ..services.alas_push import clear_unbound_configs, sync_user_bindings
 from ..services.audit_service import audit_request
+from ..services.reauth import confirm_password
 from ..services.mirror_service import resolve_device_or_404
 from ..services.notification_service import (
     notify_account_updated,
@@ -85,6 +83,8 @@ async def admin_upsert_user(request: Request):
     password = payload.get("password")
     password = str(password) if password else None
     previous = await asyncio.to_thread(storage.get_user, username)
+    if previous and password:
+        await confirm_password(request, admin, payload.get("current_password"))
     role = str(payload["role"]) if "role" in payload else str(previous["role"]) if previous else "user"
     enabled = (
         _strict_bool(payload, "enabled")
@@ -193,6 +193,7 @@ async def admin_delete_user(username: str, request: Request):
     admin = security.require_admin(request)
     if username == admin["username"]:
         raise HTTPException(status_code=403, detail=i18n.translate("server.error.cannot_delete_current_admin"))
+    await confirm_password(request, admin, (await parse_body(request)).get("current_password"))
     bound_names = [row["config_name"] for row in await asyncio.to_thread(storage.list_user_alas_bindings, username)]
     try:
         await asyncio.to_thread(storage.delete_user, username)
@@ -258,7 +259,7 @@ async def admin_login_sessions(request: Request):
     return {
         "sessions": sessions,
         "total": len(sessions),
-        "max_per_user": storage.MAX_SESSIONS_PER_USER,
+        "max_per_user": rt.get("MAX_SESSIONS_PER_USER", storage.MAX_SESSIONS_PER_USER),
     }
 
 
@@ -270,12 +271,7 @@ async def admin_revoke_login_session(session_id: str, request: Request):
     username = await asyncio.to_thread(storage.revoke_session_by_hash, session_id)
     if username is None:
         raise HTTPException(status_code=404, detail=i18n.translate("server.error.session_not_found"))
-    await account_connections.close_session_connections(
-        username,
-        session_id,
-        code=SESSION_REVOKED_CLOSE_CODE,
-        reason=SESSION_REVOKED_CLOSE_REASON,
-    )
+    await account_connections.close_session_hashes(username, {session_id.strip()})
     audit_request(
         request,
         admin,

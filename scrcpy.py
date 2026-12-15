@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from threading import Lock, Thread
 import logging
 import subprocess
@@ -9,6 +10,7 @@ from app.config import env_float as _read_env_float
 from app.config import env_int as _read_env_int
 from app.config import env_str as _read_env_str
 from app.config_defaults import DEFAULTS
+from app import runtime_settings as rt
 
 log = logging.getLogger("webscrcpy.scrcpy")
 
@@ -28,6 +30,15 @@ SCRCPY_LOW_LATENCY_ENCODER_HINTS = _read_env_bool(
     "SCRCPY_LOW_LATENCY_ENCODER_HINTS",
     DEFAULTS["SCRCPY_LOW_LATENCY_ENCODER_HINTS"],
 )
+# Android MediaCodecInfo.EncoderCapabilities。默认不覆盖设备的码率策略。
+_BITRATE_MODES = {"vbr": 1, "cbr": 2}
+SCRCPY_BITRATE_MODE = _read_env_str(
+    "SCRCPY_BITRATE_MODE", DEFAULTS["SCRCPY_BITRATE_MODE"], empty_is_default=True
+).strip().lower()
+if SCRCPY_BITRATE_MODE != "auto" and SCRCPY_BITRATE_MODE not in _BITRATE_MODES:
+    log.warning("Invalid SCRCPY_BITRATE_MODE=%r, using auto", SCRCPY_BITRATE_MODE)
+    SCRCPY_BITRATE_MODE = "auto"
+
 # scrcpy server 的日志级别。此前硬编码 VERBOSE，而当时的读取路径只读 stderr ——
 # 实测 Ln 把 VERBOSE/DEBUG/INFO 写到 stdout、WARN/ERROR 写到 stderr，于是这些行
 # 既没进日志、也没被排空（见 start_server 的说明，那个管道会被写满并阻塞子进程）。
@@ -227,6 +238,11 @@ class Scrcpy:
         self.adb_path = self.adb_manager.adb_path
         self.device_id = None
         self.device_address = None
+        self.frame_interval = SCRCPY_I_FRAME_INTERVAL
+        self.low_latency = SCRCPY_LOW_LATENCY_ENCODER_HINTS
+        self.server_log_level = rt.get("SCRCPY_SERVER_LOG_LEVEL", SCRCPY_SERVER_LOG_LEVEL)
+        self.encoder_name = ""
+        self.bitrate_mode = SCRCPY_BITRATE_MODE
         self.stream_mode = "raw"
         self.last_error = ""
         self.local_port = None  # Dynamically allocated local port.
@@ -334,7 +350,8 @@ class Scrcpy:
                 _RESERVED_FORWARD_PORTS.discard(reserved_port)
 
     def start_server(self):
-        log.info("SCRCPY_SERVER_START target=%s mode=%s bitrate=%s max_size=%s max_fps=%s", self._adb_target, self.stream_mode, self.video_bit_rate, self.max_size, self.max_fps)
+        log.info("SCRCPY_SERVER_START target=%s mode=%s bitrate=%s max_size=%s max_fps=%s bitrate_mode=%s",
+                 self._adb_target, self.stream_mode, self.video_bit_rate, self.max_size, self.max_fps, self.bitrate_mode)
         cmd = [self.adb_path]
         if self._adb_target:
             cmd.extend(['-s', self._adb_target])
@@ -385,18 +402,22 @@ class Scrcpy:
         return last_any_line
 
     def _build_server_command(self):
-        codec_options = f"i-frame-interval={SCRCPY_I_FRAME_INTERVAL}"
-        if SCRCPY_LOW_LATENCY_ENCODER_HINTS:
+        codec_options = f"i-frame-interval={self.frame_interval}"
+        if self.bitrate_mode in _BITRATE_MODES:
+            codec_options += f",bitrate-mode={_BITRATE_MODES[self.bitrate_mode]}"
+        if self.low_latency:
             codec_options += ",priority=0,latency=1"
         server_cmd = (
             f"CLASSPATH={DEVICE_SERVER_PATH} app_process / "
             f"com.genymobile.scrcpy.Server 3.1 "
-            f"tunnel_forward=true log_level={SCRCPY_SERVER_LOG_LEVEL} "
+            f"tunnel_forward=true log_level={self.server_log_level} "
             f"video_bit_rate={self.video_bit_rate} "
             f"video_codec=h264 "
             f"video_codec_options={codec_options} "
             f"audio=false"
         )
+        if self.encoder_name:
+            server_cmd += f" video_encoder={self.encoder_name}"
         if self.stream_mode == "raw":
             server_cmd += " send_device_meta=false send_frame_meta=false send_codec_meta=false"
         if self.max_size > 0:
@@ -406,6 +427,7 @@ class Scrcpy:
         return server_cmd
 
     def _connect_forward_socket(self, *, receive_buffer=0, tcp_nodelay=False, expect_dummy=False):
+        retry_delay = 0.025
         deadline = time.monotonic() + SOCKET_READY_TIMEOUT
         last_error = None
         while time.monotonic() < deadline and not self.stop:
@@ -426,7 +448,8 @@ class Scrcpy:
             except (OSError, ConnectionError, socket.error) as exc:
                 last_error = exc
                 sock.close()
-                time.sleep(0.1)
+                time.sleep(min(retry_delay, max(0, deadline - time.monotonic())))
+                retry_delay = min(0.1, retry_delay * 1.5)
         raise ConnectionError(f"scrcpy socket was not ready: {last_error or 'timeout'}")
 
     def _notify_stream_exit(self, reason):
@@ -549,23 +572,28 @@ class Scrcpy:
             return False
         log.info("SCRCPY_DEVICE_READY target=%s state=%s", self._adb_target, state)
 
-        step_started_at = time.monotonic()
-        try:
-            pushed = self.push_server_to_device()
-        finally:
-            self._emit_timing("server_push", step_started_at)
-        if not pushed:
-            log.error("SCRCPY_START_ABORT_PUSH_FAILED target=%s", self._adb_target)
-            if not self.last_error:
-                self.last_error = "failed to push scrcpy server"
-            return False
+        # ADB can install the forward while transferring the server. Both must
+        # finish before launch or cleanup, including when one operation fails.
+        def push():
+            started = time.monotonic()
+            try:
+                return self.push_server_to_device()
+            finally:
+                self._emit_timing("server_push", started)
 
         try:
-            step_started_at = time.monotonic()
-            try:
-                self.setup_adb_forward()
-            finally:
-                self._emit_timing("adb_forward", step_started_at)
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="scrcpy-push") as worker:
+                transfer = worker.submit(push)
+                step_started_at = time.monotonic()
+                try:
+                    self.setup_adb_forward()
+                finally:
+                    self._emit_timing("adb_forward", step_started_at)
+                if not transfer.result():
+                    raise RuntimeError(self.last_error or "failed to push scrcpy server")
+            if self.stop:
+                self.cleanup_adb_forward()
+                return False
             self._android_server_started_at = time.monotonic()
             self.android_thread = Thread(target=self.start_server, daemon=True)
             self.android_thread.start()

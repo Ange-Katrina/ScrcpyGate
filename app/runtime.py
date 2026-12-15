@@ -17,6 +17,7 @@ from fastapi import FastAPI
 
 from . import security, storage
 from . import alas_visibility
+from . import runtime_settings as rt
 from .config_defaults import DEFAULTS
 from .access_log import AccessLogWriter
 from . import access_gate, geo_access, geo_updater
@@ -118,7 +119,7 @@ def disconnect_stop_delay_seconds() -> float:
     short reconnect grace so an abandoned stream is still cleaned up.
     """
     minutes = auto_stop_minutes()
-    return float(minutes * 60) if minutes > 0 else VIEWER_DISCONNECT_GRACE
+    return float(minutes * 60) if minutes > 0 else rt.get("MIRROR_VIEWER_DISCONNECT_GRACE", VIEWER_DISCONNECT_GRACE)
 
 
 async def mirror_autostop_loop() -> None:
@@ -247,11 +248,14 @@ async def lifespan(app: FastAPI):
     revoke_expired = overrides.get("revoke_expired_access_with_audit", revoke_expired_access_with_audit)
     alas_health_loop_factory = overrides.get("alas_health_loop", health_check_loop)
     log.info("APP_STARTUP")
+    from .deployment import prepare
+    prepare()
     storage.init_db()
+    rt.install_saved(storage.get_setting(rt.KEY))
+    from .logging_config import setup_logging
+    setup_logging()
     # 登录保护：读取管理后台保存的安全机制配置（未设置项回落环境变量默认值）。
     security.refresh_login_guard_config()
-    # 登录保护：失败计数与 IP 封禁镜像到 SQLite（重启/发版不清零）。
-    security.enable_login_guard_persistence()
     # ALAS 嵌入：普通用户可见性规则由后台配置，启动时水合成内存快照（逐帧策略读取它）。
     alas_visibility.load_visibility_rules()
     dispatcher = dispatcher_factory(
@@ -311,12 +315,15 @@ async def lifespan(app: FastAPI):
         )
         state.push_task = asyncio.create_task(push_loop())
         state.alas_health_task = asyncio.create_task(alas_health_loop_factory(state))
+        # 登录保护：失败计数与 IP 封禁镜像到 SQLite（重启/发版不清零）。
+        security.enable_login_guard_persistence()
         yield
     except BaseException as exc:
         primary_error = exc
         raise
     finally:
         log.info("APP_SHUTDOWN")
+        await asyncio.to_thread(security.stop_login_guard_persistence)
         tasks = (
             ("mirror_autostop", state.mirror_autostop_task),
             ("account_expiration", state.account_expiration_task),

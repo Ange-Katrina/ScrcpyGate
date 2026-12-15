@@ -1036,14 +1036,19 @@
       var delTarget = null;
       function openDeleteModal(u) {
         delTarget = u;
+        document.getElementById('del-admin-password').value='';
         document.getElementById('del-user-name').textContent = u.name + '（@' + u.username + '）';
         openModal('modal-delete-user');
       }
       function confirmDelete() {
         var u = delTarget;
         if (!u) return;
+        var password=document.getElementById('del-admin-password');
+        if(!password.value){ password.focus(); return; }
+        var current=password.value;
+        password.value='';
         var btn = document.getElementById('del-confirm'); btn.disabled = true;
-        window.ScrcpyGateApi.configured('users.delete', { params: { id: u.id }, method: 'DELETE' }).then(function (result) {
+        window.ScrcpyGateApi.configured('users.delete', { params: { id: u.id }, method: 'DELETE', body:{current_password:current} }).then(function (result) {
           closeModal('modal-delete-user'); return loadUsers().then(function () { return result; });
         }).then(function (result) {
           var cleanup = result && result.push_cleanup;
@@ -1063,11 +1068,15 @@
         var p = document.getElementById('reset-password').value;
         if (!p) { setError('reset-password', '请输入新密码'); showToast('保存失败，请检查表单填写', 'error'); return; }
         if (p.length < 12) { setError('reset-password', '密码至少 12 位'); showToast('保存失败，请检查表单填写', 'error'); return; }
+        var password=document.getElementById('reset-admin-password');
+        if(!password.value){password.focus();return;}
+        var current=password.value;
+        password.value='';
         var force = document.getElementById('reset-force').checked;
         var uname = document.getElementById('reset-form').getAttribute('data-username') || '';
         var target = USERS.filter(function (u) { return u.username === uname; })[0];
         var btn = document.getElementById('reset-save'); btn.disabled = true;
-        window.ScrcpyGateApi.configured('users.reset-password', { params: { id: target && target.id }, method: 'POST', body: { password: p, forcePasswordChange: force } }).then(function () { closeModal('modal-reset-password'); showToast('密码已重置', 'success'); }).catch(function (error) { showToast(apiError(error), 'error'); }).finally(function () { btn.disabled = false; });
+        window.ScrcpyGateApi.configured('users.reset-password', { params: { id: target && target.id }, method: 'POST', body: { password: p, current_password: current, forcePasswordChange: force } }).then(function () { closeModal('modal-reset-password'); showToast('密码已重置', 'success'); }).catch(function (error) { showToast(apiError(error), 'error'); }).finally(function () { btn.disabled = false; });
       }
 
       /* ---------- Permission dialog ---------- */

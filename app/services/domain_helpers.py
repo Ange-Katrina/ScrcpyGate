@@ -10,7 +10,6 @@ from __future__ import annotations
 from fastapi import Response
 
 from .. import security, storage
-from ..http_helpers import parse_bool
 from ..video_options import (
     DEFAULT_VIDEO_OPTIONS,
     EMERGENCY_PROFILE_ID,
@@ -100,19 +99,8 @@ def user_video_fallback(
             over_limit_error=False,
         )
 
-    account = storage.get_user(username) or {}
-    account_role = account["role"] if "role" in account.keys() else None
-    allow_custom_tuning = bool(account_role == "admin") or parse_bool(
-        settings.get("video_user_custom_tuning"), False
-    )
     stored_profile = str((stored or {}).get("profile") or "").strip()
-    stored_valid = bool(
-        stored
-        and (
-            (stored_profile in projection_profiles and stored_profile in enabled_presets)
-            or (stored_profile == "custom" and allow_custom_tuning)
-        )
-    )
+    stored_valid = stored_profile in projection_profiles and stored_profile in enabled_presets
     if stored_valid:
         try:
             stored_options = normalize_video_options(
@@ -146,6 +134,14 @@ def user_video_fallback(
     }
 
 
+def grid_video_options(username: str, fps: int = 1) -> dict:
+    """Transient preview. Only the frame rate is selectable by the grid."""
+    if type(fps) is not int or not 1 <= fps <= 30:
+        raise VideoOptionError("invalid preview fps", "server.video_error.custom_tuning_disabled")
+    base = user_video_options(username)
+    return dict(base, profile="grid", max_size=640, max_fps=fps, video_bit_rate=500000)
+
+
 def user_video_options(username: str, payload: dict | None = None) -> dict:
     settings = storage.get_settings()
     enabled_modes = enabled_stream_modes_value(settings.get("scrcpy_enabled_stream_modes", "raw"))
@@ -157,11 +153,6 @@ def user_video_options(username: str, payload: dict | None = None) -> dict:
         for name, values in all_profiles.items()
         if not bool(values.get("fullscreen_only", False))
     }
-    account = storage.get_user(username) or {}
-    account_role = account["role"] if "role" in account.keys() else None
-    allow_custom_tuning = bool(account_role == "admin") or parse_bool(
-        settings.get("video_user_custom_tuning"), False
-    )
     stored = storage.get_user_video_preference(username)
     fallback, _resolution = user_video_fallback(username, settings, stored)
     request_payload = payload or {}
@@ -184,7 +175,11 @@ def user_video_options(username: str, payload: dict | None = None) -> dict:
             enabled_presets=enabled_presets,
             max_size_limit=max_size_limit,
         )
-    if not allow_custom_tuning and options.get("profile") == "custom":
+    if options.get("profile") == "custom" or request_payload.get("custom") or (
+        options.get("profile") == "auto" and any(
+            key in request_payload for key in ("video_bit_rate", "max_fps", "max_size")
+        )
+    ):
         raise VideoOptionError(
             "custom tuning is disabled for users",
             "server.video_error.custom_tuning_disabled",
@@ -235,8 +230,10 @@ def fullscreen_video_options(username: str) -> tuple[dict, str]:
 
 
 def set_session_cookie(response: Response, sid: str, *, max_age: int | None = None) -> None:
+    if security.secure_cookie_enabled():
+        response.delete_cookie(security.SESSION_COOKIE, path="/", secure=True, httponly=True, samesite="strict")
     response.set_cookie(
-        security.SESSION_COOKIE,
+        security.session_cookie_name(),
         sid,
         max_age=max_age,
         httponly=True,
@@ -247,7 +244,8 @@ def set_session_cookie(response: Response, sid: str, *, max_age: int | None = No
 
 
 def clear_session_cookie(response: Response) -> None:
-    response.delete_cookie(security.SESSION_COOKIE, path="/")
+    for name in {security.session_cookie_name(), security.SESSION_COOKIE}:
+        response.delete_cookie(name, path="/", secure=security.secure_cookie_enabled(), httponly=True, samesite="strict")
 
 
 __all__ = [

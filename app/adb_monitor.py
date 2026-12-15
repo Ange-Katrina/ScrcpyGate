@@ -6,20 +6,21 @@ from typing import Any
 
 from adb_manager import ADBManager
 
-from . import storage
+from . import codec_probe, storage
 from .config import env_bool as _read_env_bool
 from .config import env_int as _read_env_int
+from . import runtime_settings as rt
 from .config_defaults import DEFAULTS
 
 log = logging.getLogger("webscrcpy.adb")
 
 
 def _env_bool(name: str, default: bool) -> bool:
-    return _read_env_bool(name, default)
+    return rt.get(name, _read_env_bool(name, default))
 
 
 def _env_int(name: str, default: int) -> int:
-    return _read_env_int(name, default)
+    return rt.get(name, _read_env_int(name, default))
 
 
 def _bool_value(value: Any, default: bool = True) -> bool:
@@ -79,8 +80,19 @@ def adb_tcp_endpoint(address: str) -> tuple[str, int] | None:
 
 class AdbDeviceMonitor:
     def __init__(self) -> None:
+        self._task: asyncio.Task | None = None
+        self._device_locks: dict[str, asyncio.Lock] = {}
+        self._statuses: dict[str, dict[str, Any]] = {}
+        self._generations: dict[str, int] = {}
+        self._retired_devices: set[str] = set()
+        self._operation_counts: dict[str, int] = {}
+        self._settings_changed = asyncio.Event()
+        self.refresh_settings()
+
+    def refresh_settings(self):
         # ADB_AUTOCONNECT only gates the `adb connect` fallback. The heartbeat
         # (TCP probe + `adb get-state`) always runs so the UI status stays fresh.
+        self.codec_probe = _env_bool("SCRCPY_CODEC_PROBE", DEFAULTS["SCRCPY_CODEC_PROBE"])
         self.autoconnect = _env_bool("ADB_AUTOCONNECT", DEFAULTS["ADB_AUTOCONNECT"])
         self.interval = max(3, _env_int("ADB_HEARTBEAT_INTERVAL", DEFAULTS["ADB_HEARTBEAT_INTERVAL"]))
         # One synchronous pass during startup initialises the status cache so the
@@ -106,12 +118,11 @@ class AdbDeviceMonitor:
             max(0, _env_int("ADB_ROTATION_POLL_INTERVAL", DEFAULTS["ADB_ROTATION_POLL_INTERVAL"]))
             if _env_bool("ADB_ROTATION_RESTART_FALLBACK", DEFAULTS["ADB_ROTATION_RESTART_FALLBACK"]) else 0
         )
-        self._task: asyncio.Task | None = None
-        self._device_locks: dict[str, asyncio.Lock] = {}
-        self._statuses: dict[str, dict[str, Any]] = {}
-        self._generations: dict[str, int] = {}
-        self._retired_devices: set[str] = set()
-        self._operation_counts: dict[str, int] = {}
+
+        self._settings_changed.set()
+        for status in self._statuses.values():
+            status.pop("codec_checked_at", None)
+            status.pop("codec", None)
 
     async def start(self) -> None:
         if self._task:
@@ -131,6 +142,7 @@ class AdbDeviceMonitor:
                 log.warning("ADB_STARTUP_PROBE_TIMEOUT timeout=%s", self.startup_probe_timeout)
             except Exception:
                 log.exception("ADB_STARTUP_PROBE_FAILED")
+        self._settings_changed.clear()
         self._task = asyncio.create_task(self._run(), name="adb-device-monitor")
 
     async def stop(self) -> None:
@@ -197,7 +209,7 @@ class AdbDeviceMonitor:
             return self._default_status(device_id)
         return await self.ensure_connected(dict(device), force=True)
 
-    async def ensure_connected(self, device: dict[str, Any], force: bool = False) -> dict[str, Any]:
+    async def ensure_connected(self, device: dict[str, Any], force: bool = False, *, capture: bool = False) -> dict[str, Any]:
         device_id = str(device.get("id") or "").strip()
         address = str(device.get("address") or device_id).strip()
         if not device_id:
@@ -219,6 +231,8 @@ class AdbDeviceMonitor:
                 current = self._statuses.get(device_id) or {}
                 if (
                     not force
+                    and current.get("address") == address
+                    and not (capture and self.codec_probe and not current.get("codec_checked_at"))
                     and current.get("state") == "online"
                     and _now() - int(current.get("last_checked_at") or 0) < self.reconnect_backoff
                 ):
@@ -232,6 +246,19 @@ class AdbDeviceMonitor:
                 except Exception as exc:
                     log.exception("ADB_PROBE_ERROR device=%s", device_id)
                     result = {"ok": False, "state": "check-fail", "detail": str(exc)}
+                # With ADB_AUTOCONNECT off, keep passive monitoring read-only.
+                codec = None
+                checked = 0
+                if result["ok"] and self.codec_probe and (self.autoconnect or capture or force):
+                    if current.get("address") == address and current.get("ok"):
+                        codec = current.get("codec")
+                        checked = current.get("codec_checked_at", 0)
+                    if force or _now() - checked >= (rt.get("cache_seconds", codec_probe.CACHE_SECONDS) if codec else rt.get("retry_seconds", 300)):
+                        codec = await asyncio.to_thread(codec_probe.discover, device_id, address, force)
+                        checked = _now()
+                elif result["ok"] and current.get("address") == address:
+                    codec = current.get("codec")
+                    checked = current.get("codec_checked_at", 0)
                 if (
                     device_id in self._retired_devices
                     or generation != self._generations.get(device_id, 0)
@@ -246,6 +273,9 @@ class AdbDeviceMonitor:
                     address=address,
                     latency_ms=result.get("latency_ms"),
                 )
+                if checked and self.codec_probe:
+                    status.update(codec=codec, codec_checked_at=checked)
+                    self._statuses[device_id] = dict(status)
                 if current.get("state") == "online" and status.get("state") in ("offline", "unauthorized"):
                     try:
                         from .services.push_service import queue_device_offline
@@ -270,7 +300,6 @@ class AdbDeviceMonitor:
 
     async def _run(self) -> None:
         last_full_pass = 0.0
-        poll = self.rotation_interval if self.rotation_interval > 0 else self.interval
         while True:
             try:
                 now = time.monotonic()
@@ -282,7 +311,13 @@ class AdbDeviceMonitor:
             except Exception as exc:
                 # Keep the monitor alive; individual failures are reflected on next pass.
                 log.exception("ADB_MONITOR_ERROR error=%s", exc)
-            await asyncio.sleep(poll)
+            try:
+                poll = min(self.rotation_interval or self.interval, self.interval)
+                await asyncio.wait_for(self._settings_changed.wait(), timeout=poll)
+                self._settings_changed.clear()
+                last_full_pass = 0.0
+            except asyncio.TimeoutError:
+                pass
 
     async def sync_display_rotation(self) -> dict[str, Any]:
         """Opt-in workaround for devices whose encoder cannot follow rotation."""

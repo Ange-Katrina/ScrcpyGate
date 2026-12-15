@@ -16,6 +16,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from . import storage
 from .config import env_float as _read_env_float
+from . import runtime_settings as rt
 from .config_defaults import DEFAULTS
 from .devices import public_adb_payload, public_lock_payload, session_payload, sessions_payload
 from .mirror_runtime import (
@@ -149,9 +150,12 @@ class MirrorManager:
         self,
         device_id: str,
         session: MirrorSession,
-        delay_seconds: float = VIEWER_DISCONNECT_GRACE,
+        delay_seconds: float | None = None,
     ) -> asyncio.Task:
         self.cancel_disconnect_stop(device_id)
+
+        if delay_seconds is None:
+            delay_seconds = rt.get("MIRROR_VIEWER_DISCONNECT_GRACE", VIEWER_DISCONNECT_GRACE)
 
         async def stop_later() -> bool:
             try:

@@ -521,10 +521,20 @@ commands and backup retention.
 
 ## Configuration
 
+Optional runtime defaults: copy [config.example.yaml](config.example.yaml) to the mounted data directory as `config.yaml`, set `SCRCPYGATE_CONFIG_FILE=/app/data/config.yaml` in `.env`, and recreate the service. Restart after editing YAML. Saved admin overrides remain in effect until cleared.
+
+Run `python -m app.deployment check` with the deployment environment before upgrading. Global runtime settings include session policy, login page branding and proxy diagnostics. Use `INITIAL_ADMIN_PASSWORD_FILE` or `GEO_LICENSE_KEY_FILE` for mounted secrets. Leave the matching plaintext variable empty.
+
+Open **Quality and transport → Runtime settings** (`/quality#runtime`) as an administrator. Choose global or device scope, edit and save. Select **Inherit** and save to clear an override. Device encoder settings take precedence over global settings, followed by environment, optional YAML and application defaults. The requested rate remains constrained by the device, global and application ceilings (10 Mbps maximum).
+
+Encoder changes apply on the next stream start. New connections use updated queue and concurrency limits. ADB uses changes on the next check. Application logs reload dynamically. Saving does not restart shared streams. Keep deployment, network and secret settings in the existing environment. Back up the SQLite database to retain these overrides, which are outside the UI settings export.
+
 `.env.example` is an optional override template, not a required checklist. Unset application
 values use code defaults; deployment values such as the host port mapping, data path and image
-remain owned by Compose or `deploy.sh`. Source-build settings apply only to
-`compose.build.yaml` and an explicit `--build-from-source`.
+remain owned by Compose or `deploy.sh`. Keep `compose.yaml` alongside the source-build and host-network files.
+Both inherit its service definition. Place overrides in the project `.env` file.
+Compose retains `VIDEO_QUEUE_SOFT_LIMIT=0` and `MAX_VIDEO_CONNECTIONS_PER_USER=4`.
+Direct Python launches default to 8 and 12 respectively.
 
 See [Configuration](docs/deployment/configuration.md) for the layered model, reverse-proxy
 minimum and advanced variable reference.
@@ -538,13 +548,16 @@ environment variable does not enter the container unless Compose declares it thr
 | Networking | `WEB_SCRCPY_BIND`, `WEB_SCRCPY_PORT`, `WEB_SCRCPY_DATA_HOST`, `PUBLIC_BASE_URL`, `ALLOWED_HOSTS`, `ALLOWED_ORIGINS`, `TRUST_PROXY`, `TRUSTED_PROXY_IPS` |
 | Sessions and login guard | `SESSION_COOKIE_SECURE`, `MIN_PASSWORD_LENGTH`, `LOGIN_RATE_LIMIT_*`, `LOGIN_CAPTCHA_*` |
 | ADB and devices | `ADB_AUTOCONNECT`, `ADB_PATH`, `ADB_SERVER_SOCKET`, `ADB_HEARTBEAT_INTERVAL`, `ADB_ROTATION_RESTART_FALLBACK`, `ADB_ROTATION_POLL_INTERVAL`, `ADB_CONNECT_TIMEOUT` |
-| Streaming | `SCRCPY_STREAM_MODE`, `SCRCPY_SERVER_LOG_LEVEL`, `SCRCPY_I_FRAME_INTERVAL`, `VIDEO_QUEUE_*`, `SCRCPY_RAW_*` |
+| Streaming | `SCRCPY_STREAM_MODE`, `SCRCPY_SERVER_LOG_LEVEL`, `SCRCPY_I_FRAME_INTERVAL`, `SCRCPY_BITRATE_MODE`, `VIDEO_QUEUE_*`, `SCRCPY_RAW_*` |
 | Logging and audit | `LOG_*`, `AUDIT_*`, `VIEWER_WATCH_RETENTION_DAYS` |
 | ALAS (optional) | `ALAS_EMBED_ORIGIN`, `ALAS_ALLOWED_HOSTS`, `ALAS_ALLOWED_CIDRS`, `ALAS_POLICY_*`, `ALAS_TOKEN_*`, `ALAS_HEALTH_CHECK_*` |
 | Notifications (optional) | `NOTIFICATION_ALLOWED_HOSTS` (exact private destination hosts or IPs) |
 | Image and build | `SCRCPYGATE_IMAGE`, `PYTHON_IMAGE`, `PIP_INDEX_URL` |
 
-- `SCRCPYGATE_IMAGE` selects the image to run: empty means the locally built `scrcpygate:local`;
+- `SCRCPY_CODEC_PROBE=1` temporarily pushes a helper on ADB connection to query the default H.264 encoder. With ADB autoconnect disabled, capture or an explicit connection check triggers the probe. A manual connection check refreshes results for the next stream.
+- `SCRCPY_BITRATE_MODE=auto` keeps the device default. Requests for `cbr` or `vbr` apply only to supported devices. Missing or disabled probes use automatic mode. The 10 Mbps application ceiling still applies. Target bitrate does not guarantee a network bandwidth ceiling. See [probe notes](app/codec/README.md).
+- The workbench shows received fps and target / received bitrate. Hover for a five-second average. Measurements count video payload only and may drop to zero on static screens.
+- `SCRCPYGATE_IMAGE` selects the image to run: when empty, the main file uses `ghcr.io/ange-katrina/scrcpygate:dev` and source builds use `scrcpygate:local`;
   for releases pin an immutable reference such as `ghcr.io/<owner>/scrcpygate@sha256:<digest>`.
 - Behind a slow network, set `PIP_INDEX_URL` to a nearby PyPI mirror before building.
 - Normal rotation uses scrcpy's native orientation handling. Only for a device whose

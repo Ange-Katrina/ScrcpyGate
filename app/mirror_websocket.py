@@ -18,6 +18,7 @@ from starlette.websockets import WebSocketDisconnect
 from . import i18n, storage
 from .booleans import InvalidBooleanValue, parse_bool_strict
 from .mirror_manager import exposed_snapshot, manager
+from . import runtime_settings as rt
 from .mirror_runtime import (
     CONTROL_LEASE_VERIFY_INTERVAL,
     CONTROL_PERMISSION_RECHECK_INTERVAL,
@@ -55,7 +56,7 @@ def _reserve_video_connection(username: str) -> bool:
     ``await`` of a handshake therefore happens after the slot is already owned.
     """
     current = _video_connection_counts.get(username, 0)
-    if current >= MAX_VIDEO_CONNECTIONS_PER_USER:
+    if current >= rt.get("MAX_VIDEO_CONNECTIONS_PER_USER", MAX_VIDEO_CONNECTIONS_PER_USER):
         return False
     _video_connection_counts[username] = current + 1
     return True
@@ -274,27 +275,27 @@ async def _video_sender(
                 state.end_reason = "stream_ended"
                 await asyncio.wait_for(
                     websocket.close(code=1011, reason="video stream ended"),
-                    timeout=VIDEO_SEND_TIMEOUT_SECONDS,
+                    timeout=rt.get("VIDEO_SEND_TIMEOUT_SECONDS", VIDEO_SEND_TIMEOUT_SECONDS),
                 )
                 return
             if isinstance(frame, StreamReset):
                 payload = {"type": "stream_reset", "generation": frame.generation}
                 if frame.video is not None:
                     payload["video"] = frame.video
-                await asyncio.wait_for(websocket.send_json(payload), timeout=VIDEO_SEND_TIMEOUT_SECONDS)
+                await asyncio.wait_for(websocket.send_json(payload), timeout=rt.get("VIDEO_SEND_TIMEOUT_SECONDS", VIDEO_SEND_TIMEOUT_SECONDS))
                 continue
             if isinstance(frame, StreamNotice):
                 # 控制面通知（投屏记录邀请/上传请求/参与者状态/汇总回传）。
-                await asyncio.wait_for(websocket.send_json(frame.payload), timeout=VIDEO_SEND_TIMEOUT_SECONDS)
+                await asyncio.wait_for(websocket.send_json(frame.payload), timeout=rt.get("VIDEO_SEND_TIMEOUT_SECONDS", VIDEO_SEND_TIMEOUT_SECONDS))
                 continue
             if isinstance(frame, StreamTermination):
                 state.end_reason = "stream_terminated"
                 await asyncio.wait_for(
                     websocket.close(code=frame.code, reason=frame.reason),
-                    timeout=VIDEO_SEND_TIMEOUT_SECONDS,
+                    timeout=rt.get("VIDEO_SEND_TIMEOUT_SECONDS", VIDEO_SEND_TIMEOUT_SECONDS),
                 )
                 return
-            await asyncio.wait_for(websocket.send_bytes(frame), timeout=VIDEO_SEND_TIMEOUT_SECONDS)
+            await asyncio.wait_for(websocket.send_bytes(frame), timeout=rt.get("VIDEO_SEND_TIMEOUT_SECONDS", VIDEO_SEND_TIMEOUT_SECONDS))
     except (WebSocketDisconnect, asyncio.CancelledError):
         raise
     except Exception as exc:
@@ -332,7 +333,7 @@ async def _video_receiver(
                     )
                     await asyncio.wait_for(
                         websocket.close(code=4403, reason="session revoked"),
-                        timeout=VIDEO_SEND_TIMEOUT_SECONDS,
+                        timeout=rt.get("VIDEO_SEND_TIMEOUT_SECONDS", VIDEO_SEND_TIMEOUT_SECONDS),
                     )
                     return
                 allowed = await asyncio.to_thread(storage.user_can, username, device_id, "view")
@@ -346,7 +347,7 @@ async def _video_receiver(
                     )
                     await asyncio.wait_for(
                         websocket.close(code=4403, reason="permission revoked"),
-                        timeout=VIDEO_SEND_TIMEOUT_SECONDS,
+                        timeout=rt.get("VIDEO_SEND_TIMEOUT_SECONDS", VIDEO_SEND_TIMEOUT_SECONDS),
                     )
                     return
                 next_check = time.monotonic() + VIDEO_PERMISSION_RECHECK_SECONDS
@@ -396,7 +397,7 @@ async def video_socket(
             "VIDEO_CLIENT_LIMIT_REACHED user=%s device=%s limit=%d",
             username,
             device_id,
-            MAX_VIDEO_CONNECTIONS_PER_USER,
+            rt.get("MAX_VIDEO_CONNECTIONS_PER_USER", MAX_VIDEO_CONNECTIONS_PER_USER),
         )
         await websocket.close(code=4429, reason="too many video connections")
         return

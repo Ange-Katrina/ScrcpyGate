@@ -131,6 +131,9 @@ def main() -> int:
             return 2
         if _require_generated_password_display_authorization():
             return 2
+        if os.getenv("INITIAL_ADMIN_PASSWORD_FILE", "").strip():
+            storage.init_db()
+            return 0
         password = os.environ.get("INITIAL_ADMIN_PASSWORD", "").strip()
         generated = not password
         if generated:

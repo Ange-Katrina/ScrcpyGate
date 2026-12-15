@@ -177,6 +177,7 @@ def device_payload(
             payload["public_id"] = real_id
         payload["address"] = str(device.get("address") or real_id)
         payload["real_device_id"] = real_id
+        payload["codec"] = status.get("codec")
         payload["adb_detail"] = status.get("detail", "")
         payload["last_error"] = status.get("last_error", "")
     return payload

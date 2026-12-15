@@ -252,7 +252,6 @@ def _normalize_ui_setting_updates(payload: dict) -> dict:
 # 但 mirror_runtime / mirror_websocket 从不读它，前端也从不发送它（前端那些
 # adaptive* 是 CSS 自适应画面尺寸，同名不同事）。既然没有消费者，就不要把它写进
 # 用户会打开看的配置文件——留在导出里等于一个假开关。
-_VIDEO_IMPORT_BOOL_KEYS = ("video_user_custom_tuning",)
 _VIDEO_IMPORT_INT_KEYS = ("video_bit_rate", "max_size", "max_fps")
 _VIDEO_IMPORT_PROFILE_KEYS = ("video_profile", "video_fullscreen_profile")
 _ALAS_IMPORT_FORBIDDEN_KEYS = ("token", "api_token", "clear_token")
@@ -269,9 +268,6 @@ def _normalize_imported_video(section: dict) -> dict[str, str]:
     numeric value that the runtime would otherwise reject.
     """
     updates: dict[str, str] = {}
-    for key in _VIDEO_IMPORT_BOOL_KEYS:
-        if key in section and section[key] is not None:
-            updates[key] = "true" if parse_bool_strict(section[key]) else "false"
     for key in _VIDEO_IMPORT_INT_KEYS:
         if key in section and section[key] not in (None, ""):
             updates[key] = str(int_value(section[key], key, 0))
@@ -563,7 +559,6 @@ def _admin_ui_settings_export_payload() -> dict:
         "video_enabled_presets",
         "video_bandwidth_preset",
         "video_max_size_limit",
-        "video_user_custom_tuning",
         "video_fullscreen_profile",
         "auto_stop_minutes",
         # 真正生效的单次投屏时长上限（0 = 不限）。此前导出只带了失效的

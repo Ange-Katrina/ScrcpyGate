@@ -18,6 +18,7 @@ from pathlib import Path
 from .config import env_bool as _read_env_bool
 from .config import env_int as _read_env_int
 from .config import env_str as _read_env_str
+from . import runtime_settings as rt
 from .config_defaults import DEFAULTS
 
 
@@ -672,7 +673,7 @@ def _protect_protocol_logs() -> None:
 
 def _configuration_values() -> tuple:
     level_name = _read_env_str("LOG_LEVEL", DEFAULTS["LOG_LEVEL"]).upper() or DEFAULTS["LOG_LEVEL"]
-    level = getattr(logging, level_name, logging.INFO)
+    level = getattr(logging, rt.get("LOG_LEVEL", level_name), logging.INFO)
     output_format = _read_env_str("LOG_FORMAT", DEFAULTS["LOG_FORMAT"]).lower()
     if output_format not in {"json", "text"}:
         output_format = "json"
@@ -681,9 +682,9 @@ def _configuration_values() -> tuple:
         level,
         output_format,
         _env_int("LOG_QUEUE_SIZE", DEFAULTS["LOG_QUEUE_SIZE"], 128, 65536),
-        _env_int("LOG_MAX_BYTES", DEFAULTS["LOG_MAX_BYTES"], 256 * 1024, 1024 * 1024 * 1024),
-        _env_int("LOG_BACKUP_COUNT", DEFAULTS["LOG_BACKUP_COUNT"], 1, 50),
-        _env_bool("LOG_FILE_ENABLED", DEFAULTS["LOG_FILE_ENABLED"]),
+        rt.get("LOG_MAX_BYTES", _env_int("LOG_MAX_BYTES", DEFAULTS["LOG_MAX_BYTES"], 256 * 1024, 1024 * 1024 * 1024)),
+        rt.get("LOG_BACKUP_COUNT", _env_int("LOG_BACKUP_COUNT", DEFAULTS["LOG_BACKUP_COUNT"], 1, 50)),
+        rt.get("LOG_FILE_ENABLED", _env_bool("LOG_FILE_ENABLED", DEFAULTS["LOG_FILE_ENABLED"])),
     )
 
 

@@ -39,7 +39,6 @@ _FAVICON_SVG = (
 ENDPOINTS_MAP = {
     # 会话与账户
     "auth.login": {"path": "/api/auth/login", "method": "POST"},
-    "auth.challenge": {"path": "/api/auth/challenge", "method": "GET"},
     "auth.logout": {"path": "/api/auth/logout", "method": "POST"},
     "session.current": {"path": "/api/me", "method": "GET"},
     "account.password": {"path": "/api/account/password", "method": "PUT"},
@@ -393,7 +392,15 @@ def _make_handler(file: str, admin_only: bool):
         label = f"v{version}" if version != "dev" else version
         html = html.replace('<div class="side-version">ScrcpyGate</div>', f'<div class="side-version" data-product-version>ScrcpyGate {label}</div>')
         if file == "login.html":
-            html = html.replace("© ScrcpyGate", f"© ScrcpyGate · {label}")
+            from . import runtime_settings as rt
+            title = escape_html(rt.get("site_title", "ScrcpyGate"))
+            suffix = f" · {label}" if rt.get("show_version", True) else ""
+            html = html.replace("© ScrcpyGate", f"© ScrcpyGate{suffix}").replace("ScrcpyGate", title)
+            notice = escape_html(rt.get("login_notice", ""))
+            if notice:
+                html = html.replace("</h1>", f'</h1><p class="login-notice">{notice}</p>', 1)
+            if not rt.get("REMEMBER_ENABLED", True):
+                html = re.sub(r'<label class="login-remember">.*?</label>', "", html, flags=re.S)
         html = canonicalize_asset_paths(html)
         html = _INLINE_SCRIPT_RE.sub(lambda match: f'<script{match.group(1)} nonce="{nonce}">', html)
         head_injection = _prefetch_head_injection(file, nonce)

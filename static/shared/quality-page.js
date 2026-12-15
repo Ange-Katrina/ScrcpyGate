@@ -62,7 +62,7 @@
        var statusData = null;
        var CLIENTS = [];
       var applying = false;
-      var userQuality = { default_preset: 'balanced', enabled_presets: ['smooth','balanced','sharp','low_latency'], bandwidth_preset: '', max_size_limit: 1920, user_custom_tuning: false };
+      var userQuality = { default_preset: 'balanced', enabled_presets: ['smooth','balanced','sharp','low_latency'], bandwidth_preset: '', max_size_limit: 1920 };
       var baselineUQ = null;
       var bandwidthTiers = [];
       var bandwidthRecommendations = {};
@@ -72,17 +72,22 @@
       var minPresetMaxSizeValue = 854;
       // 码率上限（Mbps）来自后端 limits.video_bit_rate —— 前端不再自己写死，
       // 免得出现「页面允许 50、后端允许 100、设备只声明 10」这种三套说法。
+      var videoBitRateMinMbps = 0.1;
       var videoBitRateMaxMbpsValue = 10;
       function videoBitRateMaxMbps() { return videoBitRateMaxMbpsValue > 0 ? videoBitRateMaxMbpsValue : 10; }
       function applyVideoBitRateBounds() {
         var max = String(videoBitRateMaxMbps());
         ['inp-bitrate', 'add-bitrate', 'edit-bitrate'].forEach(function (id) {
           var el = $(id);
-          if (el) { el.setAttribute('max', max); }
+          if (!el) return;
+          el.min = String(videoBitRateMinMbps);
+          el.max = max;
+          var error = id === 'inp-bitrate' ? document.querySelector('#err-bitrate span') : el.nextElementSibling;
+          if (error) error.textContent = tr('码率需在') + ' ' + el.min + '–' + max + ' Mbps';
         });
       }
       function cloneUserQuality() {
-        return { default_preset: userQuality.default_preset || '', enabled_presets: (userQuality.enabled_presets || []).slice(), bandwidth_preset: userQuality.bandwidth_preset || '', max_size_limit: Number(userQuality.max_size_limit || 1920), user_custom_tuning: !!userQuality.user_custom_tuning };
+        return { default_preset: userQuality.default_preset || '', enabled_presets: (userQuality.enabled_presets || []).slice(), bandwidth_preset: userQuality.bandwidth_preset || '', max_size_limit: Number(userQuality.max_size_limit || 1920) };
       }
       baselineUQ = cloneUserQuality();
 
@@ -161,7 +166,6 @@
            bandwidth_profile: d.bandwidth_profile || null,
            bandwidth_profile_id: d.bandwidth_profile_id || '',
            max_size_limit: Number(d.max_size_limit || 1920),
-           user_custom_tuning: d.user_custom_tuning === true
          };
          bandwidthTiers = Array.isArray(d.bandwidth_presets) ? d.bandwidth_presets : [];
          bandwidthRecommendations = (d.bandwidth_recommendations && typeof d.bandwidth_recommendations === 'object') ? d.bandwidth_recommendations : {};
@@ -170,7 +174,8 @@
           // 码率上限同样以后端为准（bps -> Mbps），并同步到表单属性。
           var serverBitRateLimit = d.limits && d.limits.video_bit_rate;
           if (Array.isArray(serverBitRateLimit) && Number(serverBitRateLimit[1]) > 0) {
-            videoBitRateMaxMbpsValue = Math.floor(Number(serverBitRateLimit[1]) / 1000000);
+            videoBitRateMinMbps = Number(serverBitRateLimit[0]) / 1000000;
+            videoBitRateMaxMbpsValue = Number(serverBitRateLimit[1]) / 1000000;
           }
           applyVideoBitRateBounds();
          baselineUQ = cloneUserQuality();
@@ -525,8 +530,7 @@
         return userQuality.default_preset !== baselineUQ.default_preset
           || JSON.stringify(userQuality.enabled_presets) !== JSON.stringify(baselineUQ.enabled_presets)
           || userQuality.bandwidth_preset !== baselineUQ.bandwidth_preset
-          || Number(userQuality.max_size_limit) !== Number(baselineUQ.max_size_limit)
-          || !!userQuality.user_custom_tuning !== !!baselineUQ.user_custom_tuning;
+          || Number(userQuality.max_size_limit) !== Number(baselineUQ.max_size_limit);
       }
       function uqChangedFields() {
         var out = {};
@@ -534,7 +538,6 @@
         if (JSON.stringify(userQuality.enabled_presets) !== JSON.stringify(baselineUQ.enabled_presets)) out.enabled_presets = userQuality.enabled_presets.slice();
         if (userQuality.bandwidth_preset !== baselineUQ.bandwidth_preset) out.bandwidth_preset = userQuality.bandwidth_preset;
         if (Number(userQuality.max_size_limit) !== Number(baselineUQ.max_size_limit)) out.max_size_limit = Number(userQuality.max_size_limit);
-        if (!!userQuality.user_custom_tuning !== !!baselineUQ.user_custom_tuning) out.user_custom_tuning = !!userQuality.user_custom_tuning;
         return out;
       }
       function renderUserQualityControls() {
@@ -613,14 +616,6 @@
           };
         }
         renderResolutionOptions();
-        var tuning = $('chk-user-tuning');
-        if (tuning) {
-          tuning.checked = !!userQuality.user_custom_tuning;
-          tuning.onchange = function () {
-            userQuality.user_custom_tuning = tuning.checked;
-            renderSummary();
-          };
-        }
       }
 
       /* ---------- 应用预设 / 表单 ---------- */
@@ -801,9 +796,6 @@
           if (Number(userQuality.max_size_limit) !== Number(baselineUQ.max_size_limit)) {
             push('分辨率上限', capOptionLabel(baselineUQ.max_size_limit), capOptionLabel(userQuality.max_size_limit));
           }
-          if (!!userQuality.user_custom_tuning !== !!baselineUQ.user_custom_tuning) {
-            push('普通用户微调', baselineUQ.user_custom_tuning ? '允许' : '禁止', userQuality.user_custom_tuning ? '允许' : '禁止');
-          }
         }
 
         var list = $('change-list'), empty = $('change-empty'), cnt = $('change-count'), save = $('btn-save');
@@ -859,7 +851,7 @@
         var fps = parseFloat(current.fps);
         if (!(fps >= 15 && fps <= 240)) { setRowError('row-fps'); ok = false; }
         var br = parseFloat(current.bitrate);
-        if (!(br >= 0.5 && br <= videoBitRateMaxMbps())) { setRowError('row-bitrate'); ok = false; }
+        if (!(br >= videoBitRateMinMbps && br <= videoBitRateMaxMbps() && !$('inp-bitrate').validity.stepMismatch)) { setRowError('row-bitrate'); ok = false; }
         var idle = parseFloat(current.idleStopMin);
         if (!(idle >= 0 && idle <= 1440 && Math.floor(idle) === idle)) { setRowError('row-idle-stop'); ok = false; }
         var sl = parseFloat(current.sessionLimitH);
@@ -901,7 +893,7 @@
            body.presets[selectedPreset.id] = {
              video_bit_rate: Math.round(Number(current.bitrate) * 1000000),
              max_size: Math.max(Number(presetRes.w) || 0, Number(presetRes.h) || 0),
-             max_fps: Math.round(Number(current.fps) || 24)
+             max_fps: Math.round(Number(current.fps) || 30)
            };
          }
          window.ScrcpyGateApi.configured('quality.admin.update', { method: 'PUT', body: body }).then(function (payload) { applyQualityPayload(payload); showToast(tr('设置已保存'), 'success'); }).catch(function (error) { showToast(apiError(error), 'error'); }).finally(function () { btn.classList.remove('loading'); btn.disabled = false; renderSummary(); });
@@ -1153,7 +1145,7 @@
         var fps = parseFloat($(prefix + '-fps').value);
         if (!(fps >= 15 && fps <= 240)) { $('qfield-' + prefix + '-fps').classList.add('has-error'); ok = false; }
         var br = parseFloat($(prefix + '-bitrate').value);
-        if (!(br >= 0.5 && br <= videoBitRateMaxMbps())) { $('qfield-' + prefix + '-bitrate').classList.add('has-error'); ok = false; }
+        if (!(br >= videoBitRateMinMbps && br <= videoBitRateMaxMbps() && !$(prefix + '-bitrate').validity.stepMismatch)) { $('qfield-' + prefix + '-bitrate').classList.add('has-error'); ok = false; }
         var resSel = $(prefix + '-res').value;
         var width, height;
         if (resSel === 'custom') {
@@ -1325,9 +1317,157 @@
       });
 
       /* ---------- 分段切换与诊断折叠 ---------- */
-      var SEGMENTS = ['quality', 'transport', 'session'];
+      /* 运行参数与画质预设分开保存。只提交用户明确覆盖的字段。 */
+      var runtimeScope='', runtimeConfig=null, runtimeDirty=false;
+      var runtimeUrl='/api/admin/video/runtime';
+      function runtimeText(zh,en){ return document.documentElement.lang.indexOf('en')===0?en:zh; }
+      function runtimeBusy(busy){
+        $('runtime-inputs').disabled=busy||!runtimeConfig;
+        $('runtime-scope').disabled=busy;
+        $('runtime-refresh').disabled=busy;
+        $('runtime-save').disabled=busy||!runtimeDirty;
+      }
+      function runtimeChanged(){
+        runtimeDirty=true;
+        $('runtime-save').disabled=false;
+        $('runtime-message').textContent=runtimeText('有未保存的更改','Unsaved changes');
+      }
+      function renderRuntime(data){
+        runtimeConfig=data;
+        runtimeDirty=false;
+        var root=$('runtime-fields');
+        root.replaceChildren();
+        if(data.diagnostics && data.diagnostics.length){
+          var info=document.createElement('details');
+          info.className='panel runtime-section';
+          var summary=document.createElement('summary');
+          summary.textContent=runtimeText('部署诊断 · 只读','Deployment diagnostics · Read only');
+          info.appendChild(summary);
+          var context = window.isSecureContext && window.crypto && window.crypto.subtle;
+          var contextLine = document.createElement('p');
+          contextLine.textContent = context ? runtimeText('当前浏览器支持本机验证','Browser verification available')
+            : runtimeText('当前浏览器无法验证，请使用 HTTPS 或 localhost','Verification requires HTTPS or localhost');
+          info.appendChild(contextLine);
+          data.diagnostics.forEach(function(pair){
+            var line=document.createElement('p');
+            line.textContent=pair.join(' · ');
+            info.appendChild(line);
+          });
+          root.appendChild(info);
+        }
+        var labels={
+          sessions:['登录与会话','Login sessions','有效期和数量上限用于新登录。已有会话保留原到期时间，续期受最长时限约束。','New logins use these limits. Renewal respects the original absolute deadline.'],
+          login:['登录页','Login page','刷新登录页生效。公告公开可见，请勿填写敏感信息。','Reload the login page. Notices are public.'],
+          encoder:['视频编码','Video encoder','下次投屏生效，设备上限仍受全局和硬件限制。','Next stream. Global and hardware limits still apply.'],
+          adb:['ADB 与设备探测','ADB and discovery','下次检测生效。转屏兼容模式需要重新投屏。','Next check. Restart capture for rotation changes.'],
+          transport:['传输与连接','Transport and connections','队列和并发限制用于新连接。软限制须小于容量。','Queue and connection limits apply to new connections. Keep the soft limit below capacity.'],
+          logs:['日志与记录','Logs and history','应用日志立即生效。保留天数在下次清理时生效。','Application logging changes now. Retention applies on the next cleanup.']
+        };
+        var sources={yaml:'YAML',compose:'Compose',env:'ENV',default:runtimeText('默认','Default'),global:runtimeText('全局','Global')};
+        Object.keys(labels).forEach(function(group){
+          var fields=data.fields.filter(function(f){return f.group===group;});
+          if(!fields.length)return;
+          var box=document.createElement('section');
+          box.className='panel runtime-section';
+          var title=document.createElement('h3'), hint=document.createElement('p');
+          var l=labels[group];
+          title.textContent=runtimeText(l[0],l[1]);
+          hint.textContent=runtimeText(l[2],l[3]);
+          if(group==='encoder'&&runtimeScope)hint.textContent+=' '+runtimeText('全局上限','Global ceiling')+' '+data.ceiling+' Mbps';
+          box.append(title,hint);
+          fields.forEach(function(f){
+            var row=document.createElement('div');
+            row.className='runtime-row';
+            var label=document.createElement('label'), source=document.createElement('small');
+            label.textContent=runtimeText(f.zh,f.en);
+            label.title=f.name;
+            var numeric=f.kind==='float'||f.kind==='int';
+            var textField=typeof f.rule==='number';
+            var input=document.createElement(numeric||textField?'input':'select');
+            input.className='q-input';
+            input.id='runtime-'+f.name;
+            label.htmlFor=input.id;
+            function display(v){return typeof v==='boolean'?(v?runtimeText('开启','On'):runtimeText('关闭','Off')):String(v);}
+            if(textField){
+              input.type='text';input.maxLength=f.rule;input.required=f.name==='site_title';
+            }else if(numeric){
+              input.type='number';input.required=true;
+              input.min=f.rule[0];input.max=f.rule[1];input.step=f.kind==='int'?'1':'any';
+            }else{
+              (f.rule||[true,false]).forEach(function(v){input.add(new Option(display(v),String(v)));});
+            }
+            var reset=document.createElement('button');
+            reset.type='button';reset.className='q-btn';
+            reset.textContent=runtimeText('继承','Inherit');
+            reset.setAttribute('aria-label',label.textContent+' · '+reset.textContent);
+            function mark(custom){
+              reset.disabled=!custom;
+              input.dataset.custom=custom?'1':'0';
+              source.textContent=(custom?runtimeText('已覆盖 · ','Override · '):'')+sources[f.source]+' '+display(f.default)
+                +(numeric?'  ('+f.rule.join('–')+')':'');
+            }
+            var has=Object.prototype.hasOwnProperty.call(data.values,f.name);
+            input.value=String(has?data.values[f.name]:f.default);
+            mark(has);
+            input.addEventListener('input',function(){mark(true);runtimeChanged();});
+            reset.onclick=function(){input.value=String(f.default);mark(false);runtimeChanged();};
+            label.appendChild(source);
+            row.append(label,input,reset);
+            box.appendChild(row);
+          });
+          root.appendChild(box);
+        });
+      }
+      function loadRuntime(scope){
+        if(runtimeDirty&&!window.confirm(runtimeText('放弃未保存的运行设置？','Discard unsaved runtime changes?'))){
+          $('runtime-scope').value=runtimeScope;return;
+        }
+        runtimeBusy(true);
+        $('runtime-message').textContent=runtimeText('加载中…','Loading…');
+        window.ScrcpyGateApi.request(runtimeUrl,{query:{device_id:scope},force:true}).then(function(data){
+          runtimeScope=scope;
+          var select=$('runtime-scope');
+          select.replaceChildren(new Option(runtimeText('全局设置','Global settings'),''));
+          data.devices.forEach(function(d){select.add(new Option(d.name+' · '+d.id,d.id));});
+          select.value=scope;
+          renderRuntime(data);
+          $('runtime-message').textContent='';
+        }).catch(function(error){
+          $('runtime-scope').value=runtimeScope;
+          $('runtime-message').textContent=apiError(error);
+        }).finally(function(){runtimeBusy(false);});
+      }
+      $('runtime-scope').onchange=function(){loadRuntime(this.value);};
+      $('runtime-refresh').onclick=function(){loadRuntime(runtimeScope);};
+      $('runtime-form').onsubmit=function(event){
+        event.preventDefault();
+        if(!runtimeDirty||$('runtime-inputs').disabled)return;
+        var values={};
+        runtimeConfig.fields.forEach(function(f){
+          var input=$('runtime-'+f.name);
+          if(input.dataset.custom==='1')values[f.name]=f.kind==='bool'?input.value==='true':f.kind==='str'?input.value:Number(input.value);
+        });
+        if(!runtimeScope){
+          var soft=$('runtime-VIDEO_QUEUE_SOFT_LIMIT'), capacity=$('runtime-VIDEO_QUEUE_MAXSIZE');
+          if(Number(soft.value)>=Number(capacity.value)){
+            $('runtime-message').textContent=runtimeText('队列软限制必须小于容量','Soft limit must be less than capacity');
+            soft.focus();return;
+          }
+        }
+        runtimeBusy(true);
+        $('runtime-message').textContent=runtimeText('保存中…','Saving…');
+        window.ScrcpyGateApi.request(runtimeUrl,{method:'PUT',query:{device_id:runtimeScope},body:{values:values,revision:runtimeConfig.revision}})
+          .then(function(data){renderRuntime(data);$('runtime-message').textContent=runtimeText('运行设置已保存','Runtime settings saved');})
+          .catch(function(error){$('runtime-message').textContent=error.status===409?runtimeText('配置已更改，请重新加载','Settings changed. Reload to continue.'):apiError(error);})
+          .finally(function(){runtimeBusy(false);});
+      };
+
+      var SEGMENTS = ['quality', 'transport', 'session', 'runtime'];
       function showSegment(name, moveFocus) {
         if (SEGMENTS.indexOf(name) < 0) name = 'quality';
+        document.querySelector('.quality-dock').hidden=name==='runtime';
+        document.querySelector('.quality-overview').hidden=name==='runtime';
+        if(name==='runtime'&&!runtimeConfig&&!$('runtime-scope').disabled)loadRuntime('');
         var buttons = document.querySelectorAll('.quality-seg');
         buttons.forEach(function (btn) {
           var on = btn.getAttribute('data-seg') === name;

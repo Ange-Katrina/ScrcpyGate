@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 import time
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from .. import i18n, login_guard, security, storage, workbench_features
+from .. import alas_gateway, runtime_settings as rt, i18n, login_guard, security, storage, workbench_features
 from ..booleans import InvalidBooleanValue, parse_bool_strict
 from ..account_access import (
     SESSION_REVOKED_CLOSE_CODE,
@@ -20,8 +21,10 @@ from ..adb_monitor import adb_monitor
 from ..devices import devices_payload, sessions_payload
 from ..mirror_manager import manager
 from ..runtime import auto_stop_minutes, runtime_for
-from ..http_helpers import parse_body, parse_bool, public_error_detail, user_payload, video_option_error_message
+from ..http_helpers import parse_body, public_error_detail, user_payload, video_option_error_message
 from ..services.audit_service import audit_request
+from ..services.reauth import confirm_password
+from ..services.notification_service import notify_login_change
 from ..services.alas_service import (
     alas_binding_for_user,
     alas_device_for_user,
@@ -95,12 +98,12 @@ async def api_auth_challenge(request: Request):
     if not security.login_captcha_enabled():
         return JSONResponse(
             status_code=200,
-            content={"challenge": None, "captcha_required": False},
+            content={"challenge": None, "captcha_required": False, "captcha_enabled": False},
             headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
         )
     if request.query_params.get("status") == "1":
         return JSONResponse(
-            content={"challenge": None, "captcha_required": status["captcha_required"]},
+            content={"challenge": None, "captcha_required": status["captcha_required"], "captcha_enabled": True},
             headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
         )
     username = (request.query_params.get("user") or "").strip()[:64]
@@ -122,7 +125,8 @@ async def api_auth_challenge(request: Request):
         )
     return JSONResponse(
         status_code=200,
-        content={"challenge": issued, "captcha_required": status["captcha_required"]},
+        content={"challenge": issued, "captcha_required": status["captcha_required"],
+                 "expires_in_ms": max(0, int((issued["expires_at"] - time.time()) * 1000))},
         headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
     )
 
@@ -160,7 +164,7 @@ async def api_auth_login(request: Request):
             content={"code": "RATE_LIMITED", "message": i18n.translate("login.error.rate_limited")},
             headers={"Retry-After": str(status["retry_after"]), "Cache-Control": "no-store", "Pragma": "no-cache"},
         )
-    # 失败 1 次起要求验证码：先校验签名挑战与 PoW，再做密码校验。
+    # 达到配置的失败次数后要求验证码：先校验签名挑战与 PoW，再做密码校验。
     if security.login_captcha_enabled() and status["captcha_required"]:
         proof = data.get("proof")
         if not isinstance(proof, str) or not proof:
@@ -256,17 +260,19 @@ async def api_auth_login(request: Request):
         if security.login_guard_config()["enabled"]:
             content["failures"] = failed["failures"]
             content["lock_after"] = failed["max_attempts"]
+            content["lockout_seconds"] = int(security.login_guard_config()["lockout_seconds"])
         return JSONResponse(
             status_code=401,
             content=content,
             headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
         )
-    remember = data.get("remember") is True
+    remember = data.get("remember") is True and rt.get("REMEMBER_ENABLED", True)
     try:
         session = await asyncio.to_thread(
             storage.create_session,
             user["username"],
             remember=remember,
+            previous_sid=request.cookies.get(security.session_cookie_name()),
             authenticated_hash=user["password_hash"],
             client_ip=security.client_ip(request),
             user_agent=request.headers.get("user-agent"),
@@ -292,6 +298,12 @@ async def api_auth_login(request: Request):
         )
     security.refund_login_attempt(request, username, reservation)
     security.record_login_success(request, username)
+    if session["revoked"]:
+        await account_connections.close_session_hashes(user["username"], session["revoked"])
+    network_changed = bool(user.get("last_login_ip") and user["last_login_ip"] != client_ip)
+    if network_changed or session["device_changed"]:
+        await asyncio.to_thread(notify_login_change, user["username"], network=network_changed,
+                                device=session["device_changed"])
     login_at = storage.now_ts()
     await asyncio.to_thread(storage.record_last_login, user["username"], security.client_ip(request), ts=login_at)
     user["last_login_at"] = login_at
@@ -312,10 +324,7 @@ async def api_auth_login(request: Request):
     return response
 
 
-@router.post("/api/auth/logout")
-async def api_auth_logout(request: Request):
-    security.verify_csrf(request)
-    user = security.get_current_user(request)
+async def _end_current_session(request: Request) -> None:
     sess = security.get_current_session(request)
     if sess:
         session_id = sess["sid"]
@@ -326,6 +335,13 @@ async def api_auth_logout(request: Request):
             code=SESSION_REVOKED_CLOSE_CODE,
             reason=SESSION_REVOKED_CLOSE_REASON,
         )
+
+
+@router.post("/api/auth/logout")
+async def api_auth_logout(request: Request):
+    security.verify_csrf(request)
+    user = security.get_current_user(request)
+    await _end_current_session(request)
     if user:
         audit_request(request, user, "logout", target_type="account", target_id=user["username"])
     response = JSONResponse({"ok": True})
@@ -341,16 +357,7 @@ async def logout(request: Request):
     user = security.get_current_user(request)
     if not user:
         raise HTTPException(status_code=401, detail=i18n.translate("server.security.login_required"))
-    sess = security.get_current_session(request)
-    if sess:
-        session_id = sess["sid"]
-        await asyncio.to_thread(storage.delete_session, session_id)
-        await account_connections.close_session_connections(
-            sess["username"],
-            session_id,
-            code=SESSION_REVOKED_CLOSE_CODE,
-            reason=SESSION_REVOKED_CLOSE_REASON,
-        )
+    await _end_current_session(request)
     audit_request(request, user, "logout", target_type="account", target_id=user["username"])
     response = RedirectResponse("/login", status_code=302)
     clear_session_cookie(response)
@@ -376,8 +383,25 @@ async def api_my_login_sessions(request: Request):
     return {
         "sessions": sessions,
         "total": len(sessions),
-        "max_per_user": storage.MAX_SESSIONS_PER_USER,
+        "max_per_user": rt.get("MAX_SESSIONS_PER_USER", storage.MAX_SESSIONS_PER_USER),
     }
+
+
+@router.post("/api/security/sessions/revoke-others")
+async def revoke_other_sessions(request: Request):
+    security.verify_csrf(request)
+    user = security.require_user(request)
+    await confirm_password(request, user, (await parse_body(request)).get("current_password"))
+    current = security.get_current_session(request)
+    try:
+        removed = await asyncio.to_thread(storage.delete_other_sessions, user["username"], current["sid"])
+    except ValueError as exc:
+        raise HTTPException(401, i18n.translate("server.security.login_required")) from exc
+    if removed:
+        await account_connections.close_session_hashes(user["username"], removed)
+    audit_request(request, user, "login_session_revoked", target_type="account", target_id=user["username"],
+                  metadata={"other_sessions_removed": len(removed)})
+    return {"ok": True, "removed": len(removed)}
 
 
 @router.delete("/api/security/sessions/{session_id}")
@@ -394,12 +418,7 @@ async def api_revoke_my_login_session(session_id: str, request: Request):
     )
     if username is None:
         raise HTTPException(status_code=404, detail=i18n.translate("server.error.session_not_found"))
-    await account_connections.close_session_connections(
-        username,
-        session_id,
-        code=SESSION_REVOKED_CLOSE_CODE,
-        reason=SESSION_REVOKED_CLOSE_REASON,
-    )
+    await account_connections.close_session_hashes(username, {session_id.strip()})
     audit_request(
         request,
         user,
@@ -558,7 +577,6 @@ async def api_video_preferences(request: Request):
         "fullscreen_min_max_size": FULLSCREEN_MIN_MAX_SIZE,
         "video_mode": "normal",
         "limits": limits,
-        # 工作台「微调」的输出尺寸档位与后台同源，同样受分辨率上限约束。
         "resolution_cap_options": [
             {"value": value, "label": label, "description": description}
             for value, label, description in RESOLUTION_CAP_OPTIONS
@@ -580,7 +598,6 @@ async def api_video_preferences(request: Request):
              "description": i18n.translate(f"server.bandwidth.{key}.description")}
             for key in BANDWIDTH_PRESET_KEYS
         ],
-        "allow_custom_tuning": parse_bool(settings.get("video_user_custom_tuning"), False),
         "auto_stop_minutes": await asyncio.to_thread(auto_stop_minutes),
         **viewer_stop,
         "preset_catalog": preset_catalog(
@@ -649,32 +666,21 @@ async def api_change_password(request: Request):
     payload = await parse_body(request)
     current_password = payload.get("current_password")
     new_password = payload.get("new_password")
-    confirm_password = payload.get("confirm_password")
-    if not all(isinstance(value, str) and value for value in (current_password, new_password, confirm_password)):
+    confirmation = payload.get("confirm_password")
+    if not all(isinstance(value, str) and value for value in (current_password, new_password, confirmation)):
         raise HTTPException(status_code=400, detail=i18n.translate("server.error.passwords_mismatch"))
-    if new_password != confirm_password:
+    if new_password != confirmation:
         raise HTTPException(status_code=400, detail=i18n.translate("server.error.passwords_mismatch"))
+    await confirm_password(request, user, current_password)
+    replacement = secrets.token_urlsafe(32)
     try:
         removed = await asyncio.to_thread(
-            storage.change_user_password, user["username"], current_password, new_password,
-            keep_sid=sess["sid"] if sess else None,
+            storage.change_user_password, user["username"], new_password,
+            confirmed_hash=user["password_hash"], keep_sid=sess["sid"], replacement_sid=replacement,
         )
     except ValueError as exc:
-        # ISSUE-066：校验当前密码失败也计入登录失败计数并写审计，堵住持会话者
-        # 无限次试错当前密码的口子（下一次登录同样会要求验证码）。
-        if str(exc) == "current_password_invalid":
-            security.record_login_failure(request, user["username"])
-            audit_request(
-                request,
-                user,
-                "password_check_failed",
-                outcome="denied",
-                reason="current_password_invalid",
-                severity="warning",
-                target_type="account",
-                target_id=user["username"],
-            )
         raise HTTPException(status_code=400, detail=public_error_detail(exc)) from exc
+    alas_gateway.revoke_user_contexts(user["username"])
     await account_connections.close_user_connections(
         user["username"],
         code=SESSION_REVOKED_CLOSE_CODE,
@@ -688,7 +694,9 @@ async def api_change_password(request: Request):
         target_id=user["username"],
         metadata={"other_sessions_removed": removed},
     )
-    return {"ok": True, "other_sessions_removed": removed}
+    response = JSONResponse({"ok": True, "other_sessions_removed": removed}, headers={"Cache-Control": "no-store"})
+    set_session_cookie(response, replacement)
+    return response
 
 
 @router.post("/api/account/password-reminder/dismiss")

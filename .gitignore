@@ -67,3 +67,8 @@ log/
 **/.geo-credentials-*.tmp
 **/.geo-downloads.json
 **/.geo-downloads-*.tmp
+
+# Local runtime settings (the tracked template is config.example.yaml).
+/config.yaml
+
+/secrets/

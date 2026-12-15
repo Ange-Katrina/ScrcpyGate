@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from fastapi import APIRouter, HTTPException, Request
 
 from .. import i18n, security, storage
+from .. import runtime_settings as rt
 from ..booleans import InvalidBooleanValue, parse_bool_strict
 from ..http_helpers import parse_body, parse_bool, video_option_error_message
 from ..mirror_manager import manager
@@ -198,7 +199,6 @@ def admin_video_quality_payload(settings: dict | None = None) -> dict:
             }
             for key in BANDWIDTH_PRESET_KEYS
         ],
-        "user_custom_tuning": parse_bool(settings.get("video_user_custom_tuning"), False),
         "fullscreen_profile": fullscreen_profile,
         "preset_catalog": catalog,
         "selected_preset_id": selected,
@@ -545,9 +545,6 @@ def _apply_video_catalog_flags(
         settings_updates["video_bandwidth_profile"] = catalog.bandwidth_profile_id
     if catalog.enabled_submitted:
         settings_updates["video_enabled_presets"] = ",".join(catalog.enabled_presets)
-    if "user_custom_tuning" in payload or "video_user_custom_tuning" in payload:
-        tuning = parse_bool(payload.get("user_custom_tuning", payload.get("video_user_custom_tuning")), False)
-        settings_updates["video_user_custom_tuning"] = "true" if tuning else "false"
     if catalog.enabled_modes_submitted:
         settings_updates["scrcpy_enabled_stream_modes"] = ",".join(catalog.enabled_modes)
     if "custom_profiles" in payload:
@@ -657,14 +654,12 @@ def _apply_public_video_updates(
             return False
 
     quality_fields = ("video_bit_rate", "max_size", "max_fps")
-    # `adaptive` / `video_adaptive` 是预留字段：仍接受并落库，但运行时无消费者
-    # （见 video_options.DEFAULT_VIDEO_OPTIONS 的说明），也不再进导出文件。
-    storage_keys = {"profile": "video_profile", "adaptive": "video_adaptive"}
+    storage_keys = {"profile": "video_profile"}
     profile_submitted = "profile" in payload
     if profile_submitted:
-        keys = ("profile", "adaptive", *quality_fields)
+        keys = ("profile", *quality_fields)
     else:
-        keys = ("adaptive", *quality_fields)
+        keys = quality_fields
         if any(key in payload for key in quality_fields):
             settings_updates["video_profile"] = str(public_options["profile"])
     for key in keys:
@@ -728,7 +723,7 @@ def _build_video_updates(payload: dict, current_settings: dict) -> dict:
 @router.get("/api/admin/video")
 async def admin_video_settings(request: Request):
     security.require_admin(request)
-    keys = ["video_profile", "video_default_preset", "video_adaptive", "video_bit_rate", "max_size", "max_fps", "auto_stop_minutes", "max_session_minutes", *VIEWER_STOP_FIELDS, "scrcpy_stream_mode", "scrcpy_enabled_stream_modes", "video_custom_profiles", "video_fullscreen_profile", "video_enabled_presets", "video_bandwidth_preset", "video_bandwidth_profile", "video_max_size_limit", "video_user_custom_tuning"] + profile_setting_keys()
+    keys = ["video_profile", "video_default_preset", "video_adaptive", "video_bit_rate", "max_size", "max_fps", "auto_stop_minutes", "max_session_minutes", *VIEWER_STOP_FIELDS, "scrcpy_stream_mode", "scrcpy_enabled_stream_modes", "video_custom_profiles", "video_fullscreen_profile", "video_enabled_presets", "video_bandwidth_preset", "video_bandwidth_profile", "video_max_size_limit"] + profile_setting_keys()
     settings = await asyncio.to_thread(storage.get_settings, keys)
     enabled_modes = enabled_stream_modes_value(settings.get("scrcpy_enabled_stream_modes", "raw"))
     stream_mode = str(settings.get("scrcpy_stream_mode") or "raw").strip().lower()
@@ -768,7 +763,6 @@ async def admin_video_settings(request: Request):
         "bandwidth_profile": quality["bandwidth_profile"],
         "bandwidth_profile_id": quality["bandwidth_profile_id"],
         "bandwidth_presets": quality["bandwidth_presets"],
-        "user_custom_tuning": quality["user_custom_tuning"],
         "preset_catalog": quality["preset_catalog"],
         "selected_preset_id": quality["selected_preset_id"],
         "selected_preset_name": quality["selected_preset_name"],
@@ -953,10 +947,10 @@ async def admin_save_video_settings(request: Request):
         # 注意 `adaptive` 是**预留字段**（无运行时消费者，见 video_options 的说明）：
         # 这里保持严格校验只是为了不改变既有 API 契约，不代表它现在有效果。
         try:
-            payload["adaptive"] = parse_bool_strict(payload["adaptive"])
+            parse_bool_strict(payload.pop("adaptive"))
         except InvalidBooleanValue as exc:
             raise HTTPException(status_code=400, detail=i18n.translate("server.error.invalid_boolean")) from exc
-    keys = ["video_profile", "video_default_preset", "video_adaptive", "video_bit_rate", "max_size", "max_fps", "auto_stop_minutes", "max_session_minutes", *VIEWER_STOP_FIELDS, "scrcpy_stream_mode", "scrcpy_enabled_stream_modes", "video_custom_profiles", "video_fullscreen_profile", "video_enabled_presets", "video_bandwidth_preset", "video_bandwidth_profile", "video_max_size_limit", "video_user_custom_tuning"] + profile_setting_keys()
+    keys = ["video_profile", "video_default_preset", "video_adaptive", "video_bit_rate", "max_size", "max_fps", "auto_stop_minutes", "max_session_minutes", *VIEWER_STOP_FIELDS, "scrcpy_stream_mode", "scrcpy_enabled_stream_modes", "video_custom_profiles", "video_fullscreen_profile", "video_enabled_presets", "video_bandwidth_preset", "video_bandwidth_profile", "video_max_size_limit"] + profile_setting_keys()
 
     def build_video_updates(current_settings):
         return _build_video_updates(payload, current_settings)
@@ -1004,7 +998,6 @@ async def admin_save_video_settings(request: Request):
         "bandwidth_profile": quality["bandwidth_profile"],
         "bandwidth_profile_id": quality["bandwidth_profile_id"],
         "bandwidth_presets": quality["bandwidth_presets"],
-        "user_custom_tuning": quality["user_custom_tuning"],
         "preset_catalog": quality["preset_catalog"],
         "selected_preset_id": quality["selected_preset_id"],
         "selected_preset_name": quality["selected_preset_name"],
@@ -1249,3 +1242,58 @@ async def admin_video_preset_delete(preset_id: str, request: Request):
     return {**_admin_video_preset_payload(settings), "deleted": preset_id}
 
 __all__ = [name for name in globals() if name.startswith("admin_")] + ["router"]
+
+
+_runtime_lock = asyncio.Lock()
+
+
+@router.get("/api/admin/video/runtime")
+async def runtime_config(request: Request, device_id: str = ""):
+    security.require_admin(request)
+    devices = await asyncio.to_thread(storage.list_all_devices)
+    if device_id and not any(d["id"] == device_id for d in devices):
+        raise HTTPException(404, "Device not found")
+    raw = await asyncio.to_thread(storage.get_setting, rt.key(device_id))
+    return {
+        **rt.describe(raw, device_id),
+        "devices": [{"id": d["id"], "name": d["name"]} for d in devices],
+        "ceiling": rt.get("max_mbps", 10),
+    }
+
+
+@router.put("/api/admin/video/runtime")
+async def save_runtime_config(request: Request, device_id: str = ""):
+    security.verify_csrf(request)
+    admin = security.require_admin(request)
+    payload = await parse_body(request)
+    try:
+        values = rt.validate(payload.get("values"), bool(device_id))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    key = rt.key(device_id)
+    raw = json.dumps(values, sort_keys=True)
+
+    def persist():
+        with storage.db_connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if device_id and not conn.execute("SELECT 1 FROM devices WHERE id=?", (device_id,)).fetchone():
+                raise HTTPException(404, "Device not found")
+            row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+            previous = row["value"] if row else ""
+            if payload.get("revision") != rt.revision(previous):
+                raise HTTPException(409, "Settings changed. Reload before saving.")
+            conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (key, raw))
+            conn.commit()
+            return rt.decode(previous, bool(device_id))
+
+    async with _runtime_lock:
+        old = await asyncio.to_thread(persist)
+        changed = sorted(k for k in old.keys() | values.keys() if old.get(k) != values.get(k))
+        if not device_id:
+            rt.install(values)
+            if any(k.startswith("LOG_") for k in changed):
+                from ..logging_config import setup_logging
+                await asyncio.to_thread(setup_logging)
+        audit_request(request, admin, "video_runtime_update", target_type="video_transport",
+                      target_id=device_id or "all", metadata={"fields": changed})
+    return {"ok": True, **rt.describe(raw, device_id)}

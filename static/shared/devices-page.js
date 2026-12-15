@@ -119,6 +119,8 @@
           id: d.id,
           internalId: d.internalId || d.internal_id || d.real_device_id || d.id,
           name: d.name || d.displayName || d.serial || d.id || '未命名设备',
+          codec: d.codec || null,
+          quality: d.quality || null,
           adb: d.adb || d.address || d.endpoint || '',
           note: d.note || d.description || '',
           enabled: d.enabled !== false,
@@ -696,6 +698,7 @@
       function renderDetail() {
         var d = selectedId ? devById(selectedId) : null;
         if (!d) {
+          $('devFactCodec').title = $('devFactRate').title = '';
           $('devDetailAvatar').textContent = '—';
           $('devDetailName').textContent = '请选择设备';
           $('devDetailChips').innerHTML = '';
@@ -706,7 +709,7 @@
           $('devReleaseCtrlBtn').disabled = true;
           $('devStopStreamBtn').disabled = true;
           $('devDeleteBtn').disabled = true;
-          ['devFactAdb','devFactHeartbeat','devFactOnline','devFactLatency','devFactViewers','devFactController','devFactStreaming','devFactEnabled','devFactAlas','devFactError'].forEach(function (id) { $(id).textContent = '—'; });
+          ['devFactCodec','devFactRate','devFactTarget','devFactLimit','devFactAdb','devFactHeartbeat','devFactOnline','devFactLatency','devFactViewers','devFactController','devFactStreaming','devFactEnabled','devFactAlas','devFactError'].forEach(function (id) { $(id).textContent = '—'; });
           $('devWarningBand').hidden = true;
           $('devSessionSummary').textContent = '—';
           $('devSessionList').innerHTML = '<div class="dev-session-empty">' + icon('monitor-play') + '<div>请先在左侧选择设备</div></div>';
@@ -723,6 +726,17 @@
 
         $('devDetailAvatar').textContent = devInit(d);
         $('devDetailName').textContent = d.name;
+        var encoder = d.streaming && d.quality && d.quality.encoder;
+        var sources = {preset:'画质预设', global:'全局码率上限', device:'设备码率上限', encoder:'编码器声明上限'};
+        fact('devFactTarget', encoder ? d.quality.requestedMbps + ' → ' + encoder.bitrate / 1000000 + ' Mbps' : '—');
+        fact('devFactLimit', encoder && sources[encoder.limit_source] ? tr(sources[encoder.limit_source]) : '—');
+        var codec = d.codec;
+        var kind = !codec || codec.hardware == null ? '' : ' · ' + tr(codec.hardware ? '硬件编码' : '软件编码');
+        fact('devFactCodec', codec ? codec.name + kind : '—');
+        $('devFactCodec').title = codec ? codec.name + kind : '';
+        var modes = codec ? [codec.cbr && 'CBR', codec.vbr && 'VBR'].filter(Boolean) : [];
+        fact('devFactRate', codec ? [codec.min / 1000000 + '–' + codec.max / 1000000 + ' Mbps'].concat(modes).join(' · ') : '—');
+        $('devFactRate').title = codec ? Object.keys(codec.sizes).filter(function(k){ return codec.sizes[k]; }).join(' · ') : '';
         fact('devFactAdb', d.adb || '未配置');
         fact('devFactHeartbeat', d.heartbeat || '—');
         $('devDetailChips').innerHTML = chips;

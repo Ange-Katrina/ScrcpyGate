@@ -1511,6 +1511,8 @@
       "device_name_invalid": "设备名称无效：不能包含控制字符，且长度不超过 64 个字符",
       "invalid_boolean": "布尔字段取值无效：请使用 true 或 false",
       "invalid_request": "请求参数无效",
+      "invalid_guard_threshold": "验证触发次数必须小于封禁阈值",
+      "invalid_guard_difficulty": "初始难度不能超过难度上限",
       "invalid_guard_value": "安全机制参数超出允许范围：失败次数 1-100、统计窗口 10 秒-24 小时、封禁时长 10 秒-24 小时、验证码有效期 10-3600 秒、签发间隔 0-60 秒",
       "alas_config_name_required": "必须填写 ALAS 配置名称",
       "config_valid_json": "配置必须是有效的 JSON",
@@ -1613,7 +1615,7 @@
       "profile_not_enabled": "画质档位“{profile}”未对普通用户开放",
       "profile_fullscreen_only": "画质档位“{profile}”仅可用于全屏",
       "emergency_profile_readonly": "应急兼容预设仅供系统自动回退使用，不可修改或主动选择",
-      "custom_tuning_disabled": "管理员已关闭普通用户的画质微调",
+      "custom_tuning_disabled": "请选择已启用的画质预设",
       "max_size_exceeds_limit": "分辨率超过管理员设置的上限（最长边 {limit}px）",
       "invalid_resolution_limit": "分辨率上限必须是标准档位之一：{limit}",
       "invalid_bandwidth_preset": "带宽预设档位无效"

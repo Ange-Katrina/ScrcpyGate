@@ -1511,6 +1511,8 @@
       "device_name_invalid": "Invalid device name: no control characters and at most 64 characters",
       "invalid_boolean": "Invalid boolean value: use true or false",
       "invalid_request": "Invalid request parameters",
+      "invalid_guard_threshold": "Verification must start before the lockout threshold",
+      "invalid_guard_difficulty": "Initial difficulty cannot exceed the maximum",
       "invalid_guard_value": "Security setting out of range: failures 1-100, window 10 s-24 h, block 10 s-24 h, captcha TTL 10-3600 s, issue interval 0-60 s",
       "alas_config_name_required": "ALAS configuration name is required",
       "config_valid_json": "Configuration must be valid JSON",
@@ -1613,7 +1615,7 @@
       "profile_not_enabled": "Quality preset \"{profile}\" is not enabled for users",
       "profile_fullscreen_only": "Quality preset \"{profile}\" is limited to fullscreen",
       "emergency_profile_readonly": "The emergency compatibility preset is an immutable system fallback and cannot be selected or edited",
-      "custom_tuning_disabled": "The administrator has disabled quality tuning for users",
+      "custom_tuning_disabled": "Choose an enabled quality preset",
       "max_size_exceeds_limit": "Resolution exceeds the admin limit (long edge {limit}px)",
       "invalid_resolution_limit": "Resolution limit must be one of: {limit}",
       "invalid_bandwidth_preset": "Invalid bandwidth preset"

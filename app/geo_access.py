@@ -561,7 +561,7 @@ def status() -> dict:
             "available": reader is not None and not error,
             "error": error,
         },
-        "license_key_present": bool(_env_text(LICENSE_KEY_ENV)),
+        "license_key_present": bool(_env_text(LICENSE_KEY_ENV) or _env_text("GEO_LICENSE_KEY_FILE")),
         "stats": dict(_stats),
     }
 

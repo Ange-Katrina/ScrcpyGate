@@ -1710,6 +1710,7 @@ ensure_runtime_dependencies() {
 }
 
 set_compose_file_for_mode() {
+  [ -f "$SCRIPT_DIR/compose.yaml" ] || die "compose.yaml is missing"
   case "${1:-image}" in
     source)
       [ -f "$SCRIPT_DIR/compose.build.yaml" ] || die "compose.build.yaml is missing"

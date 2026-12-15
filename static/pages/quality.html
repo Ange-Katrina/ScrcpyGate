@@ -93,6 +93,7 @@
             <button class="quality-seg sg-seg active" type="button" role="tab" id="seg-quality" data-seg="quality" aria-selected="true" aria-controls="seg-panel-quality"><i data-lucide="sliders-horizontal"></i><span>画质档位</span></button>
             <button class="quality-seg sg-seg" type="button" role="tab" id="seg-transport" data-seg="transport" aria-selected="false" aria-controls="seg-panel-transport" tabindex="-1"><i data-lucide="route"></i><span>传输链路</span></button>
             <button class="quality-seg sg-seg" type="button" role="tab" id="seg-session" data-seg="session" aria-selected="false" aria-controls="seg-panel-session" tabindex="-1"><i data-lucide="hourglass"></i><span>会话策略</span></button>
+            <button class="quality-seg sg-seg" type="button" role="tab" id="seg-runtime" data-seg="runtime" aria-selected="false" aria-controls="seg-panel-runtime" tabindex="-1"><i data-lucide="settings-2"></i><span>运行设置</span></button>
           </div>
 
             <div class="quality-overview" role="status" aria-live="polite">
@@ -193,9 +194,9 @@
                         <div class="param-desc" id="desc-bitrate">目标编码码率，实际用量随画面变化；每个观看端分别占用上行带宽，建议预留余量</div>
                       </div>
                       <div class="param-control">
-                        <input class="num-control" type="number" id="inp-bitrate" min="0.5" max="10" step="0.5" value="" aria-describedby="desc-bitrate unit-bitrate" aria-errormessage="err-bitrate">
+                        <input class="num-control" type="number" id="inp-bitrate" min="0.1" max="10" step="0.1" value="" aria-describedby="desc-bitrate unit-bitrate" aria-errormessage="err-bitrate">
                         <span class="unit" id="unit-bitrate">Mbps</span>
-                        <div class="param-field-error" id="err-bitrate"><i data-lucide="circle-alert"></i><span>码率需在 0.5-10 Mbps 之间</span></div>
+                        <div class="param-field-error" id="err-bitrate"><i data-lucide="circle-alert"></i><span>码率需在 0.1-10 Mbps 之间</span></div>
                       </div>
                     </div>
                   </div>
@@ -230,15 +231,6 @@
                       </div>
                       <div class="param-control">
                         <select class="select-control" id="sel-max-size-limit" aria-label="分辨率上限"></select>
-                      </div>
-                    </div>
-                    <div class="param-row" id="row-user-tuning">
-                      <div class="param-copy">
-                        <div class="param-label"><i data-lucide="pencil-ruler"></i>参数微调</div>
-                        <div class="param-desc">关闭后工作台仅显示预设卡片，隐藏码率 / 分辨率 / 帧率微调入口</div>
-                      </div>
-                      <div class="param-control">
-                        <label class="field-check"><input type="checkbox" class="sg-switch-input" id="chk-user-tuning">允许普通用户微调</label>
                       </div>
                     </div>
                   </details>
@@ -524,6 +516,18 @@
             </section>
           </section>
 
+          <section id="seg-panel-runtime" data-seg-panel="runtime" role="tabpanel" aria-labelledby="seg-runtime" hidden>
+            <form id="runtime-form">
+              <div class="panel runtime-bar">
+                <select class="q-input" id="runtime-scope" aria-label="配置范围"><option value="">全局设置</option></select>
+                <span role="status" id="runtime-message"></span>
+                <button class="q-btn" type="button" id="runtime-refresh">重新加载</button>
+                <button class="q-btn q-btn-primary" type="submit" id="runtime-save" disabled>保存运行设置</button>
+              </div>
+              <fieldset id="runtime-inputs" disabled><div id="runtime-fields"></div></fieldset>
+            </form>
+          </section>
+
           <div class="quality-dock">
             <div class="quality-restart-bar" id="restart-bar" hidden>
               <div class="restart-copy"><i data-lucide="rotate-cw"></i><span id="restart-copy-text">传输模式已变更，当前会话需要手动重启传输才能生效</span></div>
@@ -566,8 +570,8 @@
           </div>
           <div class="q-field" id="qfield-add-bitrate">
             <label class="q-field-label" for="add-bitrate">码率 (Mbps)</label>
-            <input class="q-input" id="add-bitrate" type="number" min="0.5" max="10" step="0.5" value="8">
-            <div class="q-field-error">码率需在 0.5-10 之间</div>
+            <input class="q-input" id="add-bitrate" type="number" min="0.1" max="10" step="0.1" value="8">
+            <div class="q-field-error">码率需在 0.1-10 之间</div>
           </div>
         </div>
         <div class="q-field" id="qfield-add-res">
@@ -617,8 +621,8 @@
           </div>
           <div class="q-field" id="qfield-edit-bitrate">
             <label class="q-field-label" for="edit-bitrate">码率 (Mbps)</label>
-            <input class="q-input" id="edit-bitrate" type="number" min="0.5" max="10" step="0.5">
-            <div class="q-field-error">码率需在 0.5-10 之间</div>
+            <input class="q-input" id="edit-bitrate" type="number" min="0.1" max="10" step="0.1">
+            <div class="q-field-error">码率需在 0.1-10 之间</div>
           </div>
         </div>
         <div class="q-field" id="qfield-edit-res">

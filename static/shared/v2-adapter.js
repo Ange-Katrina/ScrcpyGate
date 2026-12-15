@@ -96,9 +96,12 @@
     rawV2Transport: '',
     rawV2PacketUnit: '',
     rawV2ProtocolVersion: 0,
+    videoRateStartedAt: 0,
+    videoRateFirstAt: 0,
+    videoRateHistory: [],
     videoRateBytes: 0,      // 当前统计窗口内收到的视频字节数
     videoRateFrames: 0,     // 当前统计窗口内收到的帧数（算实测帧率）
-    videoFps: 0,            // 平滑后的实测帧率
+    videoFps: 0,            // 最近一个窗口的接收帧率
     browserDeviceId: '',    // 本浏览器的稳定设备标识（localStorage）
     videoRaw: [],           // 原始数据层（ws-in / ws-out / packet / api / state / env）
     videoRawSeq: 0,
@@ -141,7 +144,6 @@
     viewerStopTimer: null,
     viewerStopWarningShown: false,
     viewerStopTerminal: false,
-    viewerStopSettingsLoaded: false,
     authInvalid: false,
     windowFocused: typeof document.hasFocus === 'function' ? document.hasFocus() : true
   };
@@ -674,11 +676,11 @@
     return '长边上限 ' + edge + 'px';
   }
   // 预设帧率由服务端限制在 15..240(与画质页三个输入框的 min/max 一致),所以 0 只可能
-  // 来自字段缺失或早期数据。这里只在"没有帧率"时兜底为 24,不再把 0 显示成一个帧率。
-  function presetFps(value) { var fps = Number(value); return isFinite(fps) && fps > 0 ? fps : 24; }
+  // 来自字段缺失或早期数据。这里只在"没有帧率"时兜底为 30,不再把 0 显示成一个帧率。
+  function presetFps(value) { var fps = Number(value); return isFinite(fps) && fps > 0 ? fps : 30; }
   function profileDisplayName(profile, details) {
     var key = String(profile || '').trim();
-    var labels = { smooth: '流畅', balanced: '均衡', sharp: '高清', low_latency: '低延迟' };
+    var labels = { grid: '宫格预览', smooth: '流畅', balanced: '均衡', sharp: '高清', low_latency: '低延迟' };
     if (details && details.label) return String(details.label);
     if (labels[key]) return labels[key];
     if (!key || key === 'custom') return '自定义';
@@ -700,7 +702,10 @@
     return {
       name: profileDisplayName(video.profile, video),
       id: video.profile || '',
-      meta: profileLabel(video.max_size) + ' · ' + bpsToMbps(video.video_bit_rate) + ' Mbps'
+      encoder: video.encoder || null,
+      requestedMbps: Number(video.video_bit_rate) / 1000000,
+      meta: profileLabel(video.encoder && video.encoder.max_size || video.max_size) + ' · ' +
+        (video.encoder ? video.encoder.bitrate / 1000000 : bpsToMbps(video.video_bit_rate)) + ' Mbps'
     };
   }
   function streamModeToPage(mode) {
@@ -819,7 +824,7 @@
     adoptViewerStopSettings(viewerStop);
     var defaultPreset = prefs.default_preset_id || prefs.default_preset || (admin && (admin.default_preset_id || admin.default_preset)) || '';
     var maxSize = Number(effective.max_size) || 1280;
-    var fps = Number(effective.max_fps) || 24;
+    var fps = Number(effective.max_fps) || 30;
     var enabledModes = prefs.enabled_stream_modes || (admin && admin.enabled_stream_modes) || ['raw'];
     if (!Array.isArray(enabledModes)) {
       enabledModes = String(enabledModes || 'raw').split(',').map(function (mode) { return mode.trim(); }).filter(Boolean);
@@ -854,7 +859,6 @@
       defaultMode: streamModeToPage(effective.scrcpy_stream_mode || 'raw'),
       fullscreenQuality: prefs.fullscreen_profile || '',
       defaultPreset: defaultPreset,
-      allowCustomTuning: prefs.allow_custom_tuning !== false,
       idleStopMin: String(idleMinutes),
       idleStopUnit: 'min',
       sessionLimitH: String(sessionValue),
@@ -878,6 +882,7 @@
       config.bitrate = selectedItem.bitrate;
     }
     return {
+      limits: prefs.limits || (admin && admin.limits) || {},
       presets: { items: items },
       builtinPresets: items.filter(function (p) { return p.builtin; }),
       customPresets: items.filter(function (p) { return !p.builtin; }),
@@ -894,13 +899,11 @@
       defaultPreset: defaultPreset,
       default_preset: defaultPreset,
       default_preset_id: defaultPreset,
-      allowCustomTuning: prefs.allow_custom_tuning !== false,
       enabled_presets: Array.isArray(prefs.enabled_presets) ? prefs.enabled_presets.slice() : BUILTIN_PRESETS.slice(),
       bandwidth_preset: prefs.bandwidth_preset || '',
       bandwidth_profile: prefs.bandwidth_profile || null,
       bandwidth_profile_id: prefs.bandwidth_profile_id || '',
       max_size_limit: Number(prefs.max_size_limit || 1920),
-      user_custom_tuning: prefs.allow_custom_tuning === true,
       viewer_hidden_stop_enabled: viewerStop.viewer_hidden_stop_enabled,
       viewer_hidden_stop_minutes: viewerStop.viewer_hidden_stop_minutes,
       viewer_blur_stop_enabled: viewerStop.viewer_blur_stop_enabled,
@@ -982,6 +985,7 @@
       enabled: d.enabled !== false,
       ...deviceConnection(d),
       adb: adb,
+      codec: (admin && admin.codec) || d.codec || null,
       address: adb,
       latency: latency,
       heartbeat: fmtTs(d.last_seen_at || d.last_checked_at),
@@ -2470,7 +2474,6 @@
       : (payload.preferences || payload.settings || payload.data || null);
     if (!source || source.viewer_hidden_stop_enabled === undefined) return;
     state.viewerStopSettings = normalizedViewerStopSettings(source);
-    state.viewerStopSettingsLoaded = true;
     if (state.watchActive) evaluateViewerStopPolicy(Date.now());
   }
 
@@ -2632,21 +2635,21 @@
     }, Math.max(0, nextAt - now));
   }
 
-  function loadViewerStopSettings() {
-    return apiGet('/api/video/preferences').then(function (payload) {
-      adoptViewerStopSettings(payload);
-      return payload;
+  function startViewer(deviceId, body) {
+    return apiRequest('/api/devices/' + encodeURIComponent(deviceId) + '/mirror/start', {
+      method: 'POST', query: { compact: true }, body: body
     });
   }
 
   /* ---------------- 实测码率(客户端按收到的视频字节统计) ---------------- */
 
   var VIDEO_RATE_WINDOW_MS = 1000;
+  var VIDEO_RATE_HISTORY_MS = 5000;
 
-  function emitVideoRate(mbps) {
+  function emitVideoRate(mbps, average) {
     try {
       document.dispatchEvent(new CustomEvent('scrcpygate:videorate', {
-        detail: { mbps: Number(mbps) || 0 }
+        detail: { mbps: Number(mbps) || 0, average: average || null }
       }));
     } catch (e) {}
   }
@@ -2686,38 +2689,50 @@
   }
 
   function resetVideoRateMeter() {
+    state.videoRateStartedAt = 0;
+    state.videoRateFirstAt = 0;
+    state.videoRateHistory = [];
     state.videoRateBytes = 0;
     state.videoRateFrames = 0;
     if (state.videoRateTimer) {
       window.clearInterval(state.videoRateTimer);
       state.videoRateTimer = null;
     }
-    if (state.videoRateMbps) {
-      state.videoRateMbps = 0;
-      emitVideoRate(0);
-    }
+    state.videoRateMbps = 0;
+    emitVideoRate(0);
     state.videoFps = 0;
     emitVideoFps(0);
   }
 
   function flushVideoRate() {
-    var bytes = state.videoRateBytes;
-    var frames = state.videoRateFrames;
-    state.videoRateBytes = 0;
-    state.videoRateFrames = 0;
     if (!state.videoSocket) {
       resetVideoRateMeter();
       return;
     }
-    var mbps = Math.round((bytes * 8 / 1000000) * 10) / 10;
-    // 指数平滑:编码器是 VBR,逐秒原始值抖动大,平滑后读数更稳定。
-    state.videoRateMbps = state.videoRateMbps > 0
-      ? Math.round((state.videoRateMbps * 0.4 + mbps * 0.6) * 10) / 10
-      : mbps;
-    emitVideoRate(state.videoRateMbps);
-    // 实测帧率：同一个 1 秒窗口里收到的帧数（Raw v2 一个访问单元 = 一帧；legacy 一个包 = 一帧）。
-    var fps = Math.max(0, Number(frames) || 0);
-    state.videoFps = state.videoFps > 0 ? Math.round(state.videoFps * 0.4 + fps * 0.6) : fps;
+    // 后台标签页会延迟定时器；按实际接收时长计算，跳过紧随其后的短窗口。
+    var end = performance.now();
+    var durationMs = end - state.videoRateStartedAt;
+    if (durationMs < VIDEO_RATE_WINDOW_MS * 0.5) return;
+    state.videoRateStartedAt = end;
+    var liveMbps = state.videoRateBytes * 8 / (durationMs * 1000);
+    state.videoRateMbps = Math.round(liveMbps * 10) / 10;
+    state.videoFps = Math.round(state.videoRateFrames * 1000 / durationMs);
+    state.videoRateBytes = 0;
+    state.videoRateFrames = 0;
+    // 窗口内只保留到达时间和长度，不持有视频缓冲区。按实际时间截取最近 5 秒。
+    var history = state.videoRateHistory;
+    var span = Math.min(VIDEO_RATE_HISTORY_MS, end - state.videoRateFirstAt);
+    var bytes = 0, frames = 0;
+    for (var i = history.length - 1; i >= 0 && history[i].at >= end - VIDEO_RATE_HISTORY_MS; i--) {
+      bytes += history[i].bytes;
+      frames += history[i].frames;
+    }
+    history.splice(0, i + 1);
+    emitVideoRate(liveMbps, {
+      seconds: span / 1000,
+      fps: frames * 1000 / span,
+      mbps: bytes * 8 / (span * 1000)
+    });
     emitVideoFps(state.videoFps);
     // 记录里不要每秒一条码率：至少间隔 60s，或变化 ≥1 Mbps 且已过 15s 才记（帧率一并带上）。
     var now = Date.now();
@@ -2732,12 +2747,29 @@
     }
   }
 
-  function noteVideoBytes(count) {
+  // Legacy sends one NAL per message, sometimes prefixed by SPS/PPS.
+  // Count only the first slice (first_mb_in_slice = Exp-Golomb 0, leading bit 1).
+  function legacyStartsFrame(bytes) {
+    for (var i = 2; i + 2 < bytes.length; i++) {
+      if (bytes[i] !== 1 || bytes[i-1] || bytes[i-2]) continue;
+      var type = bytes[i+1] & 31;
+      if (type === 1 || type === 5) return !!(bytes[i+2] & 128);
+    }
+    return false;
+  }
+
+  function noteVideoBytes(count, startsFrame) {
     var bytes = Number(count) || 0;
     if (bytes <= 0) return;
+    var now = performance.now();
+    var history = state.videoRateHistory;
+    while (history.length && history[0].at < now - VIDEO_RATE_HISTORY_MS) history.shift();
+    var frames = startsFrame === false ? 0 : 1;
+    history.push({ at: now, bytes: bytes, frames: frames });
     state.videoRateBytes += bytes;
-    state.videoRateFrames = (state.videoRateFrames || 0) + 1;
+    state.videoRateFrames += frames;
     if (!state.videoRateTimer) {
+      state.videoRateStartedAt = state.videoRateFirstAt = now;
       state.videoRateTimer = window.setInterval(flushVideoRate, VIDEO_RATE_WINDOW_MS);
     }
   }
@@ -2752,6 +2784,8 @@
     state.videoSocketDevice = deviceId;
     state.deviceId = deviceId;
     state.viewerToken = viewerToken || '';
+    // A reconnect gets a new client ID in hello. Never pair the previous ID with this token.
+    if (state.session) state.session.client_id = '';
     state.watchActive = true;
     if (!state.authInvalid) state.viewerStopTerminal = false;
     state.firstFrameRecoveryCount = 0;
@@ -2814,6 +2848,11 @@
             generation: msg.generation,
             was_visible: wasVisible
           });
+          resetVideoRateMeter();
+          if (msg.video && state.session) {
+            state.session.video = msg.video;
+            emitViewerUpdate(state.session, deviceId);
+          }
           resetRawV2State(false);
           destroyPlayer();
           if (wasVisible) emitVideoLifecycle('scrcpygate:videodrop');
@@ -2863,7 +2902,7 @@
       }
       var bytes = new Uint8Array(event.data);
       if (state.rawV2Transport === 'legacy-annexb') {
-        noteVideoBytes(bytes.byteLength);
+        noteVideoBytes(bytes.byteLength, legacyStartsFrame(bytes));
         rawRecord('packet', 'annexb', { bytes: bytes.byteLength, gap_ms: state.rawV2LastFedAt ? (Date.now() - state.rawV2LastFedAt) : null });
         state.rawV2LastFedAt = Date.now();
         if (!ensurePlayer()) { schedulePlayerRecovery(); return; }
@@ -2995,8 +3034,9 @@
       }
       emitVideoLifecycle('scrcpygate:videodrop');
       if (window.ScrcpyGateAccess) {
+        var disconnectedGeneration = watchBindingGeneration;
         window.ScrcpyGateAccess.check().then(function (result) {
-          if (state.videoSocket || !state.watchActive || state.videoSocketDevice !== deviceId) return;
+          if (disconnectedGeneration !== watchBindingGeneration || state.videoSocket || !state.watchActive || state.videoSocketDevice !== deviceId) return;
           if (result.blocked) { giveUpVideoWatch(); return; }
           attemptVideoReconnect();
         });
@@ -3742,6 +3782,7 @@
 
   function invalidateAuthentication(announceEvent) {
     if (state.authInvalid) return;
+    watchBindingGeneration++;
     state.authInvalid = true;
     state.viewerStopTerminal = true;
     state.watchActive = false;
@@ -3764,7 +3805,13 @@
   }
 
   function attemptVideoReconnect() {
-    if (!state.watchActive || state.viewerStopTerminal || state.authInvalid || state.videoSocket || !state.deviceId) return;
+    var generation = watchBindingGeneration;
+    var deviceId = state.deviceId;
+    function current() {
+      return generation === watchBindingGeneration && deviceId && deviceId === state.deviceId &&
+        state.watchActive && !state.viewerStopTerminal && !state.authInvalid && !state.videoSocket;
+    }
+    if (!current()) return;
     if (state.videoRetryCount >= VIDEO_RETRY_DELAYS.length) {
       giveUpVideoWatch();
       return;
@@ -3775,20 +3822,21 @@
     cancelVideoReconnect();
     state.videoRetryTimer = window.setTimeout(function () {
       state.videoRetryTimer = null;
-      if (!state.watchActive || state.viewerStopTerminal || state.authInvalid || state.videoSocket || !state.deviceId) return;
+      if (!current()) return;
       // 重连统一走 mirror/start:对运行中会话幂等(不重启流),会话已停时重新拉起,
       // 且总是签发新的 viewer_token(旧 token 15s 过期且一次性消费,不可复用)。
-      apiPost('/api/devices/' + encodeURIComponent(state.deviceId) + '/mirror/start', {}).then(function (payload) {
-        if (!state.watchActive || state.viewerStopTerminal || state.authInvalid || state.videoSocket) return;
+      startViewer(deviceId, {}).then(function (payload) {
+        if (!current()) return releaseStaleViewer(deviceId, payload);
         if (payload && payload.ok) {
-          openVideoSocket(state.deviceId, payload.viewer_token || '');
+          adoptViewerStopSettings(payload.viewer_stop);
+          openVideoSocket(deviceId, payload.viewer_token || '');
         } else if (state.videoRetryCount >= VIDEO_RETRY_DELAYS.length) {
           giveUpVideoWatch();
         } else {
           attemptVideoReconnect();
         }
       }).catch(function (error) {
-        if (!state.watchActive) return;
+        if (!current()) return;
         var status = error && error.detail && error.detail.status;
         if (status === 401) {
           invalidateAuthentication();
@@ -4613,7 +4661,14 @@
     resetWatchBinding();
   }
 
+  function releaseStaleViewer(deviceId, payload) {
+    if (!payload || !payload.viewer_token) return;
+    return handlerViewerStop({ body: { deviceId: deviceId, viewerToken: payload.viewer_token } })
+      .catch(function () {}); // Unclaimed reservations also expire server-side.
+  }
+
   function handlerSessionsStop(opts) {
+    var generation = watchBindingGeneration;
     var params = (opts && opts.params) || {};
     var deviceId = params.deviceId || (opts && opts.body && opts.body.deviceId) || state.deviceId;
     var clientId = params.clientId || params.client_id || (opts && opts.body && (opts.body.clientId || opts.body.client_id));
@@ -4621,7 +4676,7 @@
       if (!deviceId) return Promise.reject(unsupportedError('缺少观看会话所属设备'));
       return apiPost('/api/admin/devices/' + encodeURIComponent(deviceId) + '/viewers/' + encodeURIComponent(clientId) + '/disconnect', {})
         .then(function (payload) {
-          clearCurrentSession(deviceId, clientId);
+          if (generation === watchBindingGeneration) clearCurrentSession(deviceId, clientId);
           return payload || { ok: true };
         });
     }
@@ -4632,35 +4687,37 @@
       client_id: state.session && state.session.client_id || '',
       viewer_token: state.viewerToken || ''
     };
+    // Cancel pending starts immediately. A late stop response must not detach the next viewer.
+    if (!stopDevice) {
+      if (state.deviceId && String(deviceId) !== String(state.deviceId)) return Promise.resolve({ ok: true, stale: true });
+      var pending = body.client_id || body.viewer_token ? apiPost(endpoint, body) : Promise.resolve({ ok: true });
+      resetWatchBinding();
+      return pending.catch(function (error) {
+        // The socket close may already have removed this viewer.
+        if (httpStatus(error) === 404) return { ok: true, alreadyStopped: true };
+        throw error;
+      });
+    }
     return apiPost(endpoint, body).then(function (payload) {
-      clearCurrentSession(deviceId, '');
+      if (generation === watchBindingGeneration) clearCurrentSession(deviceId, '');
       return payload || { ok: true };
     });
   }
 
   // 宫格视图专用：只申请观看令牌 / 只结束自己的观看，不触碰单画面会话状态。
-  // 宫格缩略档位：每秒 1 帧、640px 短边、码率上限 0.5 Mbps。观感等同于每秒
-  // 刷新一次的截图，但比 adb screencap（每次约 2 MB）省一到两个数量级的带宽。
-  var THUMBNAIL_VIDEO_OPTIONS = {
-    profile: 'custom',
-    max_size: 640,
-    max_fps: 1,
-    video_bit_rate: 500000
-  };
-
   function handlerViewerStart(opts) {
     var body = (opts && opts.body) || {};
     var deviceId = body.deviceId || (opts && opts.params && opts.params.deviceId);
     if (!deviceId) return Promise.reject(new Error('请先选择设备'));
     var request = {};
     if (body.thumbnail === true) {
-      request = Object.assign({}, THUMBNAIL_VIDEO_OPTIONS);
+      request = { profile: 'grid' };
       var requestedFps = Number(body.thumbnailFps);
       if (isFinite(requestedFps) && requestedFps > 0) {
         request.max_fps = Math.max(1, Math.min(30, Math.round(requestedFps)));
       }
     }
-    return apiPost('/api/devices/' + encodeURIComponent(deviceId) + '/mirror/start', request).then(function (payload) {
+    return startViewer(deviceId, request).then(function (payload) {
       return payload || { ok: true };
     });
   }
@@ -4681,33 +4738,20 @@
   function handlerSessionsCreate(opts) {
     var body = (opts && opts.body) || {};
     var deviceId = body.deviceId || (opts && opts.params && opts.params.deviceId);
-    // 换设备时只解绑浏览器通道；服务端保留短暂重连宽限。
+    if (!deviceId) return Promise.reject(new Error('请先选择设备'));
+    // 换设备或手动重试时，旧的自动重连不能再接管新会话。
     var previousDevice = state.videoSocketDevice || state.deviceId || '';
-    if (previousDevice && String(previousDevice) !== String(deviceId || '')) resetWatchBinding();
+    if (previousDevice && (!state.videoSocket || String(previousDevice) !== String(deviceId))) resetWatchBinding();
     var generation = ++watchBindingGeneration;
-    var policyRequest = state.viewerStopSettingsLoaded
-      ? Promise.resolve()
-      : loadViewerStopSettings().catch(function (error) {
-        var status = error && error.detail && error.detail.status;
-        if (status === 401) throw error;
-        return null;
-      });
-    return policyRequest.then(function () {
-      if (generation !== watchBindingGeneration) return { ok: false, stale: true };
-      return apiPost('/api/devices/' + encodeURIComponent(deviceId) + '/mirror/start', {});
-    }).then(function (payload) {
-      if (payload && payload.stale) return payload;
+    return startViewer(deviceId, {}).then(function (payload) {
       if (generation !== watchBindingGeneration) {
-        if (!payload || !payload.viewer_token) return { ok: false, stale: true };
-        return apiPost('/api/devices/' + encodeURIComponent(deviceId) + '/mirror/stop-self', {
-          viewer_token: payload.viewer_token
-        }).catch(function () {}).then(function () { return { ok: false, stale: true }; });
+        releaseStaleViewer(deviceId, payload);
+        return { ok: false, stale: true };
       }
-      var sess = null;
-      if (payload && payload.sessions) {
-        var keys = Object.keys(payload.sessions);
-        if (keys.length) sess = payload.sessions[keys[0]];
-      }
+      requireSuccessful(payload, '投屏启动失败');
+      if (!payload || !payload.ok) throw new Error('投屏启动失败');
+      adoptViewerStopSettings(payload.viewer_stop);
+      var sess = payload.sessions && payload.sessions[deviceId];
       var adapted = {
         id: deviceId,
         deviceId: deviceId,
@@ -4719,10 +4763,8 @@
       };
       state.session = adapted;
       state.deviceId = deviceId;
-      if (payload && payload.ok) {
-        openVideoSocket(deviceId, payload.viewer_token || '');
-      }
-      return { ok: !!(payload && payload.ok), session: adapted, viewer_token: payload && payload.viewer_token };
+      openVideoSocket(deviceId, payload.viewer_token || '');
+      return { ok: true, session: adapted, viewer_token: payload.viewer_token };
     });
   }
 
@@ -4746,7 +4788,9 @@
       var current = window.ScrcpyGateSession && window.ScrcpyGateSession.current && window.ScrcpyGateSession.current();
       var isAdmin = !!current && (current.roleKey === 'admin' || current.role === '管理员' || current.isAdmin === true);
       if (!isAdmin) return Promise.reject(new Error('管理员权限 required'));
+      var stopGeneration = watchBindingGeneration;
       return apiPost('/api/devices/' + encodeURIComponent(deviceId) + '/mirror/stop', {}).then(function (payload) {
+        if (stopGeneration !== watchBindingGeneration) return { stale: true };
         clearCurrentSession(deviceId, '');
         try { document.dispatchEvent(new CustomEvent('scrcpygate:session-stopped', { detail: { deviceId: deviceId, admin: true } })); } catch (e) {}
         return Object.assign({ session: null }, payload || {});
@@ -4858,7 +4902,6 @@
         bandwidth_preset: (admin && admin.bandwidth_preset) || '',
         bandwidth_profile: (admin && admin.bandwidth_profile) || null,
         bandwidth_profile_id: (admin && admin.bandwidth_profile_id) || '',
-        allow_custom_tuning: !!(admin && admin.user_custom_tuning)
       });
       return buildQualityPayload(prefs, admin);
     });
@@ -4906,7 +4949,7 @@
       c.resMode = String(item.width) + 'x' + String(item.height);
       c.customW = Number(item.width) || maxSize;
       c.customH = Number(item.height) || profileHeight(maxSize);
-      c.fps = Number(item.fps) || Number(effective.max_fps) || 24;
+      c.fps = Number(item.fps) || Number(effective.max_fps) || 30;
       c.bitrate = Number(item.bitrate) || bpsToMbps(effective.video_bit_rate);
       config.selectedPresetId = item.id;
       config.presetId = item.id;
@@ -4944,14 +4987,16 @@
     var body = (opts && opts.body) || {};
     var deviceId = body.deviceId || body.device_id || state.deviceId;
     if (!deviceId) return Promise.reject(unsupportedError('请先选择设备'));
-    var videoBody = qualityVideoBody(body);
+    if (!body.presetId) return Promise.reject(unsupportedError('请选择画质预设'));
+    var videoBody = { profile: String(body.presetId) };
+    if (body.defaultMode) videoBody.scrcpy_stream_mode = pageModeToServer(body.defaultMode);
     videoBody.client_id = body.clientId || body.client_id || (state.session && state.session.client_id) || '';
     return apiPut('/api/devices/' + encodeURIComponent(deviceId) + '/mirror/settings', videoBody)
       .then(function (payload) { return requireSuccessful(payload, '画质应用失败'); })
       .then(function (applied) {
-        if (String(deviceId) !== String(state.deviceId || '')) return { stale: true };
+        if (state.deviceId && String(deviceId) !== String(state.deviceId)) return { stale: true };
         return handlerQualityConfig().then(function (config) {
-          if (String(deviceId) !== String(state.deviceId || '')) return { stale: true };
+          if (state.deviceId && String(deviceId) !== String(state.deviceId)) return { stale: true };
           adoptEffectiveQuality(config, applied.effective || applied.preferences);
           config.applyResult = applied;
           config.applied = applied;
@@ -4968,7 +5013,7 @@
     if (body.presets && typeof body.presets === 'object' && !Array.isArray(body.presets)) {
       adminUpdates.presets = body.presets;
     }
-    var uqKeys = ['default_preset', 'default_preset_id', 'video_default_preset', 'enabled_presets', 'bandwidth_preset', 'bandwidth_profile', 'bandwidth_profile_id', 'max_size_limit', 'user_custom_tuning'];
+    var uqKeys = ['default_preset', 'default_preset_id', 'video_default_preset', 'enabled_presets', 'bandwidth_preset', 'bandwidth_profile', 'bandwidth_profile_id', 'max_size_limit'];
     uqKeys.forEach(function (k) { if (body[k] !== undefined) adminUpdates[k] = body[k]; });
     ['viewer_hidden_stop_enabled', 'viewer_hidden_stop_minutes', 'viewer_blur_stop_enabled', 'viewer_blur_stop_minutes', 'viewer_stop_settings_synced'].forEach(function (k) {
       if (body[k] !== undefined) adminUpdates[k] = body[k];
@@ -5294,7 +5339,7 @@
 
   function handlerUsersDelete(opts) {
     var params = (opts && opts.params) || {};
-    return apiDelete('/api/admin/users/' + encodeURIComponent(params.id || '')).then(function (deleted) {
+    return apiRequest('/api/admin/users/' + encodeURIComponent(params.id || ''), {method:'DELETE', body:opts.body}).then(function (deleted) {
       return fetchUsersEnriched().then(function (users) {
         users.push_cleanup = deleted && deleted.push_cleanup;
         return users;
@@ -5308,6 +5353,7 @@
     return apiPut('/api/admin/users', {
       username: params.id,
       password: body.password,
+      current_password: body.current_password,
       must_change_password: body.forcePasswordChange === true
     }).then(function (r) {
       return r || { ok: true };
@@ -5773,6 +5819,7 @@
           internalId: cached.internalId || internalIdFor(publicId),
           ...connection,
           adb: d.address || cached.address || '',
+          codec: d.codec || null,
           latency: d.latency_ms != null ? d.latency_ms : null,
           heartbeat: fmtTs(d.last_checked_at),
           lastError: failed ? (d.last_error || d.error || d.detail || null) : null,
@@ -5851,6 +5898,7 @@
   var NOTIFICATION_TITLES = {
     account_expiring: ['账户即将到期', 'Account expiring soon'],
     account_expired: ['账户已到期', 'Account expired'],
+    login_environment_changed: ['登录环境发生变化', 'Sign-in environment changed'],
     account_updated: ['账户信息已更新', 'Account updated'],
     permission_changed: ['权限已变更', 'Permissions changed'],
     session_disconnected: ['投屏会话已断开', 'Casting session ended'],
@@ -5901,6 +5949,10 @@
         return (expires ? 'Expired on ' + expires : 'Expired') + ' — device and ALAS access has stopped';
       }
       return (expires ? '已于 ' + expires + ' 到期' : '已到期') + '，设备投屏与 ALAS 权限已失效';
+    }
+    if (kind === 'login_environment_changed') {
+      var change = data.device ? (en ? 'Different browser' : '浏览器标识发生变化') : (en ? 'Different IP address' : '登录 IP 发生变化');
+      return change + (en ? '. If unexpected, change your password and sign out other devices.' : '。如非本人操作，请修改密码并退出其他设备。');
     }
     if (kind === 'account_updated') {
       var changed = (data.changed || []).map(function (key) {
@@ -6009,12 +6061,6 @@
       updateCsrfMeta(payload && payload.csrf_token);
       return payload;
     });
-  }
-
-  function handlerAuthChallenge(opts) {
-    var params = (opts && opts.params) || {};
-    var user = encodeURIComponent(params.user || '');
-    return apiGet('/api/auth/challenge?user=' + user).then(function (payload) { return payload || {}; });
   }
 
   function handlerLoginGuard(opts) {
@@ -6442,7 +6488,7 @@
     return apiPut('/api/account/password', {
       current_password: body.current,
       new_password: body.password || body.new_password,
-      confirm_password: body.password || body.new_password
+      confirm_password: body.confirm
     });
   }
 
@@ -6460,7 +6506,6 @@
 
   var HANDLERS = {
     'auth.login': handlerAuthLogin,
-    'auth.challenge': handlerAuthChallenge,
     'auth.logout': handlerAuthLogout,
     'session.current': handlerSessionCurrent,
     'account.password': handlerAccountPassword,

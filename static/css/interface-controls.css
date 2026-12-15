@@ -141,12 +141,12 @@
 .app .tool-btn { width: 32px; height: 32px; border-radius: var(--sg-control-radius); }
 .app .ctrl-dock :is(.cb-btn, .cb-item) { min-height: 32px; height: auto; border-radius: var(--sg-control-radius); }
 .app .ctrl-dock :is(.cb-btn, .cb-item):disabled { opacity: .55; }
-.app :is(.dev-empty-btn, .start-button, .ghost-button, .vp-apply, .ap-btn, .mg-btn,
+.app :is(.dev-empty-btn, .start-button, .ghost-button, .ap-btn, .mg-btn,
   .control-takeover-btn, .tl-btn, .tl-arch-btn) { border-radius: var(--sg-control-radius); }
 .app :is(.vp-close, .view-switch-btn) { border-radius: var(--sg-control-radius); }
 .app :is(.vp-panel, .control-takeover-dialog, .tl-dialog) { border-radius: var(--sg-dialog-radius); }
-.app :is(.vp-tabs, .vp-seg) { border-radius: var(--sg-seg-radius); }
-.app :is(.vp-tab, .vp-seg .vp-seg-thumb, .vp-seg button) { border-radius: var(--sg-seg-radius-inner); }
+.app .vp-seg { border-radius: var(--sg-seg-radius); }
+.app :is(.vp-seg .vp-seg-thumb, .vp-seg button) { border-radius: var(--sg-seg-radius-inner); }
 .app .vp-input-wrap { max-width: 100%; }
 .app .vp-input-wrap :is(input, select) { max-width: 100%; }
 .app .mirror-panel { min-width: 0; max-width: 100%; }
@@ -204,3 +204,27 @@
 }
 .sg-dock-shape [data-dock-edge~="start"] { --dock-start-radius:var(--dock-edge-radius); }
 .sg-dock-shape [data-dock-edge~="end"] { --dock-end-radius:var(--dock-edge-radius); }
+
+/* Preserve native keyboard, touch and accessibility behavior on older engines. */
+@supports (appearance: base-select) {
+  .sg-lang-wrap .sg-lang-select, .sg-lang-select::picker(select) {
+    appearance:base-select;
+  }
+  .sg-lang-wrap .sg-lang-select {
+    display:flex; align-items:center; gap:6px; padding:0; max-width:none;
+    font-family:inherit; line-height:1.4;
+  }
+  .sg-lang-select::picker(select) {
+    margin-block:6px; padding:5px; min-width:144px; border-radius:12px;
+    border:1px solid var(--sg-control-border); background:var(--c-surface, Canvas);
+    color:var(--sg-control-text); box-shadow:0 8px 24px #0002;
+  }
+  .sg-lang-wrap .sg-lang-select option {
+    background:transparent; color:inherit; font:inherit; padding:9px 10px;
+    min-height:36px; border-radius:8px; cursor:pointer;
+  }
+  .sg-lang-wrap .sg-lang-select option:checked { background:var(--c-active, #1677ed22); }
+  .sg-lang-wrap .sg-lang-select option:is(:hover,:focus-visible) { background:var(--c-hover, #80808024); }
+  .sg-lang-select option::checkmark { order:1; margin-left:auto; color:var(--sg-control-focus); }
+  .admin-shell .sg-lang-select::picker-icon { display:none; }
+}

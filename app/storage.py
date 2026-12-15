@@ -14,6 +14,8 @@ import uuid
 from .logging_config import prune_rotated_log_files, sanitize_log_text, sanitize_log_value
 from .config import env_str as _read_env_str
 from .config import env_int as _read_env_int
+from . import runtime_settings as rt
+from .config import secret_value
 from .config_defaults import DEFAULTS
 from .alas_secrets import (
     AlasTokenError,
@@ -153,21 +155,21 @@ DEFAULT_SETTINGS = {
     # to round-trip while the resolver can repair an invalid selection.
     "video_default_preset": "balanced",
     "video_adaptive": "false",
-    "video_bit_rate": "2400000",
+    "video_bit_rate": "3000000",
     "max_size": "1280",
-    "max_fps": "24",
+    "max_fps": "30",
     "scrcpy_stream_mode": "raw",
     "scrcpy_enabled_stream_modes": "raw",
     "video_preset_smooth_video_bit_rate": "1000000",
     "video_preset_smooth_max_size": "854",
-    "video_preset_smooth_max_fps": "24",
-    "video_preset_balanced_video_bit_rate": "2400000",
+    "video_preset_smooth_max_fps": "20",
+    "video_preset_balanced_video_bit_rate": "3000000",
     "video_preset_balanced_max_size": "1280",
-    "video_preset_balanced_max_fps": "24",
+    "video_preset_balanced_max_fps": "30",
     "video_preset_sharp_video_bit_rate": "6000000",
     "video_preset_sharp_max_size": "1920",
     "video_preset_sharp_max_fps": "30",
-    "video_preset_low_latency_video_bit_rate": "1800000",
+    "video_preset_low_latency_video_bit_rate": "2000000",
     "video_preset_low_latency_max_size": "960",
     "video_preset_low_latency_max_fps": "30",
     "video_custom_profiles": "{}",
@@ -178,7 +180,6 @@ DEFAULT_SETTINGS = {
     "video_bandwidth_preset": "",
     "video_bandwidth_profile": "",
     "video_max_size_limit": "1920",
-    "video_user_custom_tuning": "false",
     "auto_stop_time": "15",
     "auto_stop_minutes": "15",
     "max_session_minutes": "0",
@@ -1404,7 +1405,7 @@ def _write_initial_password_file(password: str) -> bool:
 
 def _generate_initial_password() -> str:
     _remove_initial_password_file()
-    configured = _read_env_str("INITIAL_ADMIN_PASSWORD", DEFAULTS["INITIAL_ADMIN_PASSWORD"])
+    configured = secret_value("INITIAL_ADMIN_PASSWORD")
     if configured:
         error = validate_password(configured, "admin")
         if error:
@@ -1471,9 +1472,7 @@ def migrate_legacy_data(*, generated_admin: bool = False) -> bool:
                         ),
                     )
         if conn.execute("SELECT COUNT(*) FROM users WHERE role='admin'").fetchone()[0] == 0:
-            must_change = generated_admin or not _read_env_str(
-                "INITIAL_ADMIN_PASSWORD", DEFAULTS["INITIAL_ADMIN_PASSWORD"]
-            )
+            must_change = generated_admin or not secret_value("INITIAL_ADMIN_PASSWORD")
             password = _generate_initial_password()
             existing_admin = conn.execute("SELECT username FROM users WHERE username='admin'").fetchone()
             if existing_admin:
@@ -1665,7 +1664,7 @@ def prune_viewer_watch_history(now_ms: int | None = None) -> int:
     ``VIEWER_WATCH_RETENTION_DAYS=0`` keeps history forever.  Rows that are
     still open (``ended_at_ms IS NULL``) are never touched.
     """
-    days = int(VIEWER_WATCH_RETENTION_DAYS)
+    days = int(rt.get("VIEWER_WATCH_RETENTION_DAYS", VIEWER_WATCH_RETENTION_DAYS))
     if days <= 0:
         return 0
     current = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -2203,6 +2202,12 @@ def get_setting(key: str, default: str = "") -> str:
 def set_setting(key: str, value: str) -> None:
     with db_connect() as conn:
         conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (key, str(value)))
+        conn.commit()
+
+
+def delete_settings(keys: tuple[str, ...]) -> None:
+    with db_connect() as conn:
+        conn.executemany("DELETE FROM settings WHERE key = ?", [(key,) for key in keys])
         conn.commit()
 
 
@@ -2958,13 +2963,13 @@ def revoke_expired_access(now: int | None = None) -> set[str]:
 
 
 def change_user_password(
-    username: str, current_password: str, new_password: str, *, keep_sid: str | None = None
+    username: str, new_password: str, *, confirmed_hash: str, keep_sid: str, replacement_sid: str
 ) -> int:
     username = (username or "").strip()
     user = get_user(username)
     if not user:
         raise ValueError("invalid_user")
-    if not verify_password(current_password or "", user["password_hash"]):
+    if not confirmed_hash or user["password_hash"] != confirmed_hash:
         raise ValueError("current_password_invalid")
     error = validate_password(new_password or "", username)
     if error:
@@ -2980,6 +2985,12 @@ def change_user_password(
         if not changed:
             raise ValueError("current_password_invalid")
         removed = _delete_other_sessions(conn, username, keep_sid)
+        updated = conn.execute(
+            "UPDATE sessions SET sid=?, csrf_token=? WHERE sid=? AND username=? AND expires_at>?",
+            (session_token_hash(replacement_sid), secrets.token_urlsafe(24), session_token_hash(keep_sid), username, now_ts()),
+        ).rowcount
+        if not updated:
+            raise ValueError("session_expired")
         conn.commit()
     if username == "admin":
         _remove_initial_password_file()
@@ -3491,6 +3502,7 @@ def delete_device(device_id: str) -> bool:
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         conn.execute("DELETE FROM control_locks WHERE device_id=?", (device_id,))
+        conn.execute("DELETE FROM settings WHERE key=?", (rt.key(device_id),))
         cursor = conn.execute("DELETE FROM devices WHERE id=?", (device_id,))
         conn.commit()
         return cursor.rowcount == 1
@@ -3778,13 +3790,14 @@ def _session_payload(row, effective_expires_at: int, sid: str | None = None) -> 
 
 def create_session(
     username: str,
-    ttl_seconds: int = SESSION_IDLE_SECONDS,
+    ttl_seconds: int | None = None,
     *,
     remember: bool = False,
     authenticated_hash: str | None = None,
     client_ip: str | None = None,
     user_agent: str | None = None,
     device_id: str | None = None,
+    previous_sid: str | None = None,
 ) -> dict:
     """Create a session with a bounded idle lifetime and a fixed absolute cap.
 
@@ -3793,16 +3806,18 @@ def create_session(
     ``MAX_SESSIONS_PER_USER`` is set, the oldest sessions beyond the cap are dropped in
     the same transaction (login-time only, no per-request cost).
     """
+    idle = rt.get("SESSION_IDLE_HOURS", 12) * 3600
+    limit = rt.get("MAX_SESSIONS_PER_USER", MAX_SESSIONS_PER_USER)
     try:
-        requested_idle_seconds = int(ttl_seconds)
+        requested_idle_seconds = idle if ttl_seconds is None else int(ttl_seconds)
     except (TypeError, ValueError, OverflowError):
-        requested_idle_seconds = SESSION_IDLE_SECONDS
-    requested_idle_seconds = max(1, min(SESSION_IDLE_SECONDS, requested_idle_seconds))
+        requested_idle_seconds = idle
+    requested_idle_seconds = max(1, min(idle, requested_idle_seconds))
     sid = secrets.token_urlsafe(32)
     csrf = secrets.token_urlsafe(24)
     ts = now_ts()
     idle_expires_at = ts + requested_idle_seconds
-    absolute_expires_at = ts + SESSION_ABSOLUTE_SECONDS
+    absolute_expires_at = ts + rt.get("SESSION_MAX_DAYS", 7) * 86400
     recorded_ip = str(client_ip or "").strip()[:SESSION_CLIENT_IP_MAX_LENGTH] or None
     recorded_agent = str(user_agent or "").strip()[:SESSION_USER_AGENT_MAX_LENGTH] or None
     recorded_device = str(device_id or "").strip()[:64] or None
@@ -3814,8 +3829,19 @@ def create_session(
         ).fetchone()
         if not account or (authenticated_hash is not None and account["password_hash"] != authenticated_hash):
             raise ValueError("account_changed")
-        if remember is True:
-            duration = SESSION_ABSOLUTE_SECONDS if account["role"] == "admin" else REMEMBER_LOGIN_SECONDS
+        previous = conn.execute(
+            "SELECT device_id FROM sessions WHERE username=? ORDER BY created_at DESC,rowid DESC LIMIT 1",
+            (username,),
+        ).fetchone()
+        device_changed = bool(previous and previous["device_id"] and recorded_device and previous["device_id"] != recorded_device)
+        revoked = set()
+        if previous_sid:
+            old_hash = session_token_hash(previous_sid)
+            if conn.execute("DELETE FROM sessions WHERE sid=? AND username=?", (old_hash, username)).rowcount:
+                revoked.add(old_hash)
+        if remember is True and rt.get("REMEMBER_ENABLED", True):
+            days = rt.get("REMEMBER_ADMIN_DAYS", 7) if account["role"] == "admin" else rt.get("REMEMBER_USER_DAYS", 30)
+            duration = days * 86400
             idle_expires_at = absolute_expires_at = ts + duration
         expires_at = min(idle_expires_at, absolute_expires_at)
         cursor = conn.execute(
@@ -3847,20 +3873,23 @@ def create_session(
             conn.rollback()
             # 只有「账号不存在」或管理员显式停用会走到这里；到期账户允许登录。
             raise ValueError("account_expired_or_missing")
-        if MAX_SESSIONS_PER_USER:
+        if limit:
             # 用 rowid 而不是 sid 作为次序兜底：同一秒内登录的多个会话 created_at 相同，
             # 若按哈希排序会变成随机淘汰（实测踩到），rowid 才是真正的插入顺序。
-            conn.execute(
+            evicted = conn.execute(
                 """
                 DELETE FROM sessions
                 WHERE username=? AND rowid NOT IN (
                     SELECT rowid FROM sessions WHERE username=? ORDER BY created_at DESC, rowid DESC LIMIT ?
-                )
+                ) RETURNING sid
                 """,
-                (username, username, MAX_SESSIONS_PER_USER),
+                (username, username, limit),
             )
+            revoked.update(row["sid"] for row in evicted)
         conn.commit()
     return {
+        "revoked": revoked,
+        "device_changed": device_changed,
         "sid": sid,
         "csrf_token": csrf,
         "username": username,
@@ -4055,7 +4084,7 @@ def renew_session(sid: str | None) -> dict | None:
             conn.commit()
             return None
         # Never shorten a still-valid persistent session to the ordinary idle window.
-        next_idle_expires_at = min(max(idle_expires_at, current + SESSION_IDLE_SECONDS), absolute_expires_at)
+        next_idle_expires_at = min(max(idle_expires_at, current + rt.get("SESSION_IDLE_HOURS", 12) * 3600), absolute_expires_at)
         next_expires_at = min(next_idle_expires_at, absolute_expires_at)
         # last_seen_at 与续期同一条 UPDATE：不额外增加写放大。
         conn.execute(
@@ -4078,14 +4107,19 @@ def delete_session(sid: str | None) -> None:
         conn.commit()
 
 
-def delete_other_sessions(username: str, keep_sid: str | None) -> int:
-    username = (username or "").strip()
-    if not username:
-        return 0
+def delete_other_sessions(username: str, keep_sid: str) -> set[str]:
+    """Collect exactly the removed session IDs for WebSocket and ALAS revocation."""
+    keep_hash = session_token_hash(keep_sid)
     with db_connect() as conn:
-        removed = _delete_other_sessions(conn, username, keep_sid)
+        conn.execute("BEGIN IMMEDIATE")
+        if not conn.execute("SELECT 1 FROM sessions WHERE username=? AND sid=? AND expires_at>?",
+                            (username, keep_hash, now_ts())).fetchone():
+            raise ValueError("session_expired")
+        removed = {row["sid"] for row in conn.execute(
+            "DELETE FROM sessions WHERE username=? AND sid<>? RETURNING sid", (username, keep_hash)
+        )}
         conn.commit()
-        return removed
+    return removed
 
 
 def _delete_other_sessions(conn: sqlite3.Connection, username: str, keep_sid: str | None) -> int:

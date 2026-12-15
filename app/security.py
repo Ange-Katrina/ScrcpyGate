@@ -1,7 +1,6 @@
 import asyncio
 import ipaddress
 import logging
-import queue
 import secrets
 import threading
 import time
@@ -360,7 +359,7 @@ def get_current_session(request: Request) -> dict | None:
     cached = getattr(state, "current_session_cache", _REQUEST_CACHE_MISS)
     if cached is not _REQUEST_CACHE_MISS:
         return cached
-    session = storage.get_session(request.cookies.get(SESSION_COOKIE))
+    session = storage.get_session(request.cookies.get(session_cookie_name()))
     state.current_session_cache = session
     return session
 
@@ -493,7 +492,7 @@ async def websocket_user(ws: WebSocket) -> dict | None:
 
 
 def websocket_session_id(ws: WebSocket) -> str:
-    return str(ws.cookies.get(SESSION_COOKIE) or "").strip()
+    return str(ws.cookies.get(session_cookie_name()) or "").strip()
 
 
 def websocket_session(ws: WebSocket) -> dict | None:
@@ -582,10 +581,12 @@ def websocket_access_decision(ws: WebSocket):
 
 def secure_cookie_enabled() -> bool:
     configured = _read_env_str("SESSION_COOKIE_SECURE", DEFAULTS["SESSION_COOKIE_SECURE"])
-    if configured:
-        return configured.lower() in ("1", "true", "yes", "on")
     public = public_base_url()
-    return bool(public and public.scheme == "https")
+    return bool(public and public.scheme == "https") or configured.lower() in ("1", "true", "yes", "on")
+
+
+def session_cookie_name() -> str:
+    return "__Host-" + SESSION_COOKIE if secure_cookie_enabled() else SESSION_COOKIE
 
 
 # ---- 安全机制配置：管理后台设置覆盖环境变量默认值 ----
@@ -599,8 +600,6 @@ LOGIN_GUARD_FIELDS: dict[str, tuple[str, str, object, int, int, str]] = {
     "captcha_enabled": ("login_guard_captcha_enabled", "LOGIN_CAPTCHA_ENABLED", True, 0, 0, "bool"),
     "captcha_after_failures": ("login_guard_captcha_after_failures", "LOGIN_CAPTCHA_AFTER_FAILURES", 1, 1, 100, "int"),
     "lockout_threshold": ("login_guard_lockout_threshold", "LOGIN_RATE_LIMIT_MAX", 3, 1, 100, "int"),
-    # 下限沿用既有环境变量语义（窗口/封禁最小 10 秒）；管理后台的输入框以分钟呈现，
-    # 界面侧最低 1 分钟，接口仍接受 10 秒以上的值以免改变已部署配置的含义。
     "failure_window_seconds": ("login_guard_failure_window_seconds", "LOGIN_RATE_LIMIT_WINDOW_SECONDS", 900, 10, 86400, "int"),
     "lockout_seconds": ("login_guard_lockout_seconds", "LOGIN_LOCKOUT_SECONDS", 300, 10, 86400, "int"),
     "captcha_ttl_seconds": ("login_guard_captcha_ttl_seconds", "LOGIN_CAPTCHA_TTL_SECONDS", 120, 10, 3600, "int"),
@@ -654,8 +653,6 @@ def _load_login_guard_config() -> dict[str, object]:
                 config[name] = _settings_int(raw, int(default), int(minimum), int(maximum))
             else:
                 config[name] = env_int(env_name, int(default), int(minimum), int(maximum))
-    if not config["enabled"]:
-        config["captcha_enabled"] = False
     return config
 
 
@@ -680,8 +677,6 @@ def login_guard_defaults() -> dict[str, object]:
             defaults[name] = env_bool(env_name, bool(default))
         else:
             defaults[name] = env_int(env_name, int(default), int(minimum), int(maximum))
-    if not defaults["enabled"]:
-        defaults["captcha_enabled"] = False
     return defaults
 
 
@@ -716,14 +711,21 @@ def normalize_login_guard_config(payload: object, base: dict[str, object] | None
     # 递增步长不设限：超过「上限 - 首题」时阶梯一步到顶，这是合法配置。
     if int(config["captcha_bits_base"]) > int(config["captcha_bits_max"]):
         raise ValueError("invalid_login_guard_difficulty")
-    if not config["enabled"]:
-        config["captcha_enabled"] = False
+    if config["enabled"] and config["captcha_enabled"] and config["captcha_after_failures"] >= config["lockout_threshold"]:
+        raise ValueError("captcha_after_failures must be below lockout_threshold")
     return config
 
 
 def save_login_guard_config(payload: object) -> dict[str, object]:
-    config = normalize_login_guard_config(payload)
-    storage.set_settings({LOGIN_GUARD_FIELDS[name][0]: _config_storage_value(value) for name, value in config.items()})
+    if isinstance(payload, dict) and len(payload) == 1 and payload.get("reset") is True:
+        normalize_login_guard_config({}, base=login_guard_defaults())
+        storage.delete_settings(LOGIN_GUARD_SETTING_KEYS)
+    else:
+        config = normalize_login_guard_config(payload)
+        storage.set_settings({
+            LOGIN_GUARD_FIELDS[name][0]: _config_storage_value(config[name])
+            for name, value in payload.items() if value is not None
+        })
     return refresh_login_guard_config()
 
 
@@ -1008,21 +1010,15 @@ def clear_login_rate_limits() -> None:
 
 _LOGIN_GUARD_PERSISTENCE = False
 _LOGIN_GUARD_PERSIST_THREAD: threading.Thread | None = None
-_LOGIN_GUARD_PERSIST_QUEUE: "queue.Queue[None] | None" = None
+_PERSIST_PENDING = threading.Event()
+_PERSIST_STOP = threading.Event()
 
 
 def _persist_worker() -> None:
-    while True:
-        try:
-            _LOGIN_GUARD_PERSIST_QUEUE.get()
-        except Exception:  # pragma: no cover - queue teardown
-            return
-        # 合并同一批内多次变更，只写最终状态。
-        while not _LOGIN_GUARD_PERSIST_QUEUE.empty():
-            try:
-                _LOGIN_GUARD_PERSIST_QUEUE.get_nowait()
-            except Exception:
-                break
+    # An Event coalesces bursts into one snapshot without an unbounded drain loop.
+    while _PERSIST_PENDING.wait():
+        _PERSIST_PENDING.clear()
+        stopping = _PERSIST_STOP.is_set()
         try:
             with _LOGIN_RATE_LIMIT_LOCK:
                 failures = {key: list(entries) for key, entries in _LOGIN_FAILURES.items()}
@@ -1030,14 +1026,33 @@ def _persist_worker() -> None:
             storage.save_login_guard_state(failures, lockouts)
         except Exception:
             log.warning("LOGIN_GUARD_PERSIST_FAILED", exc_info=True)
+        if stopping:
+            return
 
 
 def _schedule_login_guard_persist() -> None:
-    global _LOGIN_GUARD_PERSIST_THREAD
-    if not _LOGIN_GUARD_PERSISTENCE or _LOGIN_GUARD_PERSIST_QUEUE is None:
+    if _LOGIN_GUARD_PERSISTENCE:
+        _PERSIST_PENDING.set()
+
+
+def stop_login_guard_persistence() -> None:
+    global _LOGIN_GUARD_PERSISTENCE, _LOGIN_GUARD_PERSIST_THREAD
+    thread = _LOGIN_GUARD_PERSIST_THREAD
+    if thread is None:
         return
-    if _LOGIN_GUARD_PERSIST_QUEUE.empty():
-        _LOGIN_GUARD_PERSIST_QUEUE.put(None)
+    _PERSIST_STOP.set()
+    _PERSIST_PENDING.set()
+    thread.join(timeout=5)
+    if thread.is_alive():
+        log.error("LOGIN_GUARD_STOP_TIMEOUT")
+        return
+    _LOGIN_GUARD_PERSIST_THREAD = None
+    _LOGIN_GUARD_PERSISTENCE = False
+    with _LOGIN_RATE_LIMIT_LOCK:
+        _LOGIN_FAILURES.clear()
+        _LOGIN_LOCKOUTS.clear()
+        _LOGIN_LOCKOUT_USERS.clear()
+        _LOGIN_STATE_RECENCY.clear()
 
 
 def enable_login_guard_persistence() -> None:
@@ -1046,7 +1061,8 @@ def enable_login_guard_persistence() -> None:
     if _LOGIN_GUARD_PERSISTENCE:
         return
     _LOGIN_GUARD_PERSISTENCE = True
-    _LOGIN_GUARD_PERSIST_QUEUE = queue.Queue()
+    _PERSIST_STOP.clear()
+    _PERSIST_PENDING.clear()
     try:
         loaded = storage.load_login_guard_state()
     except Exception:
@@ -1144,21 +1160,20 @@ def login_guard_snapshot() -> dict:
         "config": login_guard_config(),
         "defaults": login_guard_defaults(),
         "overridden": _login_guard_overridden_fields(),
+        "deployment_configured": any(_read_env_str(field[1]) for field in LOGIN_GUARD_FIELDS.values()),
         "persisted": _LOGIN_GUARD_PERSISTENCE,
     }
 
 
 def _login_guard_overridden_fields() -> list[str]:
-    """Fields whose stored value differs from the env/default value."""
+    """Stored fields override deployment settings even when values happen to match."""
     stored = {}
     try:
         stored = storage.get_settings(list(LOGIN_GUARD_SETTING_KEYS))
     except Exception:  # pragma: no cover - storage unavailable
         stored = {}
-    defaults = login_guard_defaults()
-    effective = login_guard_config()
     return [
         name
         for name in LOGIN_GUARD_FIELDS
-        if str(stored.get(LOGIN_GUARD_FIELDS[name][0]) or "").strip() and effective[name] != defaults[name]
+        if str(stored.get(LOGIN_GUARD_FIELDS[name][0]) or "").strip()
     ]

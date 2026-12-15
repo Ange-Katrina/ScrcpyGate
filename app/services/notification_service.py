@@ -42,6 +42,11 @@ def _create(username: str, kind: str, *, severity: str, data: dict, dedupe_key: 
         return False
 
 
+def notify_login_change(username: str, *, network: bool, device: bool) -> bool:
+    return _create(username, "login_environment_changed", severity="warning",
+                   data={"network": network, "device": device})
+
+
 def notify_account_updated(username: str, *, actor: str, changed: list[str]) -> bool:
     """管理员改了你的账户（密码/角色/启用/到期）。"""
     return _create(
@@ -95,6 +100,7 @@ def notify_device_unavailable(username: str, *, device_name: str) -> bool:
 
 
 __all__ = [
+    "notify_login_change",
     "notify_account_updated",
     "notify_device_unavailable",
     "notify_permission_changed",

@@ -490,9 +490,18 @@ docker exec -e SCRCPYGATE_SHOW_GENERATED_PASSWORD=true scrcpygate python -m app.
 
 ## 配置
 
+可选 [YAML 示例](config.example.yaml) 与 [运行参数速查表](docs/deployment/configuration.zh.md#运行参数)。
+
+升级前用 `python -m app.deployment check` 检查配置。登录策略、公告和部署诊断位于全局运行设置。详见 [容器检查与密钥挂载](docs/deployment/configuration.zh.md#启动前检查)。
+
+管理员打开 **画质与传输 → 运行设置**（`/quality#runtime`），选择全局或单台设备。保存后写入 SQLite。点击某项的「继承」再保存即可移除覆盖。设备编码参数优先于全局设置，全局设置优先于环境变量、可选 YAML 和内置默认值。最终目标码率仍受用户请求、设备上限、全局上限和 10 Mbps 应用限制约束。
+
+编码器设置在下次投屏启动时生效，队列和并发限制用于新连接，ADB 设置在下一轮检测使用，应用日志动态重载。保存不会主动重启共享视频流。旧版 `.env` 仍可用，端口、挂载、访问边界和密钥继续由部署端管理。运行设置保存在业务数据库中，备份时请包含数据库；现有界面设置导出不包含这些参数。
+
 `.env.example` 是**可选的覆盖模板**，不要求逐项填写。未设置的应用参数使用代码默认值；
 宿主端口映射、数据目录和发布镜像等部署层值由 Compose 或脚本处理。
-模板中的源码构建参数只用于 `compose.build.yaml` 和显式 `--build-from-source`。
+源码构建和宿主网络模式都继承同目录的 `compose.yaml`，请保留主文件。常规设置写入项目 `.env` 即可。
+Compose 继续为容器指定 `VIDEO_QUEUE_SOFT_LIMIT=0` 和 `MAX_VIDEO_CONNECTIONS_PER_USER=4`，直接运行 Python 时默认分别为 8 和 12。
 
 完整的分层说明、反向代理最小配置和高级变量见
 [配置说明](docs/deployment/configuration.zh.md)。
@@ -505,13 +514,16 @@ docker exec -e SCRCPYGATE_SHOW_GENERATED_PASSWORD=true scrcpygate python -m app.
 | 网络 | `WEB_SCRCPY_BIND`、`WEB_SCRCPY_PORT`、`WEB_SCRCPY_DATA_HOST`、`PUBLIC_BASE_URL`、`ALLOWED_HOSTS`、`ALLOWED_ORIGINS`、`TRUST_PROXY`、`TRUSTED_PROXY_IPS` |
 | 会话与登录防护 | `SESSION_COOKIE_SECURE`、`MIN_PASSWORD_LENGTH`、`LOGIN_RATE_LIMIT_*`、`LOGIN_CAPTCHA_*` |
 | ADB 与设备 | `ADB_AUTOCONNECT`、`ADB_PATH`、`ADB_SERVER_SOCKET`、`ADB_HEARTBEAT_INTERVAL`、`ADB_ROTATION_RESTART_FALLBACK`、`ADB_ROTATION_POLL_INTERVAL`、`ADB_CONNECT_TIMEOUT` |
-| 流媒体 | `SCRCPY_STREAM_MODE`、`SCRCPY_SERVER_LOG_LEVEL`、`SCRCPY_I_FRAME_INTERVAL`、`VIDEO_QUEUE_*`、`SCRCPY_RAW_*` |
+| 流媒体 | `SCRCPY_STREAM_MODE`、`SCRCPY_SERVER_LOG_LEVEL`、`SCRCPY_I_FRAME_INTERVAL`、`SCRCPY_BITRATE_MODE`、`VIDEO_QUEUE_*`、`SCRCPY_RAW_*` |
 | 日志与审计 | `LOG_*`、`AUDIT_*`、`VIEWER_WATCH_RETENTION_DAYS` |
 | ALAS（可选） | `ALAS_EMBED_ORIGIN`、`ALAS_ALLOWED_HOSTS`、`ALAS_ALLOWED_CIDRS`、`ALAS_POLICY_*`、`ALAS_TOKEN_*`、`ALAS_HEALTH_CHECK_*` |
 | 通知推送（可选） | `NOTIFICATION_ALLOWED_HOSTS`（允许访问的私有主机名或 IP） |
 | 镜像与构建 | `SCRCPYGATE_IMAGE`、`PYTHON_IMAGE`、`PIP_INDEX_URL` |
 
-- `SCRCPYGATE_IMAGE` 决定跑哪个镜像：留空 = 本地构建的 `scrcpygate:local`；发布时钉不可变引用
+- 默认开启 `SCRCPY_CODEC_PROBE=1`。ADB 上线后临时推送探测器，查询默认 H.264 编码器并清理临时文件。关闭 ADB 自动连接时，首次投屏或手动检测连接才运行探测。设备详情的「检测连接」可强制刷新，结果用于下一次起流。
+- `SCRCPY_BITRATE_MODE=auto` 沿用设备默认策略。设置 `vbr` 或 `cbr` 后，只有声明支持的设备才会收到该参数。探测关闭或失败时使用默认编码器和自动模式。目标码率受设备声明范围和 10 Mbps 全局上限约束，无法保证瞬时网络带宽。详见[探测器说明](app/codec/README.md)。
+- 工作台胶囊显示接收帧率和目标 / 接收码率。悬停可查看最近 5 秒的接收均值。统计仅包含视频载荷，静止画面读数可能降至零。
+- `SCRCPYGATE_IMAGE` 决定跑哪个镜像：留空时主配置使用 `ghcr.io/ange-katrina/scrcpygate:dev`，源码构建使用 `scrcpygate:local`；发布时钉不可变引用
   `ghcr.io/<owner>/scrcpygate@sha256:<digest>`。
 - 网络慢时构建前设置 `PIP_INDEX_URL` 指向就近的 PyPI 镜像。
 - 正常转屏由 scrcpy 原生处理。仅在设备编码器无法跟随转屏时，设置
