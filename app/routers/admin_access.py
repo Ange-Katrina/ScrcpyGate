@@ -14,7 +14,7 @@ from ..booleans import InvalidBooleanValue, parse_bool_strict
 from ..devices import address_error, device_name_error, devices_payload
 from ..http_helpers import parse_body, public_error_detail
 from ..mirror_manager import manager
-from ..mirror_runtime import acquire_control_lock
+from ..mirror_runtime import acquire_control_lock, invalidate_control_epoch
 from ..services.alas_service import admin_alas_permissions_payload
 from ..services.alas_push import clear_unbound_configs, sync_user_bindings
 from ..services.audit_service import audit_request
@@ -546,9 +546,7 @@ async def admin_set_permission(request: Request):
     if not enabled:
         can_view = False
         can_control = False
-    # 撤销控制权限同样要断开该设备上的既有连接：镜像控制只在握手时校验
-    # can_control，锁层（storage.acquire_lock/renew_lock）只校验账户状态，
-    # 不断开的话被撤销的用户还能继续发输入、继续续租控制锁。
+    # Invalidate cached leases and close connections after a permission downgrade.
     permissions_before = await asyncio.to_thread(storage.list_permissions)
     previous = next(
         (
@@ -563,6 +561,8 @@ async def admin_set_permission(request: Request):
         await asyncio.to_thread(storage.set_permission, username, device_id, can_view, can_control)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=public_error_detail(exc)) from exc
+    if not can_control or not can_view:
+        await asyncio.to_thread(invalidate_control_epoch, device_id)
     gateway_contexts_revoked = alas_gateway.revoke_device_contexts(device_id, username)
     connections_revoked = 0
     target_user = await asyncio.to_thread(storage.get_user, username)
@@ -651,9 +651,9 @@ async def admin_replace_user_permissions(username: str, request: Request):
             # 与单条绑定接口同一套规范化：否则可以写入 "Alas.json"/".."/"a/b" 这类名字，
             # 之后删除通路 sanitize 后会「报成功却没删」或删掉另一条同名配置。
             for row in normalized_alas:
-                if isinstance(row, dict) and row.get("config_name"):
+                if isinstance(row, dict) and (row.get("config_name") or row.get("configName")):
                     try:
-                        row["config_name"] = alas.sanitize_config_name(row["config_name"])
+                        row["config_name"] = alas.sanitize_config_name(row.get("config_name") or row.get("configName"))
                     except ValueError as exc:
                         raise HTTPException(
                             status_code=400,
@@ -669,6 +669,24 @@ async def admin_replace_user_permissions(username: str, request: Request):
         status = 409 if str(exc) == "device_view_permission_required" else 400
         raise HTTPException(status_code=status, detail=public_error_detail(exc)) from exc
     current_rows = await asyncio.to_thread(storage.list_permissions)
+    current_view_devices = {
+        str(row["device_id"])
+        for row in current_rows
+        if str(row.get("username") or "") == target and bool(row.get("can_view"))
+    }
+    current_control_devices = {
+        str(row["device_id"])
+        for row in current_rows
+        if str(row.get("username") or "") == target and bool(row.get("can_control"))
+    }
+    gateway_contexts_revoked = alas_gateway.revoke_user_contexts(target)
+    revoked_devices = (previous_view_devices - current_view_devices) | (
+        previous_control_devices - current_control_devices
+    )
+    connections_revoked = 0
+    for device_id in revoked_devices:
+        await asyncio.to_thread(invalidate_control_epoch, device_id)
+        connections_revoked += await account_connections.close_device_connections(target, device_id)
     push_setup = None
     push_cleanup = None
     if alas_submitted:
@@ -681,23 +699,6 @@ async def admin_replace_user_permissions(username: str, request: Request):
         new_names = sorted(current_alas_names - previous_alas_names)
         if new_names:
             push_setup = await asyncio.to_thread(sync_user_bindings, target, new_names)
-    current_view_devices = {
-        str(row["device_id"])
-        for row in current_rows
-        if str(row.get("username") or "") == target and bool(row.get("can_view"))
-    }
-    current_control_devices = {
-        str(row["device_id"])
-        for row in current_rows
-        if str(row.get("username") or "") == target and bool(row.get("can_control"))
-    }
-    # 查看或控制任一被撤销都要断开该设备上的既有连接（控制权限只在握手时校验）。
-    revoked_devices = (previous_view_devices - current_view_devices) | (
-        previous_control_devices - current_control_devices
-    )
-    connections_revoked = 0
-    for device_id in revoked_devices:
-        connections_revoked += await account_connections.close_device_connections(target, device_id)
     target_user = await asyncio.to_thread(storage.get_user, target)
     if target_user and target_user["role"] != "admin" and target != admin["username"]:
         await asyncio.to_thread(
@@ -708,7 +709,6 @@ async def admin_replace_user_permissions(username: str, request: Request):
             detail=f"{len(current_view_devices)} 台设备",
             revoked=bool(revoked_devices),
         )
-    gateway_contexts_revoked = alas_gateway.revoke_user_contexts(target)
     audit_request(
         request,
         admin,

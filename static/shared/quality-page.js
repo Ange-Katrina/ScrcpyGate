@@ -37,11 +37,12 @@
        var CUSTOM_PRESETS = [];
 
        function defaultParams() {
-         return { resMode: '', customW: '', customH: '', customChecked: false, fps: '', bitrate: '', maxRes: '', h264: false, rawV2: false, protoAvail: false, legacyAvail: false, defaultMode: '', fullscreenQuality: '', idleStopMin: '', idleStopUnit: 'min', sessionLimitH: '', sessionLimitUnit: 'h', viewerHiddenStopEnabled: true, viewerHiddenStopMin: 5, viewerBlurStopEnabled: false, viewerBlurStopMin: 5, viewerStopSettingsSynced: false };
+         return { resMode: '', customW: '', customH: '', customChecked: false, fps: '', bitrate: '', maxRes: '', h264: false, rawV2: false, protoAvail: false, legacyAvail: false, defaultMode: '', fullscreenQuality: '', sessionLimitH: '', sessionLimitUnit: 'h', viewerHiddenStopEnabled: true, viewerHiddenStopMin: 5, viewerBlurStopEnabled: false, viewerBlurStopMin: 10, viewerStopSettingsSynced: false };
        }
       function clone(o) { return JSON.parse(JSON.stringify(o)); }
 
       var baseline = defaultParams();
+      var policyFields = ['viewer_idle_minutes','control_idle_minutes','viewer_warning_seconds','viewer_grid_idle_enabled','disconnect_seconds','unwatched_seconds'];
       var current = defaultParams();
        var selectedPresetId = null;
       // 卡片上"选中预览"的预设：只影响高亮与徽标，不改表单、不进待保存变更。
@@ -655,34 +656,18 @@
         syncDefaultModeOptions();
         syncModeCards();
         $('sel-fullscreen').value = current.fullscreenQuality;
-        $('inp-idle-stop').value = current.idleStopMin;
-        $('sel-idle-unit').value = current.idleStopUnit;
         $('inp-session-limit').value = current.sessionLimitH;
         $('sel-session-unit').value = current.sessionLimitUnit;
         $('chk-viewer-hidden-stop').checked = !!current.viewerHiddenStopEnabled;
         $('inp-viewer-hidden-stop').value = current.viewerHiddenStopMin;
         $('chk-viewer-blur-stop').checked = !!current.viewerBlurStopEnabled;
         $('inp-viewer-blur-stop').value = current.viewerBlurStopMin;
-        $('chk-viewer-stop-sync').checked = !!current.viewerStopSettingsSynced;
-        syncViewerStopControls();
+        policyFields.forEach(function (key) {
+          var input=$(key);
+          if(input.type==='checkbox') input.checked=current[key];
+          else input.value=current[key];
+        });
         syncEmergencyReadonly();
-      }
-
-      function syncViewerStopControls() {
-        var synced = !!current.viewerStopSettingsSynced;
-        var blurEnabled = $('chk-viewer-blur-stop');
-        var blurMinutes = $('inp-viewer-blur-stop');
-        var follow = $('viewer-blur-stop-follow');
-        if (synced) {
-          if (blurEnabled) blurEnabled.checked = !!current.viewerHiddenStopEnabled;
-          if (blurMinutes) blurMinutes.value = current.viewerHiddenStopMin;
-        }
-        if (blurEnabled) blurEnabled.disabled = synced;
-        if (blurMinutes) {
-          blurMinutes.disabled = synced;
-          blurMinutes.setAttribute('aria-readonly', synced ? 'true' : 'false');
-        }
-        if (follow) follow.hidden = !synced;
       }
 
       function syncModeCards() {
@@ -766,13 +751,11 @@
         if (!!baseline.legacyAvail !== !!current.legacyAvail) { push('legacy 备用模式', baseline.legacyAvail ? '启用' : '停用', current.legacyAvail ? '启用' : '停用'); }
         if (baseline.defaultMode !== current.defaultMode) { push('默认传输模式', baseline.defaultMode, current.defaultMode); }
         if (baseline.fullscreenQuality !== current.fullscreenQuality) { push('全屏默认画质', baseline.fullscreenQuality, current.fullscreenQuality); }
-        function fmtIdle(p) { var v = Number(p.idleStopMin); return v === 0 ? '仅 5 秒重连宽限' : (String(p.idleStopMin) + ' 分钟'); }
         function fmtSession(p) {
           var v = Number(p.sessionLimitH);
           if (v === 0) return '不限制';
           return p.sessionLimitUnit === 'min' ? String(p.sessionLimitH) + ' 分钟' : String(p.sessionLimitH) + ' 小时';
         }
-        if (String(baseline.idleStopMin) !== String(current.idleStopMin) || baseline.idleStopUnit !== current.idleStopUnit) { push('无观看端自动停止', fmtIdle(baseline), fmtIdle(current)); }
         if (String(baseline.sessionLimitH) !== String(current.sessionLimitH) || baseline.sessionLimitUnit !== current.sessionLimitUnit) { push('连续投屏时间上限', fmtSession(baseline), fmtSession(current)); }
         if (!!baseline.viewerHiddenStopEnabled !== !!current.viewerHiddenStopEnabled || String(baseline.viewerHiddenStopMin) !== String(current.viewerHiddenStopMin)) {
           push('切换标签页后停止观看', (baseline.viewerHiddenStopEnabled ? '启用' : '停用') + ' · ' + baseline.viewerHiddenStopMin + ' 分钟', (current.viewerHiddenStopEnabled ? '启用' : '停用') + ' · ' + current.viewerHiddenStopMin + ' 分钟');
@@ -780,9 +763,11 @@
         if (!!baseline.viewerBlurStopEnabled !== !!current.viewerBlurStopEnabled || String(baseline.viewerBlurStopMin) !== String(current.viewerBlurStopMin)) {
           push('窗口失去焦点后停止观看', (baseline.viewerBlurStopEnabled ? '启用' : '停用') + ' · ' + baseline.viewerBlurStopMin + ' 分钟', (current.viewerBlurStopEnabled ? '启用' : '停用') + ' · ' + current.viewerBlurStopMin + ' 分钟');
         }
-        if (!!baseline.viewerStopSettingsSynced !== !!current.viewerStopSettingsSynced) {
-          push('同步两个停止设置', baseline.viewerStopSettingsSynced ? '开启' : '关闭', current.viewerStopSettingsSynced ? '开启' : '关闭');
-        }
+        policyFields.forEach(function (key) {
+          var input=$(key);
+          var format=function (v) { return input.type==='checkbox' ? (v?'开启':'关闭') : v+' '+input.nextElementSibling.textContent; };
+          if (current[key] !== baseline[key]) push(input.labels[0].textContent, format(baseline[key]), format(current[key]));
+        });
         if (hasUQChanges()) {
           if (userQuality.default_preset !== baselineUQ.default_preset) {
             push('普通用户默认预设', presetDisplayName(baselineUQ.default_preset) || '应急兼容', presetDisplayName(userQuality.default_preset) || '应急兼容');
@@ -852,8 +837,9 @@
         if (!(fps >= 15 && fps <= 240)) { setRowError('row-fps'); ok = false; }
         var br = parseFloat(current.bitrate);
         if (!(br >= videoBitRateMinMbps && br <= videoBitRateMaxMbps() && !$('inp-bitrate').validity.stepMismatch)) { setRowError('row-bitrate'); ok = false; }
-        var idle = parseFloat(current.idleStopMin);
-        if (!(idle >= 0 && idle <= 1440 && Math.floor(idle) === idle)) { setRowError('row-idle-stop'); ok = false; }
+        policyFields.forEach(function (key) {
+          if(!$(key).validity.valid) { setRowError('row-'+key); ok=false; }
+        });
         var sl = parseFloat(current.sessionLimitH);
         if (current.sessionLimitUnit === 'min') {
           if (!(sl >= 0 && sl <= 10080 && Math.floor(sl) === sl)) { setRowError('row-session-limit'); ok = false; }
@@ -973,39 +959,28 @@
           openModal('modal-transport');
         });
         $('sel-fullscreen').addEventListener('change', function () { current.fullscreenQuality = this.value; onManualEdit(); });
-        $('inp-idle-stop').addEventListener('input', function () { current.idleStopMin = this.value; onManualEdit(); });
-        $('sel-idle-unit').addEventListener('change', function () { current.idleStopUnit = this.value; onManualEdit(); });
+        policyFields.forEach(function (key) {
+          $(key).addEventListener('input', function () {
+            current[key]=this.type==='checkbox'?this.checked:this.valueAsNumber;
+            onManualEdit();
+          });
+        });
         $('inp-session-limit').addEventListener('input', function () { current.sessionLimitH = this.value; onManualEdit(); });
         $('sel-session-unit').addEventListener('change', function () { current.sessionLimitUnit = this.value; onManualEdit(); });
         $('chk-viewer-hidden-stop').addEventListener('change', function () {
           current.viewerHiddenStopEnabled = this.checked;
-          if (current.viewerStopSettingsSynced) current.viewerBlurStopEnabled = this.checked;
-          syncViewerStopControls();
           onManualEdit();
         });
         $('inp-viewer-hidden-stop').addEventListener('input', function () {
           current.viewerHiddenStopMin = this.value;
-          if (current.viewerStopSettingsSynced) current.viewerBlurStopMin = this.value;
-          syncViewerStopControls();
           onManualEdit();
         });
         $('chk-viewer-blur-stop').addEventListener('change', function () {
-          if (current.viewerStopSettingsSynced) return;
           current.viewerBlurStopEnabled = this.checked;
           onManualEdit();
         });
         $('inp-viewer-blur-stop').addEventListener('input', function () {
-          if (current.viewerStopSettingsSynced) return;
           current.viewerBlurStopMin = this.value;
-          onManualEdit();
-        });
-        $('chk-viewer-stop-sync').addEventListener('change', function () {
-          current.viewerStopSettingsSynced = this.checked;
-          if (this.checked) {
-            current.viewerBlurStopEnabled = !!current.viewerHiddenStopEnabled;
-            current.viewerBlurStopMin = current.viewerHiddenStopMin;
-          }
-          syncViewerStopControls();
           onManualEdit();
         });
       }

@@ -353,8 +353,6 @@ async def alas_embed_proxy(request: Request, path: str = ""):
         config_name=requested_config,
         device_id=device_id,
     )
-    if not binding and user.get("role") != "admin" and device_id is None:
-        binding = await asyncio.to_thread(alas_binding_for_user, user)
     readonly_static_request = embed_policy.is_readonly_static_request(request.method, path)
     missing_device_context = bool(
         user.get("role") != "admin"
@@ -512,8 +510,6 @@ async def alas_embed_websocket(websocket: WebSocket, path: str = ""):
         config_name=requested_config,
         device_id=device_id,
     )
-    if not binding and user.get("role") != "admin" and device_id is None:
-        binding = await asyncio.to_thread(alas_binding_for_user, user)
     missing_device_context = bool(
         user.get("role") != "admin"
         and binding

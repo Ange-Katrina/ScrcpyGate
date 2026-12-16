@@ -974,8 +974,6 @@ html, body { margin:0; height:100%; }
     .viewer-stop-check input:not(.sg-switch-input) { width:17px; height:17px; margin:0; accent-color:var(--admin-brand); flex:0 0 auto; }
     .viewer-stop-check input:focus-visible { outline:2px solid var(--admin-brand); outline-offset:3px; }
     .viewer-stop-control .num-control { width:78px; }
-    .viewer-stop-follow { color:var(--admin-muted); font-size:11px; white-space:nowrap; }
-    .viewer-stop-follow[hidden] { display:none; }
     .viewer-stop-control input:disabled, .viewer-stop-control input[readonly] { cursor:not-allowed; opacity:.62; }
     .param-field-error { grid-column:2; display:none; align-items:center; gap:5px; margin-top:5px; font-size:11px; color:var(--btn-cut); }
     .param-field-error [data-lucide], .param-field-error.lucide { width:12px; height:12px; flex:0 0 auto; }

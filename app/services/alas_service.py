@@ -192,7 +192,10 @@ def _alas_binding_accessible(user: dict, binding: dict) -> bool:
     if user.get("role") == "admin":
         return True
     device_id = str(binding.get("device_id") or "").strip()
-    return bool(device_id and storage.user_can(user["username"], device_id, "view"))
+    return bool(
+        device_id and binding.get("username") == user["username"]
+        and storage.user_can(user["username"], device_id, "view")
+    )
 
 
 def alas_binding_for_user(

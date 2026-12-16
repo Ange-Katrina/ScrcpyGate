@@ -315,9 +315,17 @@ def _control_device_lock(device_id: str) -> threading.Lock:
         return _control_device_locks.setdefault(device_id, threading.Lock())
 
 
-def acquire_control_lock(device_id: str, username: str, client_id: str, *, force: bool = False) -> tuple[dict[str, Any], int]:
+def invalidate_control_epoch(device_id: str) -> None:
+    """Require existing control connections to revalidate before dispatching more input."""
+    with _control_device_lock(device_id), _control_epoch_lock:
+        _bump_control_lock_epoch(device_id)
+
+
+def acquire_control_lock(
+    device_id: str, username: str, client_id: str, *, force: bool = False, only_if_free: bool = False,
+) -> tuple[dict[str, Any], int]:
     with _control_device_lock(device_id):
-        result = storage.acquire_lock(device_id, username, client_id, force=force)
+        result = storage.acquire_lock(device_id, username, client_id, force=force, only_if_free=only_if_free)
         with _control_epoch_lock:
             epoch = _bump_control_lock_epoch(device_id) if result.get("ok") else _control_lock_epochs.get(device_id, 0)
         return result, epoch
@@ -385,6 +393,7 @@ class ClientSession:
     browser_id: str = ""
     # 宫格观看端：宫格一路多端混进单画面的记录里只会互相干扰，因此不参与投屏记录。
     grid_view: bool = False
+    linked_control_id: str = ""
     connected_at: int = field(default_factory=lambda: int(time.time()))
     queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=rt.get("VIDEO_QUEUE_MAXSIZE", VIDEO_QUEUE_MAXSIZE)))
     queue_max_bytes: int = field(default_factory=lambda: rt.get("VIDEO_QUEUE_MAX_BYTES", VIDEO_QUEUE_MAX_BYTES))
@@ -432,6 +441,7 @@ class ClientSession:
             return True
         except asyncio.QueueFull:
             self.clear_queue()
+            self.needs_keyframe = True
             try:
                 self.queue.put_nowait(notice)
                 return True
@@ -575,6 +585,9 @@ class MirrorSession:
         # startup does not have to wait for the next encoder IDR.  The stream
         # can produce its first keyframe before the HTTP start request returns.
         self._latest_raw_keyframe: bytes | None = None
+        # References only, shared by all viewers. None means an incomplete chain.
+        self._raw_tail: list[bytes] | None = None
+        self._raw_tail_bytes = 0
         self._latest_legacy_keyframe: tuple[bytes, bytes] | None = None
         self.encoder = None
         self.video_options = settings_to_video_options(storage.get_settings())
@@ -584,6 +597,7 @@ class MirrorSession:
         self.stream_health = "idle"
         self.last_keyframe_at: int | None = None
         self.stream_started_at: int | None = None
+        self.disconnect_delay: float | None = None
         self.last_client_left_at: float | None = None
         # 本次拉流成功时刻（monotonic）：供连续投屏时间上限强制停止使用。
         self.started_at: float | None = None
@@ -609,6 +623,7 @@ class MirrorSession:
 
     def _advance_video_generation(self) -> int:
         with self._video_generation_lock:
+            self._clear_join_cache()
             self._video_generation += 1
             return self._video_generation
 
@@ -1349,6 +1364,12 @@ class MirrorSession:
             }
         )
 
+    def _clear_join_cache(self) -> None:
+        self._latest_raw_keyframe = None
+        self._raw_tail = None
+        self._raw_tail_bytes = 0
+        self._latest_legacy_keyframe = None
+
     def _reset_video_state(self, mode: str) -> None:
         self.video_parser = H264AnnexBParser()
         self.video_assembler = H264AccessUnitAssembler() if mode == "raw" else None
@@ -1368,8 +1389,6 @@ class MirrorSession:
         self.startup_timings = {}
         self._video_width = 0
         self._video_height = 0
-        self._latest_raw_keyframe = None
-        self._latest_legacy_keyframe = None
         generation = self._advance_video_generation()
         self._last_video_reset_at = 0.0
         if self._video_reset_task and not self._video_reset_task.done():
@@ -1404,7 +1423,7 @@ class MirrorSession:
         if scpy:
             await self._stop_scrcpy_bounded(scpy, "start_failure")
 
-    async def _stop_locked(self) -> bool:
+    async def _stop_locked(self, reason: str = "stream stopped by administrator") -> bool:
         await self._await_transport_cleanup_bounded("stop")
         log.info("MIRROR_STOP device=%s mode=%s", self.device_id, self.effective_stream_mode)
         self._advance_video_generation()
@@ -1425,14 +1444,14 @@ class MirrorSession:
         release_control_lock(self.device_id, "", force=True)
         with self._clients_lock:
             for client in self.clients.values():
-                client.terminate(4410, "stream stopped by administrator")
+                client.terminate(4410, reason)
                 client.needs_keyframe = True
         return True
 
-    async def stop(self) -> bool:
+    async def stop(self, reason: str = "stream stopped by administrator") -> bool:
         async with self._lock:
             self._cancel_record_session("stream_stopped")
-            return await self._stop_locked()
+            return await self._stop_locked(reason)
 
     async def stop_if_no_clients(self) -> bool:
         async with self._lock:
@@ -1674,8 +1693,25 @@ class MirrorSession:
         if stream_mode == "legacy" and cached_legacy:
             return client.recover_with_legacy_keyframe(cached_legacy[0], cached_legacy[1])
         if stream_mode != "legacy" and cached_raw:
-            return client.recover_with_raw_keyframe(cached_raw)
+            if self._raw_tail is not None and client.recover_with_raw_keyframe(cached_raw):
+                self._replay_raw_tail(client)
+                return not client.needs_keyframe
         return False
+
+    def _replay_raw_tail(self, client: ClientSession) -> None:
+        # Called on the publisher event loop immediately after queuing the IDR.
+        # Leave headroom for live frames while the socket sends its hello.
+        tail = self._raw_tail
+        if (
+            tail is None
+            or client.queue.qsize() + len(tail) >= client.soft_limit()
+            or client.queue_bytes + self._raw_tail_bytes > client.queue_max_bytes
+        ):
+            # Keep the preview, then resume only at the next independent frame.
+            client.needs_keyframe = True
+            return
+        for packet in tail:
+            client.push_access_unit(packet)
 
     def publish_access_unit(
         self,
@@ -1719,6 +1755,8 @@ class MirrorSession:
                 )
             )
         except ValueError as exc:
+            self._raw_tail = None
+            self._raw_tail_bytes = 0
             self.stream_health = "invalid_h264"
             self.last_error = str(exc)
             log.warning("VIDEO_RAW_V2_PACKET_DROP device=%s error=%s bytes=%s", self.device_id, exc, len(payload))
@@ -1728,7 +1766,20 @@ class MirrorSession:
             # sequence and config generation remain consistent for a viewer
             # joining after this frame was produced.
             self._latest_raw_keyframe = packet
+            self._raw_tail = []
+            self._raw_tail_bytes = 0
             self._startup_signal.set()
+        elif discontinuity or contains_config or keyframe:
+            self._clear_join_cache()
+        elif self._raw_tail is not None:
+            # Bound replay latency and per-device retention independently of the
+            # number of viewers. Never replay a partial chain of reference frames.
+            if len(self._raw_tail) >= 16 or self._raw_tail_bytes + len(packet) > 2 * 1024 * 1024:
+                self._raw_tail = None
+                self._raw_tail_bytes = 0
+            else:
+                self._raw_tail.append(packet)
+                self._raw_tail_bytes += len(packet)
         reset_needed = False
         with self._clients_lock:
             clients = list(self.clients.values())
@@ -1754,6 +1805,7 @@ class MirrorSession:
 
     def add_client(self, client: ClientSession) -> None:
         with self._clients_lock:
+            self.disconnect_delay = None
             self.clients[client.id] = client
             self.last_client_left_at = None
             client_count = len(self.clients)
@@ -1768,6 +1820,7 @@ class MirrorSession:
             if normalized and not self._consume_viewer_reservation_locked(normalized, client.username):
                 return False
             client.viewer_token = normalized
+            self.disconnect_delay = None
             self.clients[client.id] = client
             self.last_client_left_at = None
             client_count = len(self.clients)
@@ -1816,7 +1869,8 @@ class MirrorSession:
         if stream_mode == "legacy" and cached_legacy:
             client.push_frame(cached_legacy[0], keyframe=True, config=cached_legacy[1])
         elif stream_mode != "legacy" and cached_raw:
-            client.push_access_unit(cached_raw, keyframe=True)
+            if not client.push_access_unit(cached_raw, keyframe=True):
+                self._replay_raw_tail(client)
         log.info("VIDEO_CLIENT_WAIT_FRESH_KEYFRAME device=%s client=%s user=%s reason=%s", self.device_id, client.id, client.username, reason)
         if reset_allowed:
             self.schedule_video_reset(reason)
@@ -1888,6 +1942,7 @@ class MirrorSession:
     def remove_client(self, client_id: str) -> None:
         with self._clients_lock:
             self.clients.pop(client_id, None)
+            self.disconnect_delay = None
             self._purge_viewer_reservations_locked()
             if self.running and not self.clients and not self._viewer_reservations:
                 self.last_client_left_at = time.monotonic()
@@ -1909,10 +1964,13 @@ class MirrorSession:
                     if candidate.username == normalized_user and candidate.viewer_token == normalized_token:
                         return candidate.id, False
                 return "", bool(self.clients)
-            # Legacy callers may not know the WebSocket client id. Let the
-            # bounded wait below prove that the session has no viewers before
-            # stopping it; stop_if_no_clients() remains the final guard.
+            # An unidentified departure must not interrupt an attached viewer.
             return "", False
+
+    def has_other_viewers(self, departing: str) -> bool:
+        with self._clients_lock:
+            self._purge_viewer_reservations_locked()
+            return bool(self._viewer_reservations) or any(key != departing for key in self.clients)
 
     def has_client(self, client_id: str) -> bool:
         with self._clients_lock:

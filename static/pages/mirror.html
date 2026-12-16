@@ -113,8 +113,7 @@
         <span class="pill-block" id="pill-device"><span class="pill-label" id="mirror-device-label">设备连接</span><b id="mirror-device-name">未选择</b><i class="dot off" id="mirror-device-dot"></i><span id="mirror-device-status">等待数据</span></span>
         <span class="pill-sep"></span>
         <span class="pill-block" id="pill-viewers"><span class="pill-label" id="mirror-viewers-label">观看端</span><span class="pill-viewers" id="mirror-viewers-block"><i data-lucide="eye"></i><span id="mirror-viewers">—</span></span></span>
-        <span class="pill-sep" id="cd-sep" hidden></span>
-        <span class="pill-block" id="cd-block" hidden><span class="pill-label" id="cd-label">剩余</span><b class="cd-time" id="cd-time">45:00</b></span>
+
         <span class="pill-sep"></span>
         <span class="pill-block" id="pill-control"><span class="pill-label" id="mirror-control-label">控制权</span><span class="ctrl-state" id="ctrl-state"><i data-lucide="shield"></i>未加载</span></span>
         <span class="pill-sep" id="mirror-alas-sep" hidden></span>
@@ -189,9 +188,9 @@
         </div>
 
         <div class="countdown-banner" id="countdown-banner">
-          <span id="cd-banner-text">将在 5 分钟后停止观看</span>
-          <button type="button" id="extend-btn">延长 10 分钟</button>
-          <button type="button" class="cd-close" id="cd-close" aria-label="关闭提醒">×</button>
+          <span id="cd-banner-text"></span>
+          <button type="button" id="viewer-resume">继续观看</button>
+          <button type="button" id="viewer-stop-now">立即停止</button>
         </div>
       </section>
 

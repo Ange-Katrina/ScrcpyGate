@@ -677,7 +677,7 @@ def _denied_by_binding_action_permission(binding: dict, method: str, path: str, 
     action_text = str(path or "")
     has_run_action = _text_has_action_marker(action_text, RUN_ACTION_MARKERS) or _query_contains_action(query, RUN_ACTION_MARKERS)
     has_edit_action = _text_has_action_marker(action_text, EDIT_ACTION_MARKERS) or _query_contains_action(query, EDIT_ACTION_MARKERS)
-    if has_run_action and not binding.get("can_run", True):
+    if has_run_action and not binding.get("can_run", False):
         return "run permission denied"
     if has_edit_action and not binding.get("can_edit", False):
         return "edit permission denied"
@@ -800,10 +800,10 @@ def proxy_decision(user: dict, binding: dict | None, path: str, query: dict, met
 
     if body is not None and _body_denied_by_action_permission(
         body,
-        bool(binding.get("can_run", True)),
+        bool(binding.get("can_run", False)),
         bool(binding.get("can_edit", False)),
     ):
-        if not binding.get("can_run", True) and _message_contains_action(body, RUN_ACTION_MARKERS):
+        if not binding.get("can_run", False) and _message_contains_action(body, RUN_ACTION_MARKERS):
             reason = "run permission denied"
         else:
             reason = "edit permission denied"
@@ -818,7 +818,7 @@ def proxy_decision(user: dict, binding: dict | None, path: str, query: dict, met
         allowed=True,
         config_name=config_name,
         filtered=True,
-        can_run=bool(binding.get("can_run", True)),
+        can_run=bool(binding.get("can_run", False)),
         can_edit=bool(binding.get("can_edit", False)),
     )
 # Pure recursive JSON checks are owned by ``alas_policy_json``.  Keep the

@@ -86,13 +86,13 @@
         <div class="admin-content workspace-refined page-quality">
           <div class="page-heading">
             <h1>画质与传输</h1>
-            <p>画质档位、传输链路与会话策略</p>
+            <p>画质档位、传输链路与自动停止策略</p>
           </div>
 
           <div class="quality-segments sg-segments" role="tablist" aria-label="画质与传输分区">
             <button class="quality-seg sg-seg active" type="button" role="tab" id="seg-quality" data-seg="quality" aria-selected="true" aria-controls="seg-panel-quality"><i data-lucide="sliders-horizontal"></i><span>画质档位</span></button>
             <button class="quality-seg sg-seg" type="button" role="tab" id="seg-transport" data-seg="transport" aria-selected="false" aria-controls="seg-panel-transport" tabindex="-1"><i data-lucide="route"></i><span>传输链路</span></button>
-            <button class="quality-seg sg-seg" type="button" role="tab" id="seg-session" data-seg="session" aria-selected="false" aria-controls="seg-panel-session" tabindex="-1"><i data-lucide="hourglass"></i><span>会话策略</span></button>
+            <button class="quality-seg sg-seg" type="button" role="tab" id="seg-session" data-seg="session" aria-selected="false" aria-controls="seg-panel-session" tabindex="-1"><i data-lucide="hourglass"></i><span>自动停止策略</span></button>
             <button class="quality-seg sg-seg" type="button" role="tab" id="seg-runtime" data-seg="runtime" aria-selected="false" aria-controls="seg-panel-runtime" tabindex="-1"><i data-lucide="settings-2"></i><span>运行设置</span></button>
           </div>
 
@@ -435,43 +435,49 @@
           <section id="seg-panel-session" data-seg-panel="session" role="tabpanel" aria-labelledby="seg-session" hidden>
             <section class="panel" id="session-panel" aria-labelledby="session-title">
               <div class="panel-header">
-                <h2 class="panel-title" id="session-title">会话策略</h2>
-                <span class="panel-subtitle">观看离开或超时后自动结束投屏</span>
+                <h2 class="panel-title" id="session-title">自动停止策略</h2>
+                <span class="panel-subtitle">单画面与宫格共用，最先到期的策略优先执行</span>
               </div>
               <div class="param-list">
                 <div class="param-group">
-                  <div class="param-group-title"><i data-lucide="hourglass"></i>会话时限</div>
-                  <div class="param-row" id="row-idle-stop">
+                  <div class="param-group-title"><i data-lucide="hourglass"></i>无操作管理</div>
+                  <div class="param-row" id="row-control_idle_minutes">
                     <div class="param-copy">
-                      <label class="param-label" for="inp-idle-stop"><i data-lucide="timer"></i>无观看端自动停止时间</label>
-                      <div class="param-desc">最后一个观看端离开后，超过该时长自动停止投屏；0 表示仅保留 5 秒重连宽限</div>
+                      <label class="param-label" for="control_idle_minutes">无操作释放控制权</label>
+                      <div class="param-desc">仅成功的设备控制操作会重新计时。释放后可继续观看，0 表示关闭。</div>
                     </div>
                     <div class="param-control">
-                      <input class="num-control" type="number" id="inp-idle-stop" min="0" max="1440" step="1" value="15">
-                      <select class="unit-select" id="sel-idle-unit" aria-label="无观看端自动停止时间单位">
-                        <option value="min" selected>分钟</option>
-                      </select>
-                      <div class="param-field-error" id="err-idle-stop"><i data-lucide="circle-alert"></i><span>分钟需在 0-1440 之间，0 为仅保留 5 秒重连宽限</span></div>
+                      <input class="num-control" id="control_idle_minutes" type="number" min="0" max="1440" step="1" required><span class="unit">分钟</span>
+                      <div class="param-field-error"><span>请输入 0 至 1440 之间的整数</span></div>
                     </div>
                   </div>
-                  <div class="param-row" id="row-session-limit">
+                  <div class="param-row" id="row-viewer_idle_minutes">
                     <div class="param-copy">
-                      <label class="param-label" for="inp-session-limit"><i data-lucide="timer-reset"></i>连续投屏时间上限</label>
-                      <div class="param-desc">单次投屏会话允许的最长持续时间，到达后自动结束；0 表示不限制</div>
+                      <label class="param-label" for="viewer_idle_minutes">无操作停止观看</label>
+                      <div class="param-desc">点击、拖动、滚动或键盘操作会重新计时，0 表示关闭。</div>
                     </div>
                     <div class="param-control">
-                      <input class="num-control" type="number" id="inp-session-limit" min="0" max="10080" step="1" value="0">
-                      <select class="unit-select" id="sel-session-unit" aria-label="连续投屏时间上限单位">
-                        <option value="h" selected>小时</option>
-                        <option value="min">分钟</option>
-                      </select>
-                      <div class="param-field-error" id="err-session-limit"><i data-lucide="circle-alert"></i><span>小时需在 0-168、分钟需在 0-10080 之间，0 为不限制</span></div>
+                      <input class="num-control" id="viewer_idle_minutes" type="number" min="0" max="1440" step="1" required><span class="unit">分钟</span>
+                      <div class="param-field-error"><span>请输入 0 至 1440 之间的整数</span></div>
                     </div>
                   </div>
+                  <div class="param-row" id="row-viewer_grid_idle_enabled">
+                    <div class="param-copy">
+                      <label class="param-label" for="viewer_grid_idle_enabled">宫格启用无操作停止</label>
+                      <div class="param-desc">关闭后仍遵守页面隐藏、失焦和连续投屏时限。</div>
+                    </div>
+                    <div class="param-control">
+                      <input id="viewer_grid_idle_enabled" type="checkbox" class="sg-switch-input">
+                      <div class="param-field-error"><span>请输入 0 至 1440 之间的整数</span></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="param-group">
+                  <div class="param-group-title"><i data-lucide="panel-top-close"></i>页面离开与提醒</div>
                   <div class="param-row" id="row-viewer-hidden-stop">
                     <div class="param-copy">
                       <div class="param-label"><i data-lucide="panel-top-close"></i>切换标签页后停止观看</div>
-                      <div class="param-desc" id="desc-viewer-hidden-stop">页面隐藏后停止当前浏览器观看；到期前固定保留 60 秒提醒，可设置 5 至 10 分钟</div>
+                      <div class="param-desc" id="desc-viewer-hidden-stop">隐藏或最小化后开始计时，回到可见页面取消。</div>
                     </div>
                     <div class="param-control viewer-stop-control">
                       <label class="viewer-stop-check" for="chk-viewer-hidden-stop">
@@ -486,29 +492,64 @@
                   <div class="param-row" id="row-viewer-blur-stop">
                     <div class="param-copy">
                       <div class="param-label"><i data-lucide="focus"></i>窗口失去焦点后停止观看</div>
-                      <div class="param-desc" id="desc-viewer-blur-stop">页面可见但窗口失去焦点后停止当前浏览器观看；默认关闭，避免系统弹窗等场景误停</div>
+                      <div class="param-desc" id="desc-viewer-blur-stop">失去焦点后持续计时，切换标签页不会重置。默认关闭。</div>
                     </div>
                     <div class="param-control viewer-stop-control">
                       <label class="viewer-stop-check" for="chk-viewer-blur-stop">
                         <input type="checkbox" id="chk-viewer-blur-stop" class="sg-switch-input" aria-describedby="desc-viewer-blur-stop">
                         <span>启用</span>
                       </label>
-                      <input class="num-control" type="number" id="inp-viewer-blur-stop" min="5" max="10" step="1" value="5" aria-label="窗口失去焦点后停止观看时长">
+                      <input class="num-control" type="number" id="inp-viewer-blur-stop" min="5" max="10" step="1" value="10" aria-label="窗口失去焦点后停止观看时长">
                       <span class="unit">分钟</span>
-                      <span class="viewer-stop-follow" id="viewer-blur-stop-follow" hidden>跟随切换标签页</span>
                       <div class="param-field-error" id="err-viewer-blur-stop"><i data-lucide="circle-alert"></i><span>时长需为 5 至 10 分钟的整数</span></div>
                     </div>
                   </div>
-                  <div class="param-row" id="row-viewer-stop-sync">
+                  <div class="param-row" id="row-viewer_warning_seconds">
                     <div class="param-copy">
-                      <div class="param-label"><i data-lucide="link-2"></i>同步两个停止设置</div>
-                      <div class="param-desc" id="desc-viewer-stop-sync">开启后以“切换标签页后停止观看”为主设置，同步两项的启用状态和时长；关闭后保留最后同步值</div>
+                      <label class="param-label" for="viewer_warning_seconds">提前提醒</label>
+                      <div class="param-desc">提醒时间包含在等待时间内，0 表示关闭提醒。</div>
                     </div>
-                    <div class="param-control viewer-stop-control">
-                      <label class="viewer-stop-check" for="chk-viewer-stop-sync">
-                        <input type="checkbox" id="chk-viewer-stop-sync" class="sg-switch-input" aria-describedby="desc-viewer-stop-sync">
-                        <span>同步</span>
-                      </label>
+                    <div class="param-control">
+                      <input class="num-control" id="viewer_warning_seconds" type="number" min="0" max="300" step="1" required><span class="unit">秒</span>
+                      <div class="param-field-error"><span>请输入 0 至 300 之间的整数</span></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="param-group">
+                  <div class="param-group-title"><i data-lucide="timer"></i>视频流资源管理</div>
+                  <div class="param-row" id="row-disconnect_seconds">
+                    <div class="param-copy">
+                      <label class="param-label" for="disconnect_seconds">异常断线重连宽限</label>
+                      <div class="param-desc">最后一个观看端因网络异常断开时生效，独立于正常停流等待时间。</div>
+                    </div>
+                    <div class="param-control">
+                      <input class="num-control" id="disconnect_seconds" type="number" min="1" max="86400" step="1" required><span class="unit">秒</span>
+                      <div class="param-field-error"><span>请输入 1 至 86400 之间的整数</span></div>
+                    </div>
+                  </div>
+                  <div class="param-row" id="row-unwatched_seconds">
+                    <div class="param-copy">
+                      <label class="param-label" for="unwatched_seconds"><i data-lucide="timer"></i>无观看端自动停止时间</label>
+                      <div class="param-desc">最后一个观看端正常离开后停止编码，0 表示使用传输设置中的断线宽限。</div>
+                    </div>
+                    <div class="param-control">
+                      <input class="num-control" type="number" id="unwatched_seconds" min="0" max="86400" step="1" value="30" required>
+                      <span class="unit">秒</span>
+                      <div class="param-field-error" id="err-unwatched_seconds"><i data-lucide="circle-alert"></i><span>秒数需在 0 至 86400 之间</span></div>
+                    </div>
+                  </div>
+                  <div class="param-row" id="row-session-limit">
+                    <div class="param-copy">
+                      <label class="param-label" for="inp-session-limit"><i data-lucide="timer-reset"></i>连续投屏时间上限</label>
+                      <div class="param-desc">单次投屏会话允许的最长持续时间，到达后自动结束；0 表示不限制</div>
+                    </div>
+                    <div class="param-control">
+                      <input class="num-control" type="number" id="inp-session-limit" min="0" max="10080" step="1" value="0">
+                      <select class="unit-select" id="sel-session-unit" aria-label="连续投屏时间上限单位">
+                        <option value="h" selected>小时</option>
+                        <option value="min">分钟</option>
+                      </select>
+                      <div class="param-field-error" id="err-session-limit"><i data-lucide="circle-alert"></i><span>小时需在 0-168、分钟需在 0-10080 之间，0 为不限制</span></div>
                     </div>
                   </div>
                 </div>

@@ -42,7 +42,8 @@ from .mirror_runtime import (
 )
 from .devices import public_lock_payload
 from .mirror_record import record_registry
-from .runtime import disconnect_stop_delay_seconds
+from .runtime import connection_policy, disconnect_stop_delay_seconds
+from .viewer_policy import ViewerActivity
 
 log = logging.getLogger("webscrcpy.mirror")
 
@@ -206,12 +207,14 @@ class ControlLeaseState:
     verified_until: float = 0.0
     epoch: int = -1
     permission_verified_until: float = 0.0
+    last_input: float | None = None
 
     def mark_verified(self, epoch: int) -> None:
         self.epoch = epoch
         self.verified_until = time.monotonic() + CONTROL_LEASE_VERIFY_INTERVAL
 
     def clear(self) -> None:
+        self.last_input = None
         self.epoch = -1
         self.verified_until = 0.0
 
@@ -289,7 +292,7 @@ async def _video_sender(
                 await asyncio.wait_for(websocket.send_json(frame.payload), timeout=rt.get("VIDEO_SEND_TIMEOUT_SECONDS", VIDEO_SEND_TIMEOUT_SECONDS))
                 continue
             if isinstance(frame, StreamTermination):
-                state.end_reason = "stream_terminated"
+                state.end_reason = "session_limit" if frame.reason == "session_limit" else "stream_terminated"
                 await asyncio.wait_for(
                     websocket.close(code=frame.code, reason=frame.reason),
                     timeout=rt.get("VIDEO_SEND_TIMEOUT_SECONDS", VIDEO_SEND_TIMEOUT_SECONDS),
@@ -309,6 +312,13 @@ async def _video_sender(
         )
 
 
+def _remaining_limit(session, policy: dict) -> int:
+    limit = policy.get("max_session_minutes", 0)
+    if limit and session.started_at is not None:
+        return max(1, int(limit * 60 - (time.monotonic() - session.started_at)))
+    return 0
+
+
 async def _video_receiver(
     websocket: WebSocket,
     client: ClientSession,
@@ -318,10 +328,24 @@ async def _video_receiver(
     session_check,
     state: _VideoStreamState,
 ) -> None:
+    activity = ViewerActivity()
+    policy = await connection_policy(websocket)
+    next_policy = time.monotonic() + 5
     # Incoming messages must not extend the authorization recheck deadline.
     next_check = time.monotonic() + VIDEO_PERMISSION_RECHECK_SECONDS
     try:
         while True:
+            if time.monotonic() >= next_policy:
+                updated = await connection_policy(websocket)
+                if updated != policy:
+                    policy = updated
+                    client.push_notice({"type": "viewer_policy", "policy": policy, "limit_seconds": _remaining_limit(session, policy)})
+                next_policy = time.monotonic() + 5
+            mode = activity.expired(policy, client.grid_view, time.monotonic())
+            if mode:
+                state.end_reason = "viewer_" + mode
+                await websocket.close(code=4412, reason=state.end_reason)
+                return
             if time.monotonic() >= next_check:
                 if not await _run_session_check(session_check):
                     state.end_reason = "session_revoked"
@@ -354,7 +378,7 @@ async def _video_receiver(
             try:
                 text = await asyncio.wait_for(
                     websocket.receive_text(),
-                    timeout=max(0.001, next_check - time.monotonic()),
+                    timeout=max(0.001, min(next_policy, next_check) - time.monotonic()),
                 )
             except asyncio.TimeoutError:
                 continue
@@ -362,7 +386,18 @@ async def _video_receiver(
                 msg = json.loads(text)
             except json.JSONDecodeError:
                 continue
-            if msg.get("type") == "player_reset":
+            if not isinstance(msg, dict):
+                continue
+            # Evaluate the old state before accepting a late focus or activity message.
+            if activity.expired(policy, client.grid_view, time.monotonic()):
+                continue
+            if msg.get("type") == "viewer_activity":
+                activity.update(msg, time.monotonic())
+            elif msg.get("type") == "viewer_end" and msg.get("mode") in ("idle", "blur", "hidden"):
+                state.end_reason = "viewer_" + msg["mode"]
+                await websocket.close(code=4412, reason=state.end_reason)
+                return
+            elif msg.get("type") == "player_reset":
                 session.prime_client(client, reason="player_reset")
     except (WebSocketDisconnect, asyncio.CancelledError):
         raise
@@ -421,7 +456,7 @@ async def video_socket(
         query_params = getattr(websocket, "query_params", {})
         reservation_token = str(query_params.get("viewer_token") or "").strip()
         browser_id = str(query_params.get("browser_id") or "").strip()[:64]
-        grid_view = str(query_params.get("view") or "").strip().lower() == "grid"
+        grid_view = user.get("role") == "admin" and str(query_params.get("view") or "").strip().lower() == "grid"
         client = ClientSession(
             str(uuid.uuid4()), user["username"], websocket, browser_id=browser_id, grid_view=grid_view
         )
@@ -435,26 +470,27 @@ async def video_socket(
     watch_session_id: str | None = None
     stream_state = _VideoStreamState()
     watch_started_at_ms = time.time_ns() // 1_000_000
-    try:
-        watch_session_id = await asyncio.to_thread(
-            storage.start_viewer_watch,
-            username,
-            device_id,
-            started_at_ms=watch_started_at_ms,
-        )
-    except Exception as exc:
-        # History is observability only; a storage hiccup must never tear down
-        # an already-authorized video connection.
-        log.warning(
-            "VIDEO_WATCH_START_FAILED device=%s user=%s error=%s",
-            device_id,
-            username,
-            type(exc).__name__,
-        )
     if reservation_token:
         manager.cancel_reservation_expiry(device_id, reservation_token)
     manager.cancel_disconnect_stop(device_id)
+    stream_tasks = []
     try:
+        try:
+            watch_session_id = await asyncio.to_thread(
+                storage.start_viewer_watch,
+                username,
+                device_id,
+                started_at_ms=watch_started_at_ms,
+            )
+        except Exception as exc:
+            # History is observability only; a storage hiccup must never tear down
+            # an already-authorized video connection.
+            log.warning(
+                "VIDEO_WATCH_START_FAILED device=%s user=%s error=%s",
+                device_id,
+                username,
+                type(exc).__name__,
+            )
         if watch_session_id and audit_callback:
             try:
                 await audit_callback(
@@ -465,7 +501,10 @@ async def video_socket(
             except Exception as exc:
                 log.warning("VIDEO_WATCH_AUDIT_FAILED error=%s", type(exc).__name__)
         public_id = exposed_device_id or device_id
-        await websocket.send_json(_video_hello_payload(session, client, public_id))
+        hello = _video_hello_payload(session, client, public_id)
+        hello["policy"] = await connection_policy(websocket)
+        hello["limit_seconds"] = _remaining_limit(session, hello["policy"])
+        await websocket.send_json(hello)
         # 多端投屏记录：晚一步接入的观看端在这里补一条邀请，发起端重连后在这里拿回主导权
         # （前端把「本机会话 id + 角色」存在 localStorage，重连时作为 claim 带上来）。
         try:
@@ -473,9 +512,11 @@ async def video_socket(
         except Exception:  # noqa: BLE001 - 记录协同失败不能影响观看
             log.exception("MIRROR_RECORD_ATTACH_FAILED device=%s client=%s", device_id, client.id)
         sender_task = asyncio.ensure_future(_video_sender(websocket, client, device_id, user, stream_state))
+        stream_tasks.append(sender_task)
         receiver_task = asyncio.ensure_future(
             _video_receiver(websocket, client, session, device_id, username, session_check, stream_state)
         )
+        stream_tasks.append(receiver_task)
         try:
             await manager.broadcast(
                 {
@@ -488,12 +529,13 @@ async def video_socket(
             )
         except Exception as exc:
             log.warning("VIDEO_CLIENT_JOIN_BROADCAST_FAILED device=%s client=%s error=%s", device_id, client.id, exc)
-        done, pending = await asyncio.wait([sender_task, receiver_task], return_when=asyncio.FIRST_COMPLETED)
+        done, _ = await asyncio.wait(stream_tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
             try:
                 task.result()
-            except WebSocketDisconnect:
-                stream_state.end_reason = "client_disconnect"
+            except WebSocketDisconnect as exc:
+                if stream_state.end_reason == "disconnect":
+                    stream_state.end_reason = "client_disconnect" if exc.code in (1000, 1001) else "network_loss"
             except asyncio.CancelledError:
                 stream_state.end_reason = "cancelled"
             except Exception as exc:
@@ -504,10 +546,9 @@ async def video_socket(
                     user["username"],
                     exc,
                 )
-        for task in pending:
-            task.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
+    except asyncio.CancelledError:
+        stream_state.end_reason = "cancelled"
+        raise
     except WebSocketDisconnect:
         stream_state.end_reason = "client_disconnect"
     except Exception as exc:
@@ -520,6 +561,14 @@ async def video_socket(
             exc,
         )
     finally:
+        # Detach before any history or audit I/O, even during a cancelled handshake.
+        _release_video_connection(username)
+        session.remove_client(client.id)
+        departed = session.last_client_left_at
+        for task in stream_tasks:
+            task.cancel()
+        if stream_tasks:
+            await asyncio.gather(*stream_tasks, return_exceptions=True)
         if watch_session_id:
             try:
                 watch = await asyncio.to_thread(
@@ -542,16 +591,20 @@ async def video_socket(
                     username,
                     type(exc).__name__,
                 )
-        _release_video_connection(username)
-        session.remove_client(client.id)
         # 多端投屏记录：把这个观看端标成已离开，并告知发起端（不落盘，仅内存中继）。
         try:
             record_registry.note_client_left(device_id, client.id)
         except Exception:  # noqa: BLE001 - 记录协同失败不能影响观看端清理
             log.exception("MIRROR_RECORD_NOTE_LEFT_FAILED device=%s client=%s", device_id, client.id)
-        # 无观看端自动停止时间由设置决定；0 时只保留重连宽限。
-        disconnect_delay = await asyncio.to_thread(disconnect_stop_delay_seconds)
-        manager.schedule_disconnect_stop(device_id, session, delay_seconds=disconnect_delay)
+        if departed is not None:
+            abnormal = stream_state.end_reason in ("network_loss", "error", "disconnect", "cancelled")
+            delay = await asyncio.to_thread(disconnect_stop_delay_seconds, abnormal)
+            if session.last_client_left_at == departed:
+                session.disconnect_delay = delay
+                manager.schedule_disconnect_stop(device_id, session, delay_seconds=delay)
+        if client.linked_control_id and stream_state.end_reason in ("viewer_idle", "viewer_hidden", "viewer_blur"):
+            await asyncio.to_thread(release_control_lock, device_id, username,
+                                    client_id=client.linked_control_id, only_if_owned=True)
         try:
             await manager.broadcast(
                 {
@@ -604,6 +657,9 @@ async def control_socket(
         }
     )
     try:
+        next_policy = 0.0
+        idle_seconds = 0
+        warned_until = None
         session_verified_until = 0.0
         while True:
             # Do not let an idle control connection bypass revocation checks.
@@ -612,7 +668,7 @@ async def control_socket(
             try:
                 message = await asyncio.wait_for(
                     websocket.receive(),
-                    timeout=CONTROL_PERMISSION_RECHECK_INTERVAL,
+                    timeout=min(5, CONTROL_PERMISSION_RECHECK_INTERVAL),
                 )
             except asyncio.TimeoutError:
                 message = None
@@ -644,6 +700,27 @@ async def control_socket(
                     await websocket.close(code=4403)
                     return
                 lease.mark_permission_verified()
+            now = time.monotonic()
+            if now >= next_policy:
+                policy = await connection_policy(websocket)
+                idle_seconds = 60 * policy["control_idle_minutes"]
+                next_policy = now + 5
+            deadline = lease.last_input + idle_seconds if idle_seconds and lease.last_input is not None else None
+            warning = deadline if deadline and 0 < deadline - now <= policy["viewer_warning_seconds"] else None
+            if bool(warning) != bool(warned_until) or (warning and abs(warning - warned_until) >= 1):
+                warned_until = warning
+                await websocket.send_json({"type": "control_countdown", "seconds": warning - now if warning else 0})
+            if deadline and now >= deadline:
+                lease.clear()
+                released = await asyncio.to_thread(release_control_lock, device_id, user["username"],
+                                                   client_id=client_id, only_if_owned=True)
+                if released:
+                    await websocket.send_json({"type": "control_released", "ok": True, "reason": "control_idle"})
+                    await _emit_control_audit(audit_callback, "control_release", outcome="success",
+                                              reason="control_idle", severity="info", metadata={"channel": "websocket"})
+                    await manager.broadcast({"type": "control_lock", "device_id": device_id,
+                                             "lock": await asyncio.to_thread(storage.get_lock, device_id)})
+                    continue
             if message is None:
                 continue
             if message.get("text") is not None:
@@ -712,9 +789,16 @@ async def handle_control_text(
         await websocket.send_json({"type": "error", "error": "invalid json"})
         return
     msg_type = data.get("type")
+    if msg_type == "bind_viewer":
+        session = manager.sessions.get(device_id)
+        viewer = session.clients.get(str(data.get("id"))) if session else None
+        if viewer and viewer.username == user["username"] and not viewer.grid_view:
+            viewer.linked_control_id = client_id
+        return
     if msg_type in {"acquire_control", "takeover_control"}:
         takeover = msg_type == "takeover_control"
         try:
+            only_if_free = parse_bool_strict(data.get("only_if_free", False))
             force = takeover or (
                 user.get("role") == "admin"
                 and "force" in data
@@ -723,17 +807,21 @@ async def handle_control_text(
         except InvalidBooleanValue:
             await websocket.send_json({"type": "error", "error": "invalid control message"})
             return
-        result, epoch = acquire_control_lock(device_id, user["username"], client_id, force=force)
+        result, epoch = acquire_control_lock(
+            device_id, user["username"], client_id, force=force, only_if_free=only_if_free
+        )
         await _emit_control_audit(
             audit_callback,
             "control_takeover" if takeover else "control_acquire",
             outcome="success" if result.get("ok") else "denied",
             reason="" if result.get("ok") else "control_occupied",
             severity="info" if result.get("ok") else "warning",
-            metadata={"channel": "websocket", "force": force, "takeover": takeover},
+            metadata={"channel": "websocket", "force": force, "takeover": takeover, "only_if_free": only_if_free},
         )
         if lease:
             if result.get("ok"):
+                if lease.last_input is None:
+                    lease.last_input = time.monotonic()
                 lease.mark_verified(epoch)
             else:
                 lease.clear()
@@ -868,6 +956,8 @@ async def handle_control_bytes(
         return
     session = await manager.get_or_create(device_id)
     ok = await asyncio.to_thread(session.send_control_for_epoch, payload, epoch)
+    if ok and lease:
+        lease.last_input = time.monotonic()
     if not ok:
         if control_lock_epoch(device_id) != epoch:
             lock = await asyncio.to_thread(storage.get_lock, device_id)

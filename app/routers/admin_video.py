@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 from fastapi import APIRouter, HTTPException, Request
 
-from .. import i18n, security, storage
+from .. import i18n, security, storage, viewer_policy
 from .. import runtime_settings as rt
 from ..booleans import InvalidBooleanValue, parse_bool_strict
 from ..http_helpers import parse_body, parse_bool, video_option_error_message
@@ -62,13 +62,7 @@ from ..video_options import (
 
 router = APIRouter()
 
-VIEWER_STOP_FIELDS = (
-    "viewer_hidden_stop_enabled",
-    "viewer_hidden_stop_minutes",
-    "viewer_blur_stop_enabled",
-    "viewer_blur_stop_minutes",
-    "viewer_stop_settings_synced",
-)
+VIEWER_STOP_FIELDS = storage.VIEWER_STOP_SETTING_KEYS
 
 
 def _strict_viewer_bool(payload: dict, key: str, current: bool) -> tuple[bool, bool]:
@@ -104,6 +98,25 @@ def _strict_viewer_minutes(payload: dict, key: str, current: int) -> tuple[int, 
 
 
 def _viewer_stop_updates(payload: dict, current_settings: dict) -> dict[str, str]:
+    updates = _legacy_viewer_updates(payload, current_settings)
+    for key, (_, low, high) in viewer_policy.LIMITS.items():
+        if key not in payload:
+            continue
+        value = payload[key]
+        if type(value) is not int or not low <= value <= high:
+            raise VideoOptionError(f"{key} out of range", "server.video_error.out_of_range", field=key)
+        updates[key] = str(value)
+    if "unwatched_seconds" in updates:
+        # Legacy clients can only display whole minutes. Timers always use seconds.
+        updates["auto_stop_minutes"] = str((int(updates["unwatched_seconds"]) + 59) // 60)
+        updates["auto_stop_time"] = updates["auto_stop_minutes"]
+    key = "viewer_grid_idle_enabled"
+    if key in payload:
+        updates[key] = str(_strict_viewer_bool(payload, key, True)[0]).lower()
+    return updates
+
+
+def _legacy_viewer_updates(payload: dict, current_settings: dict) -> dict[str, str]:
     current = storage.viewer_stop_settings(current_settings)
     hidden_enabled, hidden_enabled_submitted = _strict_viewer_bool(
         payload, "viewer_hidden_stop_enabled", current["viewer_hidden_stop_enabled"]
@@ -635,6 +648,7 @@ def _apply_catalog_video_updates(
             settings_updates["max_size"] = str(catalog.max_size_limit)
     if limits.auto_stop_submitted:
         settings_updates["auto_stop_minutes"] = str(limits.auto_stop)
+        settings_updates["unwatched_seconds"] = str(limits.auto_stop * 60)
         settings_updates["auto_stop_time"] = str(limits.auto_stop)
     if limits.max_session_submitted:
         settings_updates["max_session_minutes"] = str(limits.max_session)

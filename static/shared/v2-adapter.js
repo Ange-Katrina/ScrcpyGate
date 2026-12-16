@@ -134,26 +134,18 @@
       viewer_hidden_stop_enabled: true,
       viewer_hidden_stop_minutes: 5,
       viewer_blur_stop_enabled: false,
-      viewer_blur_stop_minutes: 5,
+      viewer_blur_stop_minutes: 10,
       viewer_stop_settings_synced: false
     },
-    viewerStopMode: null,
-    viewerStopStartedAt: 0,
-    viewerStopWarningAt: 0,
-    viewerStopDeadlineAt: 0,
-    viewerStopTimer: null,
-    viewerStopWarningShown: false,
     viewerStopTerminal: false,
-    authInvalid: false,
-    windowFocused: typeof document.hasFocus === 'function' ? document.hasFocus() : true
+    authInvalid: false
   };
 
-  var VIEWER_STOP_WARNING_MS = 60 * 1000;
   var VIEWER_STOP_DEFAULTS = {
     viewer_hidden_stop_enabled: true,
     viewer_hidden_stop_minutes: 5,
     viewer_blur_stop_enabled: false,
-    viewer_blur_stop_minutes: 5,
+    viewer_blur_stop_minutes: 10,
     viewer_stop_settings_synced: false
   };
   // Keep MSE catch-up from turning normal append jitter into a seek loop.
@@ -836,8 +828,6 @@
     // Emergency is a runtime-only fallback and must never look like a
     // selectable preset in the management editor.
     if (selected === 'custom' || selected === 'auto' || String(selected).toLowerCase() === 'emergency') selected = '';
-    var idleMinutes = parseInt(adminSettings.auto_stop_minutes, 10);
-    if (isNaN(idleMinutes) || idleMinutes < 0) idleMinutes = 15;
     var sessionMinutes = parseInt(adminSettings.max_session_minutes, 10);
     if (isNaN(sessionMinutes) || sessionMinutes < 0) sessionMinutes = 0;
     // 显示单位：整小时用小时档，其余用分钟档，保证回显与保存往返一致。
@@ -859,15 +849,19 @@
       defaultMode: streamModeToPage(effective.scrcpy_stream_mode || 'raw'),
       fullscreenQuality: prefs.fullscreen_profile || '',
       defaultPreset: defaultPreset,
-      idleStopMin: String(idleMinutes),
-      idleStopUnit: 'min',
+      unwatched_seconds: viewerStop.unwatched_seconds,
+      viewer_idle_minutes: viewerStop.viewer_idle_minutes,
+      control_idle_minutes: viewerStop.control_idle_minutes,
+      viewer_warning_seconds: viewerStop.viewer_warning_seconds,
+      viewer_grid_idle_enabled: viewerStop.viewer_grid_idle_enabled,
+      disconnect_seconds: viewerStop.disconnect_seconds,
       sessionLimitH: String(sessionValue),
       sessionLimitUnit: sessionUnit,
       viewerHiddenStopEnabled: viewerStop.viewer_hidden_stop_enabled,
       viewerHiddenStopMin: viewerStop.viewer_hidden_stop_minutes,
       viewerBlurStopEnabled: viewerStop.viewer_blur_stop_enabled,
       viewerBlurStopMin: viewerStop.viewer_blur_stop_minutes,
-      viewerStopSettingsSynced: viewerStop.viewer_stop_settings_synced
+      viewerStopSettingsSynced: false
     };
     var catalog = prefs.preset_catalog || (admin && admin.preset_catalog) || null;
     var items = presetItems(profiles, labels, custom, catalog);
@@ -1255,10 +1249,10 @@
             configs.push({
               id: b.config_name,
               name: b.config_name,
-              online: b.can_run !== false,
+              online: b.can_run === true,
               // 用户页「编辑」里的 ALAS 关联要能回读当前绑的设备与权限。
               deviceId: String(b.device_id || ''),
-              canRun: b.can_run !== false,
+              canRun: b.can_run === true,
               canEdit: !!b.can_edit,
               isDefault: !!b.is_default
             });
@@ -1591,8 +1585,8 @@
           def: !!a.is_default,
           default: !!a.is_default,
           isDefault: !!a.is_default,
-          run: a.can_run !== false,
-          canRun: a.can_run !== false,
+          run: a.can_run === true,
+          canRun: a.can_run === true,
           edit: !!a.can_edit,
           canEdit: !!a.can_edit,
           updatedAt: fmtTs(a.updated_at),
@@ -2454,6 +2448,12 @@
         ? minutes : fallback;
     };
     var settings = {
+      viewer_idle_minutes: Number(value('viewer_idle_minutes', 0)),
+      control_idle_minutes: Number(value('control_idle_minutes', 0)),
+      viewer_warning_seconds: Number(value('viewer_warning_seconds', 60)),
+      viewer_grid_idle_enabled: boolValue(value('viewer_grid_idle_enabled', true), true),
+      disconnect_seconds: Number(value('disconnect_seconds', 15)),
+      unwatched_seconds: Number(value('unwatched_seconds', 30)),
       viewer_hidden_stop_enabled: boolValue(value('viewer_hidden_stop_enabled', VIEWER_STOP_DEFAULTS.viewer_hidden_stop_enabled), true),
       viewer_hidden_stop_minutes: minutesValue(value('viewer_hidden_stop_minutes', VIEWER_STOP_DEFAULTS.viewer_hidden_stop_minutes), 5),
       viewer_blur_stop_enabled: boolValue(value('viewer_blur_stop_enabled', VIEWER_STOP_DEFAULTS.viewer_blur_stop_enabled), false),
@@ -2474,165 +2474,28 @@
       : (payload.preferences || payload.settings || payload.data || null);
     if (!source || source.viewer_hidden_stop_enabled === undefined) return;
     state.viewerStopSettings = normalizedViewerStopSettings(source);
-    if (state.watchActive) evaluateViewerStopPolicy(Date.now());
+    if (state.watchActive && window.ViewerPolicy) window.ViewerPolicy.update(state.viewerStopSettings);
   }
 
-  function pageIsHidden() {
-    return document.visibilityState === 'hidden' || document.hidden === true;
-  }
-
-  function viewerStopMode() {
-    if (pageIsHidden()) return 'hidden';
-    if (state.windowFocused === false) return 'blur';
-    return null;
-  }
-
-  function viewerStopPolicy(mode) {
-    if (mode === 'hidden') {
-      return {
-        enabled: state.viewerStopSettings.viewer_hidden_stop_enabled === true,
-        minutes: Number(state.viewerStopSettings.viewer_hidden_stop_minutes) || 5
-      };
-    }
-    if (mode === 'blur') {
-      return {
-        enabled: state.viewerStopSettings.viewer_blur_stop_enabled === true,
-        minutes: Number(state.viewerStopSettings.viewer_blur_stop_minutes) || 5
-      };
-    }
-    return { enabled: false, minutes: 0 };
-  }
-
-  function cancelViewerStopTimer() {
-    if (state.viewerStopTimer) {
-      window.clearTimeout(state.viewerStopTimer);
-      state.viewerStopTimer = null;
-    }
-  }
-
-  function emitViewerStopCancelled(mode) {
-    try {
-      document.dispatchEvent(new CustomEvent('scrcpygate:viewer-stop-cancelled', {
-        detail: { mode: mode || '', cancelledAt: Date.now() }
-      }));
-    } catch (e) {}
-  }
-
-  function resetViewerStopTracking(announceCancellation) {
-    var previousMode = state.viewerStopMode;
-    var wasWarning = state.viewerStopWarningShown;
-    cancelViewerStopTimer();
-    state.viewerStopMode = null;
-    state.viewerStopStartedAt = 0;
-    state.viewerStopWarningAt = 0;
-    state.viewerStopDeadlineAt = 0;
-    state.viewerStopWarningShown = false;
-    if (announceCancellation && wasWarning) emitViewerStopCancelled(previousMode);
-  }
-
-  function emitViewerStopWarning(mode) {
-    if (state.viewerStopWarningShown) return;
-    state.viewerStopWarningShown = true;
-    try {
-      document.dispatchEvent(new CustomEvent('scrcpygate:viewer-stop-warning', {
-        detail: {
-          mode: mode,
-          warningAt: state.viewerStopWarningAt,
-          deadlineAt: state.viewerStopDeadlineAt,
-          remainingSeconds: Math.max(0, Math.ceil((state.viewerStopDeadlineAt - Date.now()) / 1000))
-        }
-      }));
-    } catch (e) {}
-  }
-
-  function stopViewerForPolicy() {
-    if (state.viewerStopTerminal || !state.watchActive) return Promise.resolve({ ok: true, alreadyStopped: true });
+  function stopViewerForPolicy(mode) {
+    if (!state.watchActive) return;
     var deviceId = state.deviceId;
     var clientId = state.session && state.session.client_id || '';
-    var viewerToken = state.viewerToken || '';
-    var mode = state.viewerStopMode || '';
-    state.viewerStopTerminal = true;
-    state.watchActive = false;
-    resetViewerStopTracking(false);
-    clearCurrentSession(deviceId, clientId);
-    try {
-      document.dispatchEvent(new CustomEvent('scrcpygate:viewer-stopped', {
-        detail: { deviceId: deviceId || '', clientId: clientId, mode: mode, reason: 'viewer_stop_policy' }
-      }));
-    } catch (e) {}
-    if (!deviceId || (!clientId && !viewerToken)) return Promise.resolve({ ok: true, stopped: false });
-    return apiPost('/api/devices/' + encodeURIComponent(deviceId) + '/mirror/stop-self', {
-      client_id: clientId,
-      viewer_token: viewerToken
-    }).catch(function () { return { ok: false, stopped: false }; });
+    var token = state.viewerToken;
+    resetWatchBinding();
+    document.dispatchEvent(new CustomEvent('scrcpygate:viewer-stopped', {
+      detail:{deviceId:deviceId, clientId:clientId, mode:mode, reason:'viewer_stop_policy'}
+    }));
+    // A connection awaiting hello might still hold an unattached reservation.
+    if (!clientId && token && deviceId) {
+      handlerViewerStop({body:{deviceId:deviceId, clientId:clientId, viewerToken:token}}).catch(function () {});
+    }
   }
 
-  function evaluateViewerStopPolicy(now) {
-    now = Number(now) || Date.now();
-    if (!state.watchActive || state.viewerStopTerminal || state.authInvalid) {
-      resetViewerStopTracking(false);
-      return;
+  function linkViewerControl() {
+    if (state.session && state.session.client_id && state.controlSocketDevice === state.deviceId) {
+      controlSend({type:'bind_viewer', id:state.session.client_id});
     }
-    var mode = viewerStopMode();
-    var policy = viewerStopPolicy(mode);
-    // A throttled background timer can fire only after the page becomes
-    // visible again. Recompute the previous mode's absolute deadline before
-    // clearing its state so a hidden/blurred viewer cannot evade stop-self by
-    // returning after the deadline.
-    if (mode !== state.viewerStopMode && state.viewerStopMode && state.viewerStopStartedAt) {
-      var previousMode = state.viewerStopMode;
-      var previousPolicy = viewerStopPolicy(previousMode);
-      if (previousPolicy.enabled) {
-        state.viewerStopWarningAt = state.viewerStopStartedAt + previousPolicy.minutes * 60 * 1000;
-        state.viewerStopDeadlineAt = state.viewerStopWarningAt + VIEWER_STOP_WARNING_MS;
-        if (now >= state.viewerStopDeadlineAt) {
-          emitViewerStopWarning(previousMode);
-          stopViewerForPolicy();
-          return;
-        }
-      }
-    }
-    if (mode !== state.viewerStopMode) {
-      var wasWarning = state.viewerStopWarningShown;
-      var previousMode = state.viewerStopMode;
-      cancelViewerStopTimer();
-      state.viewerStopMode = mode;
-      state.viewerStopStartedAt = 0;
-      state.viewerStopWarningAt = 0;
-      state.viewerStopDeadlineAt = 0;
-      state.viewerStopWarningShown = false;
-      if (wasWarning) emitViewerStopCancelled(previousMode);
-    }
-    if (!mode || !policy.enabled) {
-      cancelViewerStopTimer();
-      state.viewerStopStartedAt = 0;
-      state.viewerStopWarningAt = 0;
-      state.viewerStopDeadlineAt = 0;
-      state.viewerStopWarningShown = false;
-      return;
-    }
-    if (!state.viewerStopStartedAt) {
-      state.viewerStopStartedAt = now;
-      state.viewerStopWarningAt = now + policy.minutes * 60 * 1000;
-      state.viewerStopDeadlineAt = state.viewerStopWarningAt + VIEWER_STOP_WARNING_MS;
-    } else {
-      state.viewerStopWarningAt = state.viewerStopStartedAt + policy.minutes * 60 * 1000;
-      state.viewerStopDeadlineAt = state.viewerStopWarningAt + VIEWER_STOP_WARNING_MS;
-    }
-    if (now >= state.viewerStopDeadlineAt) {
-      emitViewerStopWarning(mode);
-      stopViewerForPolicy();
-      return;
-    }
-    if (now >= state.viewerStopWarningAt) {
-      emitViewerStopWarning(mode);
-    }
-    cancelViewerStopTimer();
-    var nextAt = state.viewerStopWarningShown ? state.viewerStopDeadlineAt : state.viewerStopWarningAt;
-    state.viewerStopTimer = window.setTimeout(function () {
-      state.viewerStopTimer = null;
-      evaluateViewerStopPolicy(Date.now());
-    }, Math.max(0, nextAt - now));
   }
 
   function startViewer(deviceId, body) {
@@ -2790,7 +2653,8 @@
     if (!state.authInvalid) state.viewerStopTerminal = false;
     state.firstFrameRecoveryCount = 0;
     resetRawV2State(true);
-    evaluateViewerStopPolicy(Date.now());
+    window.ViewerPolicy.join('single', function () { return state.videoSocket; }, stopViewerForPolicy, state.viewerStopSettings);
+    if (!state.watchActive) return;
     var query = '';
     var queryParts = [];
     if (state.viewerToken) queryParts.push('viewer_token=' + encodeURIComponent(state.viewerToken));
@@ -2807,6 +2671,8 @@
     ws.onopen = function () {
       if (state.videoSocket !== ws) return;
       ws._openedAt = Date.now();
+      window.ViewerPolicy.sync();
+      if (state.videoSocket !== ws) return;
       emitVideoLifecycle('scrcpygate:videoopen');
     };
     ws.onmessage = function (event) {
@@ -2820,6 +2686,9 @@
         // 原始层：控制面消息原文（派生事件只保留结论，原文才能看到被摘要掉的字段）。
         rawRecord('ws-in', String(msg.type || 'unknown'), msg);
         if (msg.type === 'hello') {
+          if (msg.policy) adoptViewerStopSettings(msg.policy);
+          if (state.videoSocket !== ws) return;
+          window.ViewerPolicy.limit('single', msg.limit_seconds);
           emitVideoLifecycle('scrcpygate:videohello');
           scheduleFirstFrameWatchdog();
           state.rawV2Transport = String(msg.video_transport || '');
@@ -2828,6 +2697,7 @@
           if (msg.session) state.session = Object.assign({}, msg.session, { client_id: msg.client_id || '' });
           emitViewerUpdate(state.session, deviceId);
           // 画面（含中断后的重连）一旦握手成功，就核对一次控制权是否还在自己手上。
+          linkViewerControl();
           revalidateControlOwnership();
           // 多端投屏记录：握手后对齐会话（晚到者补邀请、发起端刷新页面后拿回主导权）。
           attachMirrorRecord();
@@ -2856,6 +2726,9 @@
           resetRawV2State(false);
           destroyPlayer();
           if (wasVisible) emitVideoLifecycle('scrcpygate:videodrop');
+        } else if (msg.type === 'viewer_policy') {
+          window.ViewerPolicy.limit('single', msg.limit_seconds);
+          adoptViewerStopSettings(msg.policy);
         } else if (msg.type === 'mirror_status' || msg.type === 'session_update') {
           if (msg.session) state.session = Object.assign({}, state.session || {}, msg.session);
           emitViewerUpdate(state.session, deviceId);
@@ -3023,6 +2896,14 @@
         return;
       }
       // 权限撤销或服务端明确终止当前观看时，不再自动重连；普通网络抖动仍走退避重连。
+      if (event && event.code === 4410 && closeReason === 'session_limit') {
+        stopViewerForPolicy('limit');
+        return;
+      }
+      if (event && event.code === 4412 && /^viewer_(hidden|blur|idle)$/.test(closeReason)) {
+        stopViewerForPolicy(closeReason.slice(7));
+        return;
+      }
       if (event && [4403, 4410, 4411, 4412].indexOf(event.code) >= 0) {
         if (event.code === 4403 && window.ScrcpyGateAccess) window.ScrcpyGateAccess.check();
         giveUpVideoWatch();
@@ -3057,11 +2938,12 @@
       state.playerRecoveryTimer = null;
     }
     if (state.videoSocket) {
-      try { state.videoSocket.close(); } catch (e) {}
+      try { state.videoSocket.close(1000); } catch (e) {}
       state.videoSocket = null;
       state.videoSocketDevice = '';
     }
     if (destroy) {
+      if (window.ViewerPolicy) window.ViewerPolicy.leave('single');
       resetRawV2State(true);
       state.watchActive = false;
       state.videoRetryCount = 0;
@@ -3771,7 +3653,6 @@
     state.watchActive = false;
     state.videoRetryCount = 0;
     closeControlSocket();
-    resetViewerStopTracking(false);
     clearCurrentSession(deviceId, '');
     emitVideoLifecycle('scrcpygate:videofailed');
     if (!state.videoSocket) {
@@ -3787,7 +3668,6 @@
     state.viewerStopTerminal = true;
     state.watchActive = false;
     cancelVideoReconnect();
-    resetViewerStopTracking(false);
     var deviceId = state.deviceId;
     closeVideoSocket(true);
     closeControlSocket();
@@ -3829,6 +3709,7 @@
         if (!current()) return releaseStaleViewer(deviceId, payload);
         if (payload && payload.ok) {
           adoptViewerStopSettings(payload.viewer_stop);
+          if (!current()) return releaseStaleViewer(deviceId, payload);
           openVideoSocket(deviceId, payload.viewer_token || '');
         } else if (state.videoRetryCount >= VIDEO_RETRY_DELAYS.length) {
           giveUpVideoWatch();
@@ -3861,21 +3742,10 @@
     if (event && event.persisted) window.location.reload();
   });
 
-  // Page Visibility is the primary policy signal. Window blur is tracked
-  // separately and can never replace a hidden-page policy while hidden.
   document.addEventListener('visibilitychange', function () {
-    evaluateViewerStopPolicy(Date.now());
-    if (document.visibilityState === 'visible' && state.watchActive && !state.viewerStopTerminal && !state.authInvalid && !state.videoSocket) {
+    if (!document.hidden && state.watchActive && !state.viewerStopTerminal && !state.authInvalid && !state.videoSocket) {
       attemptVideoReconnect();
     }
-  });
-  window.addEventListener('blur', function () {
-    state.windowFocused = false;
-    evaluateViewerStopPolicy(Date.now());
-  });
-  window.addEventListener('focus', function () {
-    state.windowFocused = true;
-    evaluateViewerStopPolicy(Date.now());
   });
   document.addEventListener('scrcpygate:auth-invalid', function () {
     invalidateAuthentication(false);
@@ -3899,6 +3769,7 @@
   function setControlOwnership(ok, owner, reason) {
     var hadOwnership = !!state.controlOwnership;
     state.controlOwnership = !!ok;
+    if (!ok && window.ViewerPolicy) window.ViewerPolicy.control(0);
     if (hadOwnership !== state.controlOwnership) {
       videoRecord('control', state.controlOwnership ? 'info' : 'warn',
         state.controlOwnership ? '取得设备控制权' : '失去设备控制权',
@@ -3993,7 +3864,7 @@
       setControlOwnership(false);
     }, 8000);
     state.pendingControl = request;
-    if (!controlSend({ type: 'acquire_control', force: false })) {
+    if (!controlSend({ type: 'acquire_control', force: false, only_if_free: true })) {
       window.clearTimeout(request.timer);
       if (state.pendingControl === request) state.pendingControl = null;
       setControlOwnership(false);
@@ -4044,6 +3915,7 @@
         var msg;
         try { msg = JSON.parse(event.data); } catch (e) { return; }
         if (msg.type === 'hello') {
+          linkViewerControl();
           // 控制通道握手带着服务端权威的 lease：不是自己或已无 lease 就不能再显示「有控制权」。
           if (!state.controlCurrentUser) state.controlCurrentUser = currentUsername();
           var helloLock = msg.lock || null;
@@ -4087,7 +3959,12 @@
           }
           return;
         }
+        if (msg.type === 'control_countdown') {
+          window.ViewerPolicy.control(msg.seconds);
+          return;
+        }
         if (msg.type === 'control_released') {
+          if (msg.reason === 'control_idle') document.dispatchEvent(new CustomEvent('scrcpygate:control-idle'));
           setControlOwnership(false);
           if (state.pendingControl && state.pendingControl.kind === 'release') {
             var pendingRelease = state.pendingControl;
@@ -4307,36 +4184,32 @@
     });
   }
 
-  /* 获取控制权（WebSocket 通道）。
-     - 通道建不起来（握手被拒/网络抖动）：等 400ms 重试一次，再失败就抛可读原因。
-     - 服务端回 ok:false 且持有者就是自己：说明同一账号在别的标签页/浏览器里留下了没过期的锁
-       （服务端按 username + client_id 判定，本连接既不能续租也不能抢占）。先走 HTTP 释放
-       （管理员是 force 释放）再重试一次 acquire，避免用户看到「点获取控制没反应」。 */
-  function controlAcquireWs(deviceId, retriedOwnLock) {
+  // An occupied lease, even for this account in another tab, requires explicit takeover.
+  function controlAcquireWs(deviceId, onlyIfFree, retried) {
+    var generation = watchBindingGeneration;
+    function current() {
+      return generation === watchBindingGeneration && (!onlyIfFree ||
+        (state.watchActive && String(state.deviceId) === String(deviceId) && !state.controlOwnership));
+    }
+    if (!current()) return Promise.resolve(null);
     return openControlSocket(deviceId, currentUsername()).then(function (ws) {
+      if (!current()) return null;
       if (!ws) {
-        if (!retriedOwnLock) {
+        if (!retried) {
           return new Promise(function (resolve) { window.setTimeout(resolve, 400); }).then(function () {
-            return controlAcquireWs(deviceId, true);
+            return current() ? controlAcquireWs(deviceId, onlyIfFree, true) : null;
           });
         }
         return Promise.reject(new Error('控制通道未连接（可能是网络或权限问题）'));
       }
+      if (ws !== state.controlSocket || state.pendingControl) return null;
       return new Promise(function (resolve, reject) {
         state.pendingControl = { kind: 'acquire', resolve: resolve, reject: reject, timer: window.setTimeout(function () {
           state.pendingControl = null;
           reject(new Error('控制请求超时（设备未响应）'));
         }, 8000) };
-        controlSend({ type: 'acquire_control', force: false });
+        controlSend({ type: 'acquire_control', force: false, only_if_free: onlyIfFree });
       }).then(function (r) {
-        var me = currentUsername();
-        if (!retriedOwnLock && r && r.ok === false && r.owner && me && String(r.owner) === String(me)) {
-          // 非管理员释放自己的陈旧锁会被服务端按 client_id 拒绝：忽略释放失败，
-          // 让重试的结果（ok / owner）走原来的映射，不额外抛错。
-          return controlReleaseHttp(deviceId).catch(function () {}).then(function () {
-            return controlAcquireWs(deviceId, true);
-          });
-        }
         return { session: Object.assign({}, state.session || {}, { id: deviceId, controller: r && r.ok ? 'self' : (r && r.owner ? 'other' : 'free') }) };
       });
     });
@@ -4643,7 +4516,6 @@
   function resetWatchBinding() {
     watchBindingGeneration++;
     state.viewerStopTerminal = true;
-    resetViewerStopTracking(false);
     closeVideoSocket(true);
     closeControlSocket();
     state.session = null;
@@ -4751,6 +4623,10 @@
       requireSuccessful(payload, '投屏启动失败');
       if (!payload || !payload.ok) throw new Error('投屏启动失败');
       adoptViewerStopSettings(payload.viewer_stop);
+      if (generation !== watchBindingGeneration) {
+        releaseStaleViewer(deviceId, payload);
+        return { ok: false, stale: true };
+      }
       var sess = payload.sessions && payload.sessions[deviceId];
       var adapted = {
         id: deviceId,
@@ -4849,7 +4725,7 @@
     var params = (opts && opts.params) || {};
     var deviceId = params.deviceId || params.id || state.deviceId;
     if (!deviceId) return Promise.reject(new Error('请先选择设备'));
-    return controlAcquireWs(deviceId);
+    return controlAcquireWs(deviceId, params.onlyIfFree === true);
   }
 
   function handlerControlTakeover(opts) {
@@ -5015,7 +4891,7 @@
     }
     var uqKeys = ['default_preset', 'default_preset_id', 'video_default_preset', 'enabled_presets', 'bandwidth_preset', 'bandwidth_profile', 'bandwidth_profile_id', 'max_size_limit'];
     uqKeys.forEach(function (k) { if (body[k] !== undefined) adminUpdates[k] = body[k]; });
-    ['viewer_hidden_stop_enabled', 'viewer_hidden_stop_minutes', 'viewer_blur_stop_enabled', 'viewer_blur_stop_minutes', 'viewer_stop_settings_synced'].forEach(function (k) {
+    ['viewer_idle_minutes', 'control_idle_minutes', 'viewer_warning_seconds', 'viewer_grid_idle_enabled', 'disconnect_seconds', 'unwatched_seconds', 'viewer_hidden_stop_enabled', 'viewer_hidden_stop_minutes', 'viewer_blur_stop_enabled', 'viewer_blur_stop_minutes', 'viewer_stop_settings_synced'].forEach(function (k) {
       if (body[k] !== undefined) adminUpdates[k] = body[k];
     });
     if (body.viewerHiddenStopEnabled !== undefined) adminUpdates.viewer_hidden_stop_enabled = body.viewerHiddenStopEnabled;
@@ -5031,12 +4907,7 @@
       if (body.legacyAvail === true) modes.push('legacy');
       adminUpdates.enabled_stream_modes = modes.length ? modes : ['raw'];
     }
-    var hasIdle = body.idleStopMin !== undefined && body.idleStopMin !== '' && !isNaN(Number(body.idleStopMin));
     var hasSession = body.sessionLimitH !== undefined && body.sessionLimitH !== '' && !isNaN(Number(body.sessionLimitH));
-    if (hasIdle) {
-      var idleVal = Number(body.idleStopMin);
-      adminUpdates.auto_stop_minutes = body.idleStopUnit === 'sec' ? Math.round(idleVal / 60) : Math.round(idleVal);
-    }
     if (hasSession) {
       var sessionVal = Number(body.sessionLimitH);
       adminUpdates.max_session_minutes = body.sessionLimitUnit === 'h' ? Math.round(sessionVal * 60) : Math.round(sessionVal);
@@ -5387,7 +5258,7 @@
       config_name: body.configName || body.config_name,
       device_id: body.deviceId || body.device_id,
       enabled: body.enabled !== false,
-      can_run: body.canRun !== undefined ? !!body.canRun : true,
+      can_run: body.canRun === true,
       can_edit: body.canEdit !== undefined ? !!body.canEdit : false,
       grant_view: body.grantView === true,
       confirm_move: body.confirmMove === true
@@ -5443,7 +5314,7 @@
             return {
               config_name: name,
               device_id: binding.device_id || null,
-              can_run: binding.can_run !== false,
+              can_run: binding.can_run === true,
               can_edit: binding.can_edit === true,
               is_default: binding.is_default === true || (index === 0 && !Object.keys(names).some(function (key) { return names[key].is_default; }))
             };
@@ -5556,7 +5427,7 @@
             username: username,
             config_name: configName,
             enabled: true,
-            can_run: existing ? existing.can_run !== false : true,
+            can_run: !!existing && existing.can_run === true,
             can_edit: existing ? existing.can_edit === true : false,
             is_default: configName === defaultName,
             device_id: existing && existing.device_id ? existing.device_id : undefined
@@ -5624,7 +5495,7 @@
     var req = {
       username: body.userId || (rel && rel.username),
       config_name: body.configId || (rel && rel.configName),
-      can_run: body.canRun !== undefined ? !!body.canRun : true,
+      can_run: body.canRun === true,
       can_edit: body.canEdit !== undefined ? !!body.canEdit : false
     };
     if (body.deviceId !== undefined) req.device_id = body.deviceId || null;
@@ -5641,7 +5512,7 @@
     var req = {
       username: body.userId,
       config_name: body.configId,
-      can_run: body.canRun !== undefined ? !!body.canRun : true,
+      can_run: body.canRun === true,
       can_edit: body.canEdit !== undefined ? !!body.canEdit : false
     };
     if (body.deviceId !== undefined) req.device_id = body.deviceId || null;
@@ -5677,7 +5548,7 @@
         var req = {
           username: userId || rel.username,
           config_name: rel.configName,
-          can_run: r.canRun !== undefined ? !!r.canRun : true,
+          can_run: r.canRun === true,
           can_edit: r.canEdit !== undefined ? !!r.canEdit : false,
           is_default: !!r.isDefault
         };
@@ -5735,7 +5606,7 @@
           config_name: c.config_name,
           displayName: c.config_name,
           task: '自动化任务',
-          can_run: c.can_run !== false,
+          can_run: c.can_run === true,
           can_edit: c.can_edit === true,
           is_default: c.is_default === true,
           // 管理员没有绑定时后端会回退到 Runtime 配置目录，这不是绑定关系；

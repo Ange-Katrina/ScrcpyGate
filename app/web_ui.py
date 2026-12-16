@@ -285,6 +285,7 @@ EXTRA_SCRIPTS = {
         ADMIN_DASHBOARD_SCRIPT_TAG,
         AUDIT_MAPPING_SCRIPT_TAG,
         DASHBOARD_STATE_SCRIPT_TAG,
+        f'<script src="{asset_url("shared/viewer-policy.js")}"></script>',
         V2_ADAPTER_SCRIPT_TAG,
         MIRROR_GRID_SCRIPT_TAG,
         PAGE_SCRIPT_TAGS["mirror"],

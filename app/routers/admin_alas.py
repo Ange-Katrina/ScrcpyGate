@@ -8,9 +8,10 @@ import logging
 
 from fastapi import APIRouter, HTTPException, Request
 
-from .. import alas, alas_visibility, i18n, security, storage
-from ..booleans import InvalidBooleanValue
-from ..http_helpers import parse_body, parse_bool, public_error_detail
+from .. import alas, alas_gateway, alas_visibility, i18n, security, storage
+from ..account_access import account_connections
+from ..booleans import InvalidBooleanValue, parse_bool_strict
+from ..http_helpers import parse_body, public_error_detail
 from ..runtime import runtime_for
 from ..services.alas_service import (
     admin_alas_payload,
@@ -286,7 +287,15 @@ async def admin_set_alas_permission(request: Request):
     security.verify_csrf(request)
     admin = security.require_admin(request)
     payload = await parse_body(request)
-    return await asyncio.to_thread(_set_alas_permission_sync, request, admin, payload)
+    username = str(payload.get("username") or "").strip()
+    previous = await asyncio.to_thread(storage.list_user_alas_bindings, username) if username else []
+    try:
+        return await asyncio.to_thread(_set_alas_permission_sync, request, admin, payload)
+    finally:
+        # Reclaim live viewers even if a post-commit notification failed.
+        for device_id in {row["device_id"] for row in previous if row.get("device_id")}:
+            if not await asyncio.to_thread(storage.user_can, username, device_id, "view"):
+                await account_connections.close_device_connections(username, device_id)
 
 
 def _set_alas_permission_sync(request: Request, admin: dict, payload: dict):
@@ -296,7 +305,13 @@ def _set_alas_permission_sync(request: Request, admin: dict, payload: dict):
     device_context_submitted = "device_id" in payload
     requested_device_ref = str(payload.get("device_id") or "").strip()
     device_id = resolve_device_or_404(requested_device_ref) if requested_device_ref else None
-    enabled = parse_bool(payload.get("enabled"), bool(config_name))
+    try:
+        for key in ("enabled", "delete_all", "can_run", "can_edit", "grant_view", "is_default", "confirm_move"):
+            if key in payload and not (key == "is_default" and payload[key] is None):
+                payload[key] = parse_bool_strict(payload[key])
+    except InvalidBooleanValue:
+        raise HTTPException(status_code=400, detail=i18n.translate("server.error.invalid_setting_value")) from None
+    enabled = payload.get("enabled", bool(config_name))
     if not storage.get_user(username):
         raise HTTPException(status_code=400, detail=i18n.translate("server.error.invalid_username"))
     if config_name:
@@ -305,7 +320,7 @@ def _set_alas_permission_sync(request: Request, admin: dict, payload: dict):
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=i18n.translate("server.error.invalid_alas_config_name")) from exc
     if not enabled:
-        delete_all = parse_bool(payload.get("delete_all"), False)
+        delete_all = payload.get("delete_all") is True
         if config_name:
             storage.delete_user_alas_binding(username, config_name)
             detail = f"{username}:{config_name}"
@@ -316,6 +331,7 @@ def _set_alas_permission_sync(request: Request, admin: dict, payload: dict):
             detail = username
         else:
             raise HTTPException(status_code=400, detail=i18n.translate("server.error.alas_config_name_required"))
+        alas_gateway.revoke_user_contexts(username)
         audit_request(
             request,
             admin,
@@ -337,23 +353,19 @@ def _set_alas_permission_sync(request: Request, admin: dict, payload: dict):
         return {"ok": True, "push_cleanup": push_cleanup, **admin_alas_permissions_payload()}
     if not config_name:
         raise HTTPException(status_code=400, detail=i18n.translate("server.error.alas_config_name_required"))
-    can_run = parse_bool(payload.get("can_run"), True)
-    can_edit = parse_bool(payload.get("can_edit"), False)
-    grant_view = parse_bool(payload.get("grant_view"), False)
-    raw_default = payload.get("is_default")
-    is_default = None if raw_default is None else parse_bool(raw_default, False)
+    can_run = payload.get("can_run") is True
+    can_edit = payload.get("can_edit") is True
+    grant_view = payload.get("grant_view") is True
+    is_default = payload.get("is_default")
     selected_device_id = device_id
     # 「把配置改绑到另一台设备」是移动而不是新增：前端文案承诺不会静默覆盖，
     # 所以没有显式确认时先用 409 把当前/目标设备报回去，由界面二次确认。
-    try:
-        existing_binding = storage.get_user_alas_binding(username, config_name)
-    except Exception:
-        existing_binding = None
+    existing_binding = storage.get_user_alas_binding(username, config_name)
     if device_context_submitted and existing_binding:
         current_device_id = str(existing_binding.get("device_id") or "").strip()
         target_device_id = str(device_id or "").strip()
         if current_device_id and target_device_id and current_device_id != target_device_id:
-            if not parse_bool(payload.get("confirm_move"), False):
+            if payload.get("confirm_move") is not True:
                 # 提示里用设备名而不是内部 id：管理员看到的是设备列表里的名字。
                 def _device_label(device_ref: str) -> str:
                     row = storage.get_device(device_ref)
@@ -424,6 +436,7 @@ def _set_alas_permission_sync(request: Request, admin: dict, payload: dict):
     except ValueError as exc:
         status_code = 409 if str(exc) == "device_view_permission_required" else 400
         raise HTTPException(status_code=status_code, detail=public_error_detail(exc)) from exc
+    alas_gateway.revoke_user_contexts(username)
     audit_request(
         request,
         admin,

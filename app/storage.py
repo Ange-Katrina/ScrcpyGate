@@ -15,6 +15,8 @@ from .logging_config import prune_rotated_log_files, sanitize_log_text, sanitize
 from .config import env_str as _read_env_str
 from .config import env_int as _read_env_int
 from . import runtime_settings as rt
+from . import viewer_policy
+from .booleans import parse_bool_strict
 from .config import secret_value
 from .config_defaults import DEFAULTS
 from .alas_secrets import (
@@ -149,6 +151,7 @@ AUDIT_LOGGER = logging.getLogger(__name__)
 SQLITE_INT_MAX = (1 << 63) - 1
 
 DEFAULT_SETTINGS = {
+    **viewer_policy.DEFAULTS,
     "video_profile": "balanced",
     # Administrator-selected ordinary projection default.  Kept separate from
     # the legacy video_profile key so old clients and saved settings continue
@@ -180,13 +183,13 @@ DEFAULT_SETTINGS = {
     "video_bandwidth_preset": "",
     "video_bandwidth_profile": "",
     "video_max_size_limit": "1920",
-    "auto_stop_time": "15",
-    "auto_stop_minutes": "15",
+    "auto_stop_time": "1",
+    "auto_stop_minutes": "1",
     "max_session_minutes": "0",
     "viewer_hidden_stop_enabled": "true",
     "viewer_hidden_stop_minutes": "5",
     "viewer_blur_stop_enabled": "false",
-    "viewer_blur_stop_minutes": "5",
+    "viewer_blur_stop_minutes": "10",
     "viewer_stop_settings_synced": "false",
     "alas_enabled": "false",
     "alas_base_url": "http://127.0.0.1:22267",
@@ -641,12 +644,29 @@ def init_db(*, generated_admin: bool = False) -> bool:
         return _init_db_locked(generated_admin=generated_admin)
 
 
+def _migrate_viewer_delays(conn: sqlite3.Connection) -> None:
+    # Preserve the old shared delay once, before inserting defaults for a new installation.
+    old = conn.execute(
+        "SELECT value FROM settings WHERE key IN ('auto_stop_minutes', 'auto_stop_time') "
+        "ORDER BY key LIMIT 1"
+    ).fetchone()
+    if old and not conn.execute("SELECT 1 FROM settings WHERE key='unwatched_seconds'").fetchone():
+        try:
+            delay = min(86400, max(0, int(old[0]) * 60))
+        except ValueError:
+            delay = 900
+        for key, value in {"unwatched_seconds": delay, "disconnect_seconds": delay or 5,
+                           "viewer_idle_minutes": 0, "control_idle_minutes": 0}.items():
+            conn.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (key, str(value)))
+
+
 def _init_db_locked(*, generated_admin: bool = False) -> bool:
     with db_connect() as conn:
         storage_schema.create_base_schema(conn)
         _migrate_user_alas_configs(conn)
         _migrate_audit_log(conn)
         storage_schema.ensure_compatibility_schema(conn, logger=AUDIT_LOGGER)
+        _migrate_viewer_delays(conn)
         for key, value in DEFAULT_SETTINGS.items():
             if key.startswith("geo_"):
                 continue  # Absence means env/default; explicit UI settings remain authoritative.
@@ -2492,6 +2512,7 @@ def get_settings(keys: list[str] | None = None) -> dict:
 
 
 VIEWER_STOP_SETTING_KEYS = (
+    *viewer_policy.DEFAULTS,
     "viewer_hidden_stop_enabled",
     "viewer_hidden_stop_minutes",
     "viewer_blur_stop_enabled",
@@ -2531,6 +2552,7 @@ def viewer_stop_settings(settings: dict | None = None) -> dict:
         blur_enabled = hidden_enabled
         blur_minutes = hidden_minutes
     return {
+        **viewer_policy.values(source),
         "viewer_hidden_stop_enabled": hidden_enabled,
         "viewer_hidden_stop_minutes": hidden_minutes,
         "viewer_blur_stop_enabled": blur_enabled,
@@ -2907,6 +2929,7 @@ def upsert_user(
                 # 以普通身份控制全部设备，因此降级即回收；重新提权后管理员本来
                 # 就全局放行，需要显式授权时会由管理员重新分配。
                 conn.execute("DELETE FROM user_devices WHERE username=?", (username,))
+                _revoke_user_access(conn, username)
         else:
             if not password:
                 raise ValueError("password_required")
@@ -3220,12 +3243,11 @@ def upsert_user_alas_binding_with_view(
                 if not permission or not permission["can_view"]:
                     if not grant_view:
                         raise ValueError("device_view_permission_required")
-                    # 只有「由 ALAS 新建」的行才标记来源为 alas；已有的手动授权
-                    # 只补 can_view，来源保持不变。
+                    # A newly granted ALAS view must never reactivate stale control bits.
                     conn.execute(
-                        "INSERT INTO user_devices(username,device_id,can_view,can_control,source) VALUES(?,?,1,?, 'alas') "
-                        "ON CONFLICT(username,device_id) DO UPDATE SET can_view=1",
-                        (username, device_id, 1 if permission and permission["can_control"] else 0),
+                        "INSERT INTO user_devices(username,device_id,can_view,can_control,source) VALUES(?,?,1,0,'alas') "
+                        "ON CONFLICT(username,device_id) DO UPDATE SET can_view=1,can_control=0,source='alas'",
+                        (username, device_id),
                     )
             previous_device_id = str((existing["device_id"] if existing else "") or "").strip()
             count = conn.execute("SELECT COUNT(*) FROM user_alas_configs WHERE username=?", (username,)).fetchone()[0]
@@ -3495,6 +3517,8 @@ def upsert_device(device_id: str, name: str, address: str, enabled: bool = True)
             (device_id, name or address or device_id, address or device_id, 1 if enabled else 0, time.strftime("%Y-%m-%d %H:%M:%S")),
         )
         _grant_device_to_admins(conn, device_id)
+        if not enabled:
+            conn.execute("DELETE FROM control_locks WHERE device_id=?", (device_id,))
         conn.commit()
 
 
@@ -3513,28 +3537,40 @@ def get_device(device_id: str):
         return conn.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
 
 
+def _device_allowed(conn, username: str, device_id: str, action: str, now: int) -> bool:
+    """Read account, target and grants from the same snapshot as the protected write."""
+    if action not in ("view", "control") or not username or not device_id:
+        return False
+    row = conn.execute(
+        """
+        SELECT u.role, u.enabled, u.expires_at, ud.can_view, ud.can_control
+        FROM users u JOIN devices d ON d.id=? AND d.enabled=1
+        LEFT JOIN user_devices ud ON ud.username=u.username AND ud.device_id=d.id
+        WHERE u.username=?
+        """,
+        (device_id, username),
+    ).fetchone()
+    if not row or not user_is_active(row, now):
+        return False
+    return row["role"] == "admin" or (
+        row["can_view"] == 1 and (action == "view" or row["can_control"] == 1)
+    )
+
+
 def user_can(username: str, device_id: str, action: str) -> bool:
-    col = "can_control" if action == "control" else "can_view"
-    current = now_ts()
     with db_connect() as conn:
-        user = conn.execute("SELECT role,expires_at,enabled FROM users WHERE username=?", (username,)).fetchone()
-        if not user:
-            return False
-        if not user_is_active(user, current):
-            return False
-        if user["role"] == "admin":
-            row = conn.execute("SELECT enabled FROM devices WHERE id=?", (device_id,)).fetchone()
-            return bool(row and row["enabled"])
-        row = conn.execute(
-            f"""
-            SELECT ud.{col}
-            FROM user_devices ud
-            JOIN devices d ON d.id=ud.device_id
-            WHERE ud.username=? AND ud.device_id=? AND d.enabled=1
-            """,
-            (username, device_id),
-        ).fetchone()
-    return bool(row and row[col])
+        return _device_allowed(conn, username, device_id, action, now_ts())
+
+
+def _prune_control_grants(conn, username: str, device_id: str | None = None) -> None:
+    rows = conn.execute(
+        "SELECT device_id FROM control_locks WHERE username=? AND (? IS NULL OR device_id=?)",
+        (username, device_id, device_id),
+    ).fetchall()
+    for row in rows:
+        target = row["device_id"]
+        if not _device_allowed(conn, username, target, "control", now_ts()):
+            conn.execute("DELETE FROM control_locks WHERE username=? AND device_id=?", (username, target))
 
 
 def list_permissions() -> list[dict]:
@@ -3567,17 +3603,12 @@ def set_permission(username: str, device_id: str, can_view: bool, can_control: b
                 "INSERT OR REPLACE INTO user_devices(username,device_id,can_view,can_control,source) VALUES(?,?,?,?, 'manual')",
                 (username, device_id, 1 if can_view else 0, 1 if can_control else 0),
             )
+        _prune_control_grants(conn, username, device_id)
         conn.commit()
 
 
 def _permission_bool(value, default=False):
-    if value is None:
-        return bool(default)
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, int):
-        return value != 0
-    return str(value).strip().lower() in ("1", "true", "yes", "on")
+    return bool(default) if value is None else parse_bool_strict(value)
 
 
 def _normalize_device_permissions(conn, device_permissions: list[dict]) -> dict[str, tuple[bool, bool]]:
@@ -3621,14 +3652,14 @@ def _normalize_alas_bindings(
         if config_key in seen_configs:
             raise ValueError("duplicate_alas_binding")
         seen_configs.add(config_key)
-        if item.get("enabled") is False:
+        if not _permission_bool(item.get("enabled"), True):
             continue
         storage_alas.require_config_available(conn, username, config_name)
         raw_device = str(item.get("device_id") or item.get("deviceId") or "").strip()
         device_id = raw_device or None
         if device_id and not conn.execute("SELECT 1 FROM devices WHERE id=?", (device_id,)).fetchone():
             raise ValueError("invalid_device")
-        can_run = _permission_bool(item.get("can_run", item.get("canRun")), True)
+        can_run = _permission_bool(item.get("can_run", item.get("canRun")), False)
         can_edit = _permission_bool(item.get("can_edit", item.get("canEdit")), False)
         grant_view = _permission_bool(item.get("grant_view", item.get("grantView")), False)
         if device_id and role != "admin" and not normalized_devices.get(device_id, (False, False))[0]:
@@ -3675,6 +3706,12 @@ def replace_user_permissions(
             # Validate and normalize every device first so a malformed row
             # cannot leave a partially replaced permission matrix.
             normalized_devices = _normalize_device_permissions(conn, device_permissions)
+            # A round trip through the matrix must not turn an ALAS-only grant into a manual one.
+            inherited = {row[0] for row in conn.execute(
+                "SELECT device_id FROM user_devices WHERE username=? AND source='alas'", (username,)
+            )}
+            explicit_devices = {key for key, (_, control) in normalized_devices.items()
+                                if control or key not in inherited}
             normalized_alas = (
                 _normalize_alas_bindings(conn, username, str(user["role"]), alas_assignments, normalized_devices)
                 if replace_alas
@@ -3684,8 +3721,9 @@ def replace_user_permissions(
             conn.execute("DELETE FROM user_devices WHERE username=?", (username,))
             if user["role"] != "admin":
                 conn.executemany(
-                    "INSERT INTO user_devices(username,device_id,can_view,can_control) VALUES(?,?,?,?)",
-                    [(username, device_id, int(view), int(control)) for device_id, (view, control) in normalized_devices.items()],
+                    "INSERT INTO user_devices(username,device_id,can_view,can_control,source) VALUES(?,?,?,?,?)",
+                    [(username, device_id, int(view), int(control), "manual" if device_id in explicit_devices else "alas")
+                     for device_id, (view, control) in normalized_devices.items()],
                 )
             if replace_alas:
                 conn.execute("DELETE FROM user_alas_configs WHERE username=?", (username,))
@@ -3709,10 +3747,15 @@ def replace_user_permissions(
                             for config_name, device_id, can_run, can_edit, _is_default, _grant_view in normalized_alas
                         ],
                     )
+            _reclaim_alas_device_views(conn, username, list(inherited))
+            _prune_control_grants(conn, username)
+            grant_count = conn.execute(
+                "SELECT COUNT(*) FROM user_devices WHERE username=?", (username,)
+            ).fetchone()[0]
             conn.commit()
             return {
                 "username": username,
-                "device_permissions": len(normalized_devices) if user["role"] != "admin" else 0,
+                "device_permissions": grant_count,
                 "alas_assignments": len(normalized_alas) if replace_alas else len(_binding_rows(conn, username)),
                 "alas_assignments_replaced": replace_alas,
             }
@@ -4163,20 +4206,27 @@ def authenticate(username: str, password: str) -> dict | None:
     return verified
 
 
-def acquire_lock(device_id: str, username: str, client_id: str, force: bool = False, ttl_seconds: int = 90) -> dict:
+def acquire_lock(
+    device_id: str, username: str, client_id: str, force: bool = False, ttl_seconds: int = 90,
+    *, only_if_free: bool = False,
+) -> dict:
     ts = now_ts()
     expires = ts + ttl_seconds
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        account = conn.execute("SELECT expires_at,enabled FROM users WHERE username=?", (username,)).fetchone()
-        if not user_is_active(account, ts):
-            conn.execute("DELETE FROM control_locks WHERE username=?", (username,))
+        if not _device_allowed(conn, username, device_id, "control", ts):
+            conn.execute("DELETE FROM control_locks WHERE device_id=? AND username=?", (device_id, username))
             conn.commit()
-            return {"ok": False, "owner": "", "expires_at": 0, "error": "account_disabled" if account and "enabled" in account.keys() and not bool(account["enabled"]) else "account_expired"}
+            return {"ok": False, "owner": "", "expires_at": 0, "error": "device_denied"}
         current = conn.execute("SELECT * FROM control_locks WHERE device_id=?", (device_id,)).fetchone()
         if current and current["expires_at"] < ts:
             conn.execute("DELETE FROM control_locks WHERE device_id=?", (device_id,))
             current = None
+
+        # Check inside BEGIN IMMEDIATE so a late auto-request cannot displace a newer owner.
+        if current and only_if_free:
+            conn.commit()
+            return {"ok": False, "owner": current["username"], "expires_at": current["expires_at"]}
 
         if current and not force:
             same_user = current["username"] == username
@@ -4203,9 +4253,8 @@ def renew_lock(device_id: str, username: str, client_id: str, ttl_seconds: int =
     expires = ts + ttl_seconds
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        account = conn.execute("SELECT expires_at,enabled FROM users WHERE username=?", (username,)).fetchone()
-        if not user_is_active(account, ts):
-            conn.execute("DELETE FROM control_locks WHERE username=?", (username,))
+        if not _device_allowed(conn, username, device_id, "control", ts):
+            conn.execute("DELETE FROM control_locks WHERE device_id=? AND username=?", (device_id, username))
             conn.commit()
             return False
         row = conn.execute("SELECT * FROM control_locks WHERE device_id=?", (device_id,)).fetchone()

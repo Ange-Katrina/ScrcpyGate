@@ -287,6 +287,11 @@ def _normalize_imported_video(section: dict) -> dict[str, str]:
                 field="auto_stop_minutes",
             )
         updates["auto_stop_minutes"] = str(minutes)
+        updates["unwatched_seconds"] = str(minutes * 60)
+    if any(key in section for key in storage.VIEWER_STOP_SETTING_KEYS):
+        from .admin_video import _viewer_stop_updates
+
+        updates.update(_viewer_stop_updates(section, storage.get_settings()))
     if section.get("max_session_minutes") not in (None, ""):
         try:
             session_minutes = int(section["max_session_minutes"])
@@ -565,7 +570,9 @@ def _admin_ui_settings_export_payload() -> dict:
         # maxMirrorHours，导致「导出→导入」会把管理员设的时长上限悄悄丢成默认值。
         "max_session_minutes",
     )
-    video = {key: storage.get_settings([key]).get(key) for key in video_keys}
+    video_settings = storage.get_settings()
+    video = {key: video_settings.get(key) for key in video_keys}
+    video.update(storage.viewer_stop_settings(video_settings))
     export_theme = str(settings["ui_theme_mode"])
     if export_theme == "system":
         export_theme = "auto"

@@ -42,6 +42,9 @@ ALAS_STATUS_CACHE_MAX_ENTRIES = 256
 class RuntimeState:
     """Mutable resources owned by one FastAPI application instance."""
 
+    viewer_policy_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    viewer_policy_snapshot: dict | None = None
+    viewer_policy_expires: float = 0.0
     audit_dispatcher: AuditDispatcher | None = None
     access_writer: AccessLogWriter | None = None
     mirror_autostop_task: asyncio.Task | None = None
@@ -97,6 +100,20 @@ def _bounded_minutes(raw: Any, default: int, maximum: int) -> int:
     return max(0, min(value, maximum))
 
 
+async def connection_policy(connection: _AppConnection) -> dict:
+    """Coalesce simultaneous grid/control policy reads without caching per-user data."""
+    runtime = runtime_for(connection)
+    loop = asyncio.get_running_loop()
+    async with runtime.viewer_policy_lock:
+        if runtime.viewer_policy_snapshot is None or loop.time() >= runtime.viewer_policy_expires:
+            settings = await asyncio.to_thread(storage.get_settings, [*storage.VIEWER_STOP_SETTING_KEYS, "max_session_minutes"])
+            policy = storage.viewer_stop_settings(settings)
+            policy["max_session_minutes"] = _bounded_minutes(settings.get("max_session_minutes"), default=0, maximum=10080)
+            runtime.viewer_policy_snapshot = policy
+            runtime.viewer_policy_expires = loop.time() + 1
+        return runtime.viewer_policy_snapshot
+
+
 def auto_stop_minutes() -> int:
     missing = object()
     raw = storage.get_setting("auto_stop_minutes", missing)
@@ -111,15 +128,11 @@ def max_session_minutes() -> int:
     return _bounded_minutes(raw, default=0, maximum=10080)
 
 
-def disconnect_stop_delay_seconds() -> float:
-    """How long an unwatched session may keep running after its last viewer leaves.
-
-    ``auto_stop_minutes`` owns this window, matching the admin copy and the
-    idle sweep in :func:`mirror_autostop_loop`.  A zero setting keeps only the
-    short reconnect grace so an abandoned stream is still cleaned up.
-    """
-    minutes = auto_stop_minutes()
-    return float(minutes * 60) if minutes > 0 else rt.get("MIRROR_VIEWER_DISCONNECT_GRACE", VIEWER_DISCONNECT_GRACE)
+def disconnect_stop_delay_seconds(abnormal: bool = False) -> float:
+    policy = storage.viewer_stop_settings()
+    if abnormal:
+        return policy["disconnect_seconds"]
+    return policy["unwatched_seconds"] or rt.get("MIRROR_VIEWER_DISCONNECT_GRACE", VIEWER_DISCONNECT_GRACE)
 
 
 async def mirror_autostop_loop() -> None:
@@ -149,13 +162,13 @@ async def mirror_autostop_loop() -> None:
             )
 
     while True:
-        await asyncio.sleep(10)
+        await asyncio.sleep(5)
         try:
-            minutes = auto_stop_minutes()
-            stopped = [] if minutes <= 0 else await manager.stop_idle_sessions(minutes * 60)
+            seconds = await asyncio.to_thread(disconnect_stop_delay_seconds)
+            stopped = await manager.stop_idle_sessions(seconds)
             for device_id in stopped:
-                await record_autostop_audit(device_id, {"idle_minutes": minutes})
-            session_limit = max_session_minutes()
+                await record_autostop_audit(device_id, {"idle_seconds": seconds})
+            session_limit = await asyncio.to_thread(max_session_minutes)
             if session_limit > 0:
                 expired = await manager.stop_expired_sessions(session_limit * 60)
                 for device_id in expired:

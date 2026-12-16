@@ -231,9 +231,6 @@ document.addEventListener('DOMContentLoaded',function(){
       var mirrorPanel=document.getElementById('mirror-panel');
       var workspace=document.getElementById('workspace');
       var overlays=Array.prototype.slice.call(document.querySelectorAll('.conn-overlay'));
-      var cdBlock=document.getElementById('cd-block');
-      var cdSep=document.getElementById('cd-sep');
-      var cdTime=document.getElementById('cd-time');
       var cdBanner=document.getElementById('countdown-banner');
       var cdBannerText=document.getElementById('cd-banner-text');
       var navBtns=['cb-back','cb-home','cb-tasks'].map(function(id){return document.getElementById(id);});
@@ -288,10 +285,7 @@ document.addEventListener('DOMContentLoaded',function(){
       // 控制权持有者（用户名）：状态栏「控制权」胶囊显示「我 / 某人 / 空闲」。
       var controlOwner='';
       var watchState='idle';
-      var remaining=0;
-      var cdTimer=null;
-      var viewerStopWarning=false;
-      var baseDocumentTitle=document.title;
+      var warningHome=cdBanner.parentNode;
       var selectedDevice=null;
       var deviceItems=[];
       var deviceLoadError=false;
@@ -731,10 +725,6 @@ document.addEventListener('DOMContentLoaded',function(){
         }).catch(function(error){ showToast(apiErrorText(error)); throw error; });
       }
 
-      function fmtTime(s){
-        var m=Math.floor(s/60), ss=s%60;
-        return (m<10?'0':'')+m+':'+(ss<10?'0':'')+ss;
-      }
       /* 投屏进行中（含连接/等关键帧）：旋转按钮的可用条件，也是「画框」在拿到真实
          尺寸前是否已经进入投屏布局的判断依据（避免开始投屏时才从 16:9 大框缩回画面大小）。 */
       var LIVE_WATCH_STATES=['connecting','waiting','websocket','hello','keyframe','resuming','playing'];
@@ -819,60 +809,6 @@ document.addEventListener('DOMContentLoaded',function(){
         // 全屏里「获取控制」可能就藏在收起的把手后面，把手要跟着状态点亮。
         updateFullscreenDockToggle();
       }
-      function stopCountdown(){
-        clearInterval(cdTimer);
-        cdTimer=null;
-        cdBlock.hidden=true;
-        cdSep.hidden=true;
-        cdBanner.classList.remove('show');
-        normalizeStatusPill();
-      }
-      function startCountdown(){
-        if (!remaining) { cdBlock.hidden=true; cdSep.hidden=true; normalizeStatusPill(); return; }
-        cdBlock.hidden=false;
-        cdSep.hidden=false;
-        normalizeStatusPill();
-        clearInterval(cdTimer);
-        cdTimer=setInterval(function(){
-          remaining--;
-          if(remaining<=0){ remaining=0; }
-          cdTime.textContent=fmtTime(remaining);
-          updateBanner();
-          if(remaining<=0){
-            clearInterval(cdTimer);
-            cdTimer=null;
-            endByTimeout();
-          }
-        },1000);
-        cdTime.textContent=fmtTime(remaining);
-        updateBanner();
-      }
-      function updateBanner(){
-        if(viewerStopWarning){
-          cdBannerText.textContent='将在 60 秒后停止观看';
-          cdBanner.classList.add('show');
-          return;
-        }
-        if(remaining<=0){
-          // 没有「离开自动停止」警告、也没有会话时限倒计时：直接收起横幅。
-          // 这里以前只改文案不收起，于是切回页面（适配层取消警告）后横幅还挂着，
-          // 用户以为必须点「延长 10 分钟」才能继续看。
-          cdBanner.classList.remove('show');
-          return;
-        }
-        if(remaining>300){ cdBanner.classList.remove('show'); return; }
-        cdBannerText.textContent=remaining>60?('将在 '+Math.ceil(remaining/60)+' 分钟后停止观看'):('将在 '+remaining+' 秒后停止观看');
-        cdBanner.classList.add('show');
-      }
-      function endByTimeout(){
-        showToast('观看时长已用完，当前观看会话已结束');
-        if(fullscreenActive) exitFullscreen();
-        if(currentSession){
-          configuredCall('sessions.stop',{params:{id:currentSession.id,deviceId:selectedDevice&&selectedDevice.id},method:'POST'}).catch(function(){});
-          currentSession=null;
-        }
-        setWatchState('expired');
-      }
       function renderIdleWatchState(){
         var overlay=document.querySelector('.conn-overlay[data-cstate="idle"]');
         if(!overlay) return;
@@ -898,10 +834,6 @@ document.addEventListener('DOMContentLoaded',function(){
         // 原始层：状态切换逐次留痕（「到底是哪一步卡住」靠它对齐）。
         if(watchState!==s) rawState('watch_state',{from:String(watchState||''),to:String(s||'')});
         watchState=s;
-        if(s!=='playing' && viewerStopWarning){
-          viewerStopWarning=false;
-          document.title=baseDocumentTitle;
-        }
         if(s==='idle') renderIdleWatchState();
         var overlayState=(s==='websocket'||s==='hello')?'waiting':s;
         overlays.forEach(function(o){ o.classList.toggle('show',o.getAttribute('data-cstate')===overlayState); });
@@ -925,9 +857,6 @@ document.addEventListener('DOMContentLoaded',function(){
         }
         if(watching){
           setFullscreenQuality(fullscreenActive,!fullscreenActive);
-          startCountdown();
-        }else{
-          stopCountdown();
         }
         renderControl();
         scheduleAdaptiveFrameRefresh();
@@ -964,7 +893,6 @@ document.addEventListener('DOMContentLoaded',function(){
             else { noteControlOwner(ctrlRef); controlState=snapshotControlState(ctrlRef); }
             renderControl();
           }
-          if(currentSession && currentSession.remainingSeconds) { remaining=currentSession.remainingSeconds; startCountdown(); }
         }).catch(function(error){ if(requestGeneration===watchRequestGeneration){ setWatchState('fail'); showToast(apiErrorText(error)); } });
       }
       function cancelCurrentWatch(){
@@ -1343,37 +1271,44 @@ document.addEventListener('DOMContentLoaded',function(){
         if(!fpsShown&&streamLive()){ fpsShown=true; }
         renderQualityFps();
       });
-      document.addEventListener('scrcpygate:viewer-stop-warning',function(){
-        viewerStopWarning=true;
-        document.title='将在 60 秒后停止观看 · '+baseDocumentTitle;
-        cdBannerText.textContent='将在 60 秒后停止观看';
+      var resumeButton=document.getElementById('viewer-resume');
+      document.addEventListener('scrcpygate:viewer-countdown',function(event){
+        var detail=event.detail;
+        var host=detail.grid?document.getElementById('mirror-grid'):warningHome;
+        if(cdBanner.parentNode!==host) host.appendChild(cdBanner);
+        cdBannerText.textContent=detail.text;
+        resumeButton.hidden=detail.mode!=='idle';
+        document.getElementById('viewer-stop-now').hidden=detail.grid && detail.mode==='limit';
         cdBanner.classList.add('show');
       });
       document.addEventListener('scrcpygate:viewer-stop-cancelled',function(){
-        // 切回页面（可见 + 获得焦点）后适配层会取消「离开超时自动停止」并清零计时，
-        // 这里同步收起横幅、恢复标题 —— 不需要用户再点任何按钮。
-        viewerStopWarning=false;
-        document.title=baseDocumentTitle;
-        updateBanner();
+        cdBanner.classList.remove('show');
       });
+      document.addEventListener('scrcpygate:control-idle',function(){
+        showToast(tr('长时间未控制设备，已释放控制权'));
+      });
+      resumeButton.addEventListener('click',function(){ window.ViewerPolicy.resume(); });
+      document.getElementById('viewer-stop-now').addEventListener('click',function(){ window.ViewerPolicy.stop('manual'); });
       document.addEventListener('scrcpygate:viewer-stopped',function(event){
         var detail=event&&event.detail||{};
-        viewerStopWarning=false;
-        document.title=baseDocumentTitle;
-        remaining=0;
+        watchRequestGeneration++;
         currentSession=null;
         controlState='free';
         if(fullscreenActive) exitFullscreen();
         setWatchState(detail.reason==='auth_invalid'?'fail':'idle');
+        if(detail.mode && detail.mode!=='manual' && selectedDevice){
+          delete recentlyWatchedDevices[String(selectedDevice.id)];
+          var idleOverlay=document.querySelector('.conn-overlay[data-cstate="idle"]');
+          idleOverlay.querySelector('h2').textContent=tr('已自动停止观看');
+          idleOverlay.querySelector('p').textContent=tr(window.ViewerPolicy.labels[detail.mode]);
+        }
       });
       document.addEventListener('scrcpygate:account-expired',function(){
         // 到期账户仍处于登录态（可以浏览与续期），这里只说清投屏已停用。
         showToast(tr('账户已到期：投屏与 ALAS 已停用，请联系管理员续期'));
       });
       document.addEventListener('scrcpygate:auth-invalid',function(){
-        viewerStopWarning=false;
-        document.title=baseDocumentTitle;
-        remaining=0;
+        watchRequestGeneration++;
         currentSession=null;
         controlState='free';
         if(fullscreenActive) exitFullscreen();
@@ -1448,13 +1383,6 @@ document.addEventListener('DOMContentLoaded',function(){
       document.getElementById('expired-renew').addEventListener('click',function(){
         configuredCall(['account.renewal.request','users.renewal.request'],{method:'POST',body:{deviceId:selectedDevice && selectedDevice.id,sessionId:currentSession && currentSession.id}}).then(function(){ showToast('续期申请已提交'); }).catch(function(error){ showToast(apiErrorText(error)); });
       });
-      document.getElementById('extend-btn').addEventListener('click',function(){
-        sessionAction('extend','观看时长已延长',{seconds:600,minutes:10}).then(function(payload){
-          var d=payload && (payload.session || payload.data || payload);
-          if(d && d.remainingSeconds){ remaining=d.remainingSeconds; startCountdown(); }
-        }).catch(function(){});
-      });
-
       function takeoverSetStatus(message,isError){
         if(!takeoverStatus) return;
         takeoverStatus.textContent=message ? tr(message) : '';
@@ -1675,7 +1603,7 @@ document.addEventListener('DOMContentLoaded',function(){
         renderControl();
         return payload;
       }
-      function controlRequest(endpoint){
+      function controlRequest(endpoint,onlyIfFree){
         if(controlBusy) return Promise.resolve(null);
         if(!currentSession || watchState!=='playing') return Promise.reject(new Error('请先开始观看会话'));
         var generation=watchRequestGeneration;
@@ -1685,9 +1613,12 @@ document.addEventListener('DOMContentLoaded',function(){
         renderControl();
         return Promise.resolve().then(function(){
           if(generation!==watchRequestGeneration) return null;
-          return window.ScrcpyGateApi.configured(endpoint,{params:{id:sessionId,deviceId:deviceId},method:'POST'});
+          if(onlyIfFree && (!watchingNow()||!canControlNow()||controlState!=='free'||selfHoldsControl())) return null;
+          return window.ScrcpyGateApi.configured(endpoint,{
+            params:{id:sessionId,deviceId:deviceId,onlyIfFree:onlyIfFree===true},method:'POST'
+          });
         }).then(function(payload){
-          if(generation!==watchRequestGeneration||!selectedDevice||deviceId!==selectedDevice.id) return payload;
+          if(!payload||generation!==watchRequestGeneration||!selectedDevice||deviceId!==selectedDevice.id) return payload;
           return applyControlResult(endpoint,payload);
         }).then(function(payload){
           controlBusy=false;
@@ -2232,6 +2163,7 @@ document.addEventListener('DOMContentLoaded',function(){
         syncDockDensity();
         // 全屏留白就是纯黑（#000）：不拉伸、不裁切，也不加任何背景层。
         // 全屏默认获取控制（可在「更多」里关掉）：进入全屏后自动 acquire，非强制接管。
+        if(!next) fullscreenControlAttempt=-1;
         if(next&&!wasActive) autoAcquireControlOnFullscreen();
         if(next&&!dockHidden) scheduleDockAutoHide();
         if(window.ScrcpyGateV2&&typeof window.ScrcpyGateV2.setFullscreenMode==='function'){
@@ -2282,6 +2214,7 @@ document.addEventListener('DOMContentLoaded',function(){
       var WATCH_AUTO_CONTROL_KEY='scrcpygate-watch-auto-control';
       var watchAutoControl=false;
       var watchAutoControlAttemptGeneration=-1;
+      var fullscreenControlAttempt=-1;
       function savedWatchAutoControl(){
         try{ return localStorage.getItem(WATCH_AUTO_CONTROL_KEY)==='1'; }catch(e){ return false; }
       }
@@ -2291,11 +2224,17 @@ document.addEventListener('DOMContentLoaded',function(){
         watchAutoControlBtn.setAttribute('aria-checked',watchAutoControl?'true':'false');
         watchAutoControlBtn.disabled=!workbenchFeatureEnabled('auto_control');
       }
+      // Automatic requests never use the toggle button, which also releases or takes over control.
+      function acquireOnlyIfFree(){
+        if(!watchingNow()||!currentSession||!canControlNow()||controlBusy||controlState!=='free'||selfHoldsControl()) return;
+        controlRequest('sessions.control.acquire',true).catch(function(error){ showToast(apiErrorText(error)); });
+      }
       function autoAcquireControlOnWatch(){
         if(!watchAutoControl||!workbenchFeatureEnabled('auto_control')||watchAutoControlAttemptGeneration===watchRequestGeneration) return;
-        if(!watchingNow()||!currentSession||!canControlNow()||controlState!=='free'||controlBusy||!acquireBtn||acquireBtn.disabled) return;
+        if(!watchingNow()||!currentSession) return;
+        // An occupied device is a completed attempt. Replaying a frame must not queue another try.
         watchAutoControlAttemptGeneration=watchRequestGeneration;
-        acquireBtn.click();
+        acquireOnlyIfFree();
       }
       function savedFullscreenAutoControl(){
         try{
@@ -2325,25 +2264,15 @@ document.addEventListener('DOMContentLoaded',function(){
       function controlAttentionNeeded(){ return watchingNow()&&controlState!=='self'&&canControlNow(); }
       function autoAcquireControlOnFullscreen(){
         if(!fullscreenAutoControl||!fullscreenActive||!workbenchFeatureEnabled('auto_control')) return;
-        if(!canControlNow()) return;
+        if(!watchingNow()||!currentSession||fullscreenControlAttempt===watchRequestGeneration) return;
+        fullscreenControlAttempt=watchRequestGeneration;
         if(!controlAttentionNeeded()) return;
-        if(controlState==='other'){
-          showToast('设备正被其他用户控制，可点「接管控制」');
-          revealFullscreenDockForControl();
-          return;
-        }
-        if(controlBusy||!acquireBtn||acquireBtn.disabled) return;
-        // 等全屏切换稳定后再点，避免和布局/尺寸重算抢同一帧。
+        if(controlState!=='free'){ revealFullscreenDockForControl(); return; }
+        acquireOnlyIfFree();
+        var generation=watchRequestGeneration;
         window.setTimeout(function(){
-          if(!fullscreenActive||!fullscreenAutoControl||!workbenchFeatureEnabled('auto_control')||!controlAttentionNeeded()) return;
-          if(controlBusy||acquireBtn.disabled) return;
-          try{ acquireBtn.click(); }catch(e){}
-          // 自动获取失败（权限/占用/超时）时把控制栏摊开：全屏收起状态下
-          // 「获取控制」是唯一该点的按钮，只剩一条把手会让人以为点不动。
-          window.setTimeout(function(){
-            if(fullscreenActive&&dockHidden&&controlAttentionNeeded()) revealFullscreenDockForControl();
-          },1800);
-        },350);
+          if(generation===watchRequestGeneration&&fullscreenActive&&dockHidden&&controlAttentionNeeded()) revealFullscreenDockForControl();
+        },1800);
       }
       /* 全屏收起时把手是唯一入口：确认拿不到控制权就把控制栏摊开。 */
       function revealFullscreenDockForControl(){
@@ -2991,6 +2920,7 @@ document.addEventListener('DOMContentLoaded',function(){
         try{ localStorage.setItem(FULLSCREEN_AUTO_CONTROL_KEY,fullscreenAutoControl?'1':'0'); }catch(e){}
         renderAutoControlToggle();
         showToast(fullscreenAutoControl?'全屏后默认获取控制已开启':'全屏后默认获取控制已关闭');
+        fullscreenControlAttempt=-1;
         if(fullscreenAutoControl) autoAcquireControlOnFullscreen();
       });
       if(watchAutoControlBtn) watchAutoControlBtn.addEventListener('click',function(){
@@ -2998,6 +2928,7 @@ document.addEventListener('DOMContentLoaded',function(){
         try{ localStorage.setItem(WATCH_AUTO_CONTROL_KEY,watchAutoControl?'1':'0'); }catch(e){}
         renderWatchAutoControlToggle();
         showToast(watchAutoControl?'投屏自动获取控制已开启':'投屏自动获取控制已关闭');
+        watchAutoControlAttemptGeneration=-1;
         if(watchAutoControl) autoAcquireControlOnWatch();
       });
       /* ---------- 截图：复制到剪贴板，不支持时回退下载 ---------- */

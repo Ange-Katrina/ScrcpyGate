@@ -578,6 +578,7 @@
 
     function setState(tile, state, message) {
       tile.state = state;
+      if (!isLive(tile)) global.ViewerPolicy.leave(tile);
       if (message !== undefined) tile.error = message || '';
       var element = tile.element;
       element.setAttribute('data-state', state);
@@ -823,6 +824,8 @@
         }
         if (data.ok === false) throw new Error(tr('服务端未启动投屏'));
         tile.viewerToken = String(data.viewer_token || '');
+        global.ViewerPolicy.join(tile, function () { return tile.ws; }, stopForPolicy, data.viewer_stop);
+        if (tile.requestEpoch !== epoch) return;
         openSocket(tile);
         return tile.state !== 'error';
       }).catch(function (error) {
@@ -852,6 +855,7 @@
       socket.onopen = function () {
         if (tile.ws !== socket) return;
         tile.retryIndex = 0;
+        global.ViewerPolicy.sync();
       };
       socket.onmessage = function (event) {
         if (tile.ws !== socket) return;
@@ -859,9 +863,15 @@
           var message;
           try { message = JSON.parse(event.data); } catch (error) { return; }
           if (message.type === 'hello') {
+            if (message.policy) global.ViewerPolicy.update(message.policy);
+            if (tile.ws !== socket) return;
+            global.ViewerPolicy.limit(tile, message.limit_seconds);
             tile.transport = String(message.video_transport || '');
             if (message.session) tile.device.quality = message.session.video || tile.device.quality;
             if (message.client_id) tile.clientId = String(message.client_id);
+          } else if (message.type === 'viewer_policy') {
+            global.ViewerPolicy.limit(tile, message.limit_seconds);
+            global.ViewerPolicy.update(message.policy);
           } else if (message.type === 'stream_reset') {
             resetStreamState(tile);
             setState(tile, 'connecting');
@@ -880,6 +890,16 @@
         tile.ws = null;
         if (tile.state === 'idle') return;
         var code = event && Number(event.code);
+        if (code === 4410 && event.reason === 'session_limit') {
+          setState(tile, 'error', tr('已达到连续投屏时限'));
+          destroyPlayer(tile);
+          tile.viewerToken = '';
+          return;
+        }
+        if (code === 4412 && /^viewer_(idle|hidden|blur)$/.test(event.reason)) {
+          stopForPolicy(event.reason.slice(7));
+          return;
+        }
         if (global.ScrcpyGateAccess && (code === 1006 || code === 4403)) {
           var accessResult = await global.ScrcpyGateAccess.check();
           if (tile.ws || tile.state === 'idle') return;
@@ -988,6 +1008,11 @@
       updateMetricsPolling();
       syncToolbar();
       return stopped;
+    }
+
+    function stopForPolicy(mode) {
+      stopAll();
+      onNotice(tr(global.ViewerPolicy.labels[mode]) + ' · ' + tr('宫格观看已停止'));
     }
 
     function stopAll() {

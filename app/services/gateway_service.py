@@ -33,6 +33,18 @@ def _record_dict(record: object) -> dict:
         return {}
 
 
+def gateway_scope_allowed(record: alas_gateway.GatewayRecord) -> bool:
+    """A user's gateway session is valid only for the original device and configuration."""
+    if record.device_id and not storage.user_can(record.username, record.device_id, "view"):
+        return False
+    if record.role == "admin":
+        return True
+    if not record.device_id or not record.config_name:
+        return False
+    binding = storage.get_user_alas_binding(record.username, record.config_name, record.device_id)
+    return bool(binding and binding["config_name"] == record.config_name)
+
+
 def _gateway_context(
     context_id: str | None,
     cookie_value: str | None,
@@ -56,7 +68,7 @@ def _gateway_context(
     # Gateway contexts can outlive an object-level permission change.  Recheck
     # the bound device at every HTTP/WS entry so revoking view access (or
     # disabling/deleting the device) invalidates the existing context too.
-    if record.device_id and not storage.user_can(record.username, record.device_id, "view"):
+    if not gateway_scope_allowed(record):
         alas_gateway.revoke_session(cookie_value)
         return None
     return dict(user), record

@@ -453,7 +453,7 @@
         "title": "画质管理",
         "description": "统一默认画质、流模式与自定义档位。",
         "defaults_title": "画质默认值",
-        "defaults_description": "页面失焦或没有观看端超过设定时间会自动停流，0 表示关闭。",
+        "defaults_description": "页面离开和无操作策略停止当前观看，最后一个观看端离开后回收视频流。",
         "default_profile": "默认预设",
         "fullscreen_profile": "全屏画质",
         "default_stream_mode": "默认流模式",

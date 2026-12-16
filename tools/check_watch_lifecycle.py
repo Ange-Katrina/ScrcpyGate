@@ -21,6 +21,7 @@ def main():
           };
           window.ScrcpyGateApi = {};
         }""")
+        page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared/viewer-policy.js"))
         page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared/v2-adapter.js"))
         page.evaluate("""async () => {
           function check(value, name) { if (!value) throw Error(name); }
@@ -107,6 +108,7 @@ def main():
           const calls=[], notices=[];
           const showToast = text => notices.push(text);
           const rateText = String;
+          const originalApi = ScrcpyGateApi.configured;
           ScrcpyGateApi.isConfigured = () => true;
           ScrcpyGateApi.configured = (_, opts) => new Promise(done => calls.push({done, ...opts.body}));
         """ + coordinator + """
@@ -133,6 +135,126 @@ def main():
           calls[3].done({fullscreen_profile:'sharp'});
           await current;
           if (notices.length!==1) throw Error('missing fullscreen response');
+          ScrcpyGateApi.configured = originalApi;
+        }""")
+        page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared/mirror-grid.js"))
+        page.evaluate("""async () => {
+          ScrcpyGateV2.suspendWatchForSwitch();
+          const check = (ok, name) => { if (!ok) throw Error(name); };
+          const settings = {viewer_hidden_stop_enabled:true, viewer_hidden_stop_minutes:5,
+            viewer_blur_stop_enabled:true, viewer_blur_stop_minutes:5, viewer_idle_minutes:30,
+            viewer_grid_idle_enabled:true, viewer_warning_seconds:60};
+          const state = ScrcpyGateV2.state, messages = [], warnings = [];
+          const start = () => ScrcpyGateApi.configured('sessions.create',{body:{deviceId:'A'}});
+          ScrcpyGateApi.request = async path => path.endsWith('/start') ?
+            {ok:true, viewer_token:'t', viewer_stop:settings, sessions:{A:{running:true}}} : {ok:true};
+          Object.assign(WebSocket.prototype, {readyState:1,send(text){ messages.push(JSON.parse(text)); }});
+          let now = Date.now(), hidden = false;
+          Date.now = () => now;
+          Object.defineProperties(document,{hidden:{get:()=>hidden},visibilityState:{get:()=>hidden?'hidden':'visible'}});
+          document.addEventListener('scrcpygate:viewer-countdown', e=>warnings.push(e.detail));
+          const show = visible => { hidden=!visible; document.dispatchEvent(new Event('visibilitychange')); };
+          const step = seconds => {now+=seconds*1000; ViewerPolicy.sync();};
+          window.dispatchEvent(new Event('focus'));
+          await start();
+          window.dispatchEvent(new Event('blur'));
+          step(265);
+          check(warnings.at(-1).text.includes('35 秒'), 'actual remaining seconds');
+          show(false);
+          now+=35000;
+          show(true);
+          check(!state.watchActive && sockets.at(-1).closed, 'continuous blur across tab switch');
+          window.dispatchEvent(new Event('focus'));
+          await start();
+          show(false);
+          step(275);
+          show(true);
+          window.dispatchEvent(new Event('focus'));
+          step(1480);
+          check(state.watchActive && warnings.at(-1).mode==='idle','idle survives focus');
+          ViewerPolicy.resume();
+          step(60);
+          check(state.watchActive,'continue watching');
+          step(1740);
+          check(!state.watchActive && messages.at(-1).mode==='idle','idle terminal');
+          await start();
+          show(false);
+          const request = ScrcpyGateApi.request;
+          const beforeRetry = sockets.length;
+          let released = false;
+          ScrcpyGateApi.request = async (path, opts) => {
+            if (path.endsWith('/start')) {
+              now+=301000; // Timer suspended while the reconnect request is pending.
+              return {ok:true, viewer_token:'late', viewer_stop:settings, sessions:{A:{running:true}}};
+            }
+            if (opts.body.viewer_token==='late') released=true;
+            return {ok:true};
+          };
+          sockets.at(-1).onclose({code:1006});
+          for(let i=0;i<60 && !released;i++) await new Promise(r=>setTimeout(r,50));
+          check(released && !state.watchActive && sockets.length===beforeRetry,'late reconnect after timeout');
+          ScrcpyGateApi.request=request;
+          show(true);
+          const grid=ScrcpyGateMirrorGrid.create();
+          grid.mount(document.body);
+          grid.render(['A','B'].map(id=>({id,name:id,online:true,permission:true})));
+          grid.setActive(true);
+          settings.viewer_grid_idle_enabled=false;
+          check(grid.startAll()===2,'grid start');
+          await new Promise(r=>setTimeout(r,350));
+          step(1900);
+          check(grid.isLive('A') && grid.isLive('B'),'grid idle exception');
+          show(false);
+          now+=301000;
+          show(true);
+          check(!grid.isLive('A') && !grid.isLive('B'),'grid stops after frozen timer');
+          grid.destroy();
+        }""")
+        # Use the real page handlers and adapter with a competing owner arriving during handshake.
+        controls = source[source.index("function applyControlResult("):source.index("acquireBtn.addEventListener('click'")]
+        controls += source[source.index("function acquireOnlyIfFree("):source.index("function savedFullscreenAutoControl(")]
+        controls += source[source.index("function watchingNow("):source.index("/* 全屏收起时把手")]
+        page.evaluate("""async () => {
+          let selectedDevice={id:'A'}, watchState='playing', watchRequestGeneration=1;
+          let currentSession={id:'A'}, controlBusy=false, controlState='other', controlOwner='alice';
+          let fullscreenActive=true, fullscreenAutoControl=true, watchAutoControl=true, dockHidden=false;
+          let fullscreenControlAttempt=-1, watchAutoControlAttemptGeneration=-1;
+          const workbenchFeatureEnabled=()=>true, selfHoldsControl=()=>false, renderControl=()=>{};
+          const revealFullscreenDockForControl=()=>{}, showToast=()=>{}, apiErrorText=String;
+          const messages=[], requests=[];
+          window.ScrcpyGateSession={current:()=>({username:'bob',roleKey:'admin'})};
+          ScrcpyGateApi.request=async path=>{
+            requests.push(path);
+            return {ok:true,viewer_token:'t',sessions:{A:{running:true}}};
+          };
+          await ScrcpyGateApi.configured('sessions.create',{body:{deviceId:'A'}});
+          const before=sockets.length;
+          const settle=()=>new Promise(resolve=>setTimeout(resolve,0));
+        """ + controls + """
+          autoAcquireControlOnWatch();
+          autoAcquireControlOnFullscreen();
+          controlState='free';
+          autoAcquireControlOnWatch();
+          autoAcquireControlOnFullscreen();
+          await settle();
+          if(sockets.length!==before) throw Error('occupied view must not acquire or retry on playback');
+          watchRequestGeneration++;
+          autoAcquireControlOnWatch();
+          autoAcquireControlOnFullscreen();
+          await settle();
+          const ws=sockets.at(-1);
+          if(sockets.length!==before+1 || !ws.url.endsWith('/control')) throw Error('one control channel');
+          ws.readyState=1;
+          ws.send=raw=>messages.push(JSON.parse(raw));
+          ws.onopen();
+          await settle();
+          if(messages.length!==1 || messages[0].type!=='acquire_control' || messages[0].force!==false ||
+             messages[0].only_if_free!==true) throw Error('automatic request must be non-preemptive');
+          ws.onmessage({data:JSON.stringify({type:'control_lock',ok:false,owner:'bob'})});
+          await settle();
+          if(controlState!=='other'||requests.length!==1||messages.length!==1||!ScrcpyGateV2.state.watchActive)
+            throw Error('occupied tab must remain view-only without releasing or retrying');
+          ScrcpyGateV2.suspendWatchForSwitch();
         }""")
         browser.close()
         print("Watch lifecycle checks passed")

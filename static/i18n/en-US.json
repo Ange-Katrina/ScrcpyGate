@@ -453,7 +453,7 @@
         "title": "Video quality",
         "description": "Set default quality, stream mode, and custom presets.",
         "defaults_title": "Quality defaults",
-        "defaults_description": "Streams stop automatically when the page is unfocused or has no viewers for the configured period. Use 0 to disable.",
+        "defaults_description": "Inactivity and visibility timers end individual views. Stream cleanup starts when the last viewer leaves.",
         "default_profile": "Default preset",
         "fullscreen_profile": "Fullscreen preset",
         "default_stream_mode": "Default stream mode",

@@ -22,6 +22,7 @@ from ..services.alas_service import (
     require_alas_binding,
 )
 from ..services import alas_exit_guard
+from ..services.gateway_service import gateway_scope_allowed
 from ..services.audit_service import audit_request
 
 router = APIRouter()
@@ -43,6 +44,7 @@ async def alas_gateway_exchange(request: Request):
         not source_session
         or source_session.get("username") != record.username
         or not user
+        or user["role"] != record.role
         or not storage.user_is_active(user)
     ):
         alas_gateway.revoke_session(record.gateway_id)
@@ -50,6 +52,9 @@ async def alas_gateway_exchange(request: Request):
     if not security.password_change_allowed(dict(user)):
         alas_gateway.revoke_session(record.gateway_id)
         raise HTTPException(status_code=403, detail=i18n.translate("server.security.password_change_required"))
+    if not await asyncio.to_thread(gateway_scope_allowed, record):
+        alas_gateway.revoke_session(record.gateway_id)
+        raise HTTPException(status_code=403, detail=i18n.translate("server.security.forbidden"))
     params: dict[str, str] = {}
     if record.config_name:
         params["config"] = record.config_name

@@ -626,7 +626,6 @@
     .ctrl-state.self { color:var(--success-text); }
     .ctrl-state.other { color:#b45309; }
     .ctrl-state.free { color:var(--c-text-sub); }
-    .cd-time { color:var(--text-50); font-weight:650; font-variant-numeric:tabular-nums; }
     .pill-block .dot { width:6px; height:6px; flex:0 0 auto; border-radius:50%; background:var(--state-success); box-shadow:0 0 6px rgba(25,199,99,.5); }
     .pill-block .dot.off { background:var(--text-500); box-shadow:none; }
     .pill-block .dot.err { background:var(--state-error); box-shadow:0 0 6px rgba(255,69,58,.5); }
@@ -691,10 +690,12 @@
     .dark .fake-clock { color:rgba(245,245,247,.9); }
     .dark .countdown-banner { background:rgba(42,32,12,.92); }
     .fake-kbd span { width:24px; height:34px; border-radius:6px; background:var(--c-surface-hover); box-shadow:0 2px 0 var(--c-line); }
-    .countdown-banner { position:absolute; top:12px; left:50%; transform:translateX(-50%); z-index:7; display:none; align-items:center; gap:10px; height:32px; padding:0 6px 0 14px; border:1px solid rgba(217,119,6,.3); border-radius:999px; background:rgba(255,246,230,.95); color:#b45309; font-size:11.5px; white-space:nowrap; box-shadow:0 8px 24px var(--c-border); }
-    .countdown-banner.show { display:flex; }
-    .countdown-banner button { height:20px; padding:0 10px; border:0; border-radius:999px; color:#7c4a03; background:#b45309; font-size:10.5px; font-weight:650; cursor:pointer; }
-    .countdown-banner .cd-close { width:22px; padding:0; color:#b45309; background:transparent; font-size:14px; }
+    .countdown-banner { position:absolute; top:12px; left:50%; transform:translateX(-50%); z-index:12; display:none; align-items:center; justify-content:center; gap:8px; width:max-content; max-width:calc(100% - 20px); padding:7px 10px 7px 14px; border:1px solid rgba(217,119,6,.35); border-radius:18px; background:#fff6e6; color:#864407; font-size:13px; box-shadow:0 6px 18px var(--c-shadow); font-variant-numeric:tabular-nums; }
+    .dark .countdown-banner { color:#ffce83; }
+    .countdown-banner.show { display:flex; flex-wrap:wrap; }
+    .countdown-banner button { min-height:30px; padding:0 11px; border:0; border-radius:999px; color:white; background:#99500a; font:inherit; font-weight:600; cursor:pointer; }
+    #viewer-stop-now { color:inherit; background:rgba(180,83,9,.12); }
+    #mirror-grid { position:relative; }
     .ctrl-dock { position:relative; flex:0 0 auto; margin:auto auto 0; width:max-content; z-index:6; display:flex; align-items:center; gap:5px; height:40px; max-width:calc(100% - 20px); padding:0 8px; border:1px solid var(--c-border); border-radius:14px; background:var(--c-glass-strong); backdrop-filter:blur(14px) saturate(1.1); -webkit-backdrop-filter:blur(14px) saturate(1.1); box-shadow:0 2px 10px var(--c-shadow); transition:opacity var(--motion-base) var(--ease-fade); overflow-x:auto; scrollbar-width:none; }
     .ctrl-dock::-webkit-scrollbar { display:none; }
     .ctrl-dock.dock-hidden { opacity:0; pointer-events:none; }
@@ -1640,7 +1641,6 @@
     .app .status-pill .pill-block b { color:var(--c-text-strong); font-weight:650; }
     .app .status-pill #pill-device { order:0; font-size:12px; }
     .app .status-pill #pill-control { order:1; }
-    .app .status-pill #cd-block { order:2; }
     .app .status-pill #pill-viewers { order:3; }
     .app .status-pill #mirror-alas-status-block { order:4; }
     .app .status-pill #pill-quality { order:5; }
