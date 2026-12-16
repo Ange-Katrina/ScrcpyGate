@@ -12,7 +12,7 @@
 
 English · [简体中文](README.zh.md)
 
-[Quick start](#quick-start) · [Screenshots](#screenshots) · [Docs](#docs) · [Get help](https://github.com/Ange-Katrina/ScrcpyGate/issues)
+[Quick start](#quick-start) · [Screenshots](#screenshots) · [Connect ALAS](#connect-alas) · [Docs](#docs) · [Get help](https://github.com/Ange-Katrina/ScrcpyGate/issues)
 
 </div>
 
@@ -53,13 +53,21 @@ docker compose version
 - **Match quality to your connection.** Pick a preset and a fullscreen preference. A still screen can stream well below the configured frame rate cap.
 - **Follow automation tasks.** Optionally connect [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) to check task status and open its interface from the workbench.
 
+## Connect ALAS
+
+Mirroring works independently of [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript). To see task status in the workbench, launch ALAS through [Alas-Gyre](https://github.com/Ange-Katrina/Alas-Gyre) to load the Overlay Runtime.
+
+In **ALAS management → Connection settings**, enable the service and enter the Runtime URL (for example, `http://192.168.1.20:22267`) and Gyre API token. **Save first, then reopen the settings to test the connection.** Bind a device and Runtime configuration for each regular user.
+
+[See network examples, user bindings and troubleshooting →](docs/deployment/guide.md#connect-alas)
+
 ## How it works
 
 ```mermaid
 flowchart LR
     B["Browser"] <-->|HTTPS / WSS| S["ScrcpyGate"]
     S <-->|ADB| D["Android · scrcpy"]
-    S -.-> A["ALAS (optional)"]
+    S -.-> A["Alas-Gyre Runtime (optional)"]
 ```
 
 The server starts scrcpy on the device over ADB and shares the H.264 stream with connected browsers. It checks device permissions and control ownership before forwarding input.

@@ -12,7 +12,7 @@
 
 [English](README.md) · 简体中文
 
-[快速开始](#快速开始) · [界面预览](#界面预览) · [使用文档](#使用文档) · [问题反馈](https://github.com/Ange-Katrina/ScrcpyGate/issues)
+[快速开始](#快速开始) · [界面预览](#界面预览) · [连接 ALAS](#连接-alas) · [使用文档](#使用文档) · [问题反馈](https://github.com/Ange-Katrina/ScrcpyGate/issues)
 
 </div>
 
@@ -53,13 +53,21 @@ docker compose version
 - **按网络和用途选择画质。** 调整画质预设和全屏偏好。静止画面下实际帧率可能远低于设定上限。
 - **跟进自动化任务。** 接入可选的 [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) 后，可在工作台查看任务状态并打开管理界面。
 
+## 连接 ALAS
+
+投屏可以独立使用。要在工作台查看 [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) 任务，请先用 [Alas-Gyre](https://github.com/Ange-Katrina/Alas-Gyre/blob/main/README.zh-cn.md) 启动 ALAS，加载 Overlay Runtime。
+
+管理员进入「ALAS 管理 → 连接设置」，启用服务，填写 Runtime URL（例如 `http://192.168.1.20:22267`）和 Gyre API Token。**先保存，再重新打开连接设置检查连接**。普通用户还需要关联设备和 Runtime 配置。
+
+[查看地址示例、配置关联和故障排查 →](docs/deployment/guide.zh.md#连接-alas)
+
 ## 工作原理
 
 ```mermaid
 flowchart LR
     B["浏览器"] <-->|HTTPS / WSS| S["ScrcpyGate"]
     S <-->|ADB| D["Android · scrcpy"]
-    S -.-> A["ALAS（可选）"]
+    S -.-> A["Alas-Gyre Runtime（可选）"]
 ```
 
 服务器通过 ADB 启动设备上的 scrcpy 服务，将 H.264 视频流转发给浏览器。多人观看时共享同一路视频。服务器校验设备权限和当前控制权后，才会转发操作指令。

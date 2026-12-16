@@ -68,6 +68,53 @@ rate and bitrate vary with screen activity and device capabilities. A still scre
 can produce very few frames. A resolution tier such as 720p preserves the device's
 aspect ratio.
 
+## Connect ALAS
+
+### 1. Prepare the Runtime on the ALAS host
+
+ScrcpyGate uses the Alas-Gyre Overlay Runtime API under `/api/gyre`. The standard ALAS web interface alone does not provide this integration.
+
+1. Follow the [Alas-Gyre setup guide](https://github.com/Ange-Katrina/Alas-Gyre#alas-host-setup). Generate `gyre_runtime` in the setup wizard and keep the API token you configured.
+2. Copy `gyre_runtime` to the ALAS host, preferably outside the ALAS source directory. Run `start_gyre_alas.bat` on Windows or `./start_gyre_alas.sh` on Linux. Select the ALAS root directory and start ALAS from the launcher.
+3. Confirm that ALAS has a configuration to manage. Record the Runtime listening address and port. The updater and ADB use separate endpoints.
+
+### 2. Choose an address reachable from ScrcpyGate
+
+Replace the example host and port below with your own. Enter only the scheme, host and port. ScrcpyGate appends the API path.
+
+| Deployment | Example Runtime URL |
+| --- | --- |
+| ALAS runs on another LAN machine or on the host of a bridge container | `http://192.168.1.20:22267` with the Runtime listening on a reachable private interface |
+| Both containers share a Docker network and the Runtime service is named `alas` | `http://alas:22267` using the internal service port |
+| ScrcpyGate uses host networking and the Runtime runs on that host | `http://127.0.0.1:22267` |
+
+In bridge mode, `127.0.0.1` refers to the ScrcpyGate container itself. Restrict access to the Runtime port and use trusted HTTPS across untrusted networks. Keep the token out of the URL.
+
+### 3. Save and verify the connection
+
+As an administrator, open **ALAS management → Connection settings** (`/alas`). Enable the ALAS service and turn on **Show ALAS in the workbench** if you want the shortcut.
+
+![ALAS connection settings with an example address and the token omitted](../assets/screenshots/en-US-alas.png)
+
+Enter the **Runtime URL** and **API Token**, then click **Save settings**. Reopen the panel and click **Test connection**. After a successful check, refresh the configuration catalog and confirm that the expected names appear.
+
+> [!IMPORTANT]
+> The test uses the address in the form and the **previously saved token**. Save a new or rotated token before testing. Leaving the field blank preserves the stored token. The Gyre API token and the local ScrcpyGate encryption key serve different purposes.
+
+### 4. Grant access to a regular user
+
+In **Users & ownership**, select a user and click **Add binding**. Choose a device and Runtime configuration. Verify device viewing permission, review **Run and edit** and the default selection, then click **Create binding**. Each configuration can be bound to one device. Administrators can access ALAS without creating a user binding for themselves.
+
+Sign in as the user, select the linked device and open ALAS in the workbench. Check the configuration name and task status. If only administrators see the configuration, verify ownership, device viewing permission and workbench visibility.
+
+### Connection troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Timeout or unreachable Runtime | Check the listener, port and firewall from the ScrcpyGate network. For a denied destination, review `ALAS_ALLOWED_HOSTS` and `ALAS_ALLOWED_CIDRS`. For a fixed LAN address, restrict the network list with a value such as `ALAS_ALLOWED_CIDRS=192.168.1.20/32`. Recreate the container after editing `.env`. |
+| Missing or invalid token | Save the Gyre token used by the running Runtime and test again. For a decryption error, restore the `.alas-token-encryption-key` that belongs with the database. |
+| Web page loads but the catalog is empty | Check that the Gyre launcher started the correct ALAS instance and that any reverse proxy forwards `/api/gyre/status` and `/api/gyre/configs`. |
+
 ## Other installation options
 
 Choose one deployment method per instance. The examples below assume a fresh

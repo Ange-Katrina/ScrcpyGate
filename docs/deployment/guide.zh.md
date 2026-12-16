@@ -50,6 +50,53 @@ ssh -N -L 5000:127.0.0.1:5000 user@server
 
 画质预设中的帧率上限和目标码率是编码参数。实际帧率和码率会随画面变化及设备能力波动，静止画面下帧率可能很低。选择 720p 等画质档位时，画面仍保持设备原有的宽高比。
 
+## 连接 ALAS
+
+### 1. 在 ALAS 主机上准备 Runtime
+
+ScrcpyGate 调用 Alas-Gyre Overlay Runtime 的 `/api/gyre` 接口。仅能打开原版 ALAS 网页，还不能确认该接口可用。
+
+1. 按 [Alas-Gyre 快速开始](https://github.com/Ange-Katrina/Alas-Gyre/blob/main/README.zh-cn.md#快速开始) 用初始化向导生成 `gyre_runtime`，保存向导设置的 API Token。
+2. 把 `gyre_runtime` 放在运行 ALAS 的主机上，建议放在 ALAS 源码目录之外。Windows 运行 `start_gyre_alas.bat`，Linux 运行 `./start_gyre_alas.sh`。在启动器中选择 ALAS 根目录并启动。
+3. 确认 ALAS 中已有要管理的配置。记下 Runtime 监听的地址和端口，注意区分 Runtime 端口、更新服务端口和设备的 ADB 端口。
+
+### 2. 选择 ScrcpyGate 能访问的地址
+
+下表示例假设 Runtime 端口为 `22267`。按实际部署替换地址和端口。只填写协议、主机和端口，ScrcpyGate 会自动添加接口路径。
+
+| 部署方式 | Runtime URL 示例 |
+| --- | --- |
+| ALAS 位于另一台局域网主机，或运行在桥接容器的宿主机上 | `http://192.168.1.20:22267`，Runtime 需监听可达的内网接口 |
+| 两个容器在同一个 Docker 网络中，Runtime 服务名为 `alas` | `http://alas:22267`，使用容器内的监听端口 |
+| ScrcpyGate 使用 Host 网络，Runtime 在同一宿主机上 | `http://127.0.0.1:22267` |
+
+桥接模式下，`127.0.0.1` 指向 ScrcpyGate 容器自身。请限制 Runtime 端口的访问来源，跨不可信网络时使用受信任的 HTTPS。不要把 Token 写入 URL。
+
+### 3. 保存并验证连接
+
+管理员打开 **ALAS 管理 → 连接设置**（`/alas`），开启「启用 ALAS 服务」。需要工作台入口时，同时开启「在工作台显示 ALAS」。
+
+![ALAS 连接设置，示例地址已填写，API Token 留空以便演示](../assets/screenshots/zh-CN-alas.png)
+
+填写 **Runtime URL** 和 **API Token**，点击「保存连接设置」。重新打开抽屉，点击「检查连接」，确认成功后返回「配置目录」并刷新，检查能否看到预期的配置名称。
+
+> [!IMPORTANT]
+> 「检查连接」会使用当前填写的地址和**上次保存的 Token**。首次连接或更换 Token 时，请先保存。保存时留空会保留原 Token。Gyre API Token 与 ScrcpyGate 的本地加密密钥用途不同。
+
+### 4. 给普通用户关联设备
+
+在「用户与归属」中选择用户，点击「新增关联」，选择设备和 Runtime 配置。确认用户有该设备的观看权限，按需设置「运行与编辑」和「设为默认」，然后点击「创建关联」。一个配置只能绑定一台设备，管理员无需为自己创建用户关联。
+
+用该账号进入投屏工作台，选择关联设备并打开 ALAS，核对配置名称和任务状态。如果管理员能看到配置而用户看不到，请检查用户归属、设备观看权限及工作台入口开关。
+
+### 连接故障排查
+
+| 现象 | 检查项 |
+| --- | --- |
+| 超时或无法连接 | 从 ScrcpyGate 所在网络检查 Runtime 的监听地址、端口和防火墙。若提示目标不允许，核对 `ALAS_ALLOWED_HOSTS` 和 `ALAS_ALLOWED_CIDRS`。固定内网地址可用 `ALAS_ALLOWED_CIDRS=192.168.1.20/32` 限定范围，修改 `.env` 后重新创建容器。 |
+| Token 缺失或无效 | 核对启动当前 Runtime 时使用的 Gyre Token，保存后再检查。若提示解密失败，恢复与数据库配套的 `.alas-token-encryption-key`。 |
+| 能打开网页但配置目录为空 | 确认使用 Gyre 启动器启动了正确的 ALAS 实例，并且反向代理转发了 `/api/gyre/status` 与 `/api/gyre/configs`。 |
+
 ## 其他部署方式
 
 同一实例请选用一种部署方式。以下示例假设你已克隆仓库，正在项目根目录首次部署，并使用默认数据目录 `./data`。
