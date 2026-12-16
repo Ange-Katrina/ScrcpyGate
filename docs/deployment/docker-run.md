@@ -2,7 +2,7 @@
 
 [English](docker-run.md) · [简体中文](docker-run.zh.md) · [Back to README](../../README.md)
 
-The maintained deployment path is [Docker Compose](../../README.md#docker-compose). This page is
+The maintained deployment path is [Docker Compose](guide.md#docker-compose). This page is
 for hosts where Compose is unavailable or unwanted: it mirrors the two compose files with plain
 `docker run` commands. Everything here runs the **same image** and the **same `app.main:app`** —
 only networking and the lifecycle tooling differ.

@@ -2,7 +2,7 @@
 
 [English](docker-run.md) · 简体中文 · [返回 README](../../README.zh.md)
 
-受维护的部署路径是 [Docker Compose](../../README.zh.md#docker-compose)。这一页给没有（或不想用）
+受维护的部署路径是 [Docker Compose](guide.zh.md#docker-compose)。这一页给没有（或不想用）
 Compose 的机器：用纯 `docker run` 复现那两份 compose 文件。这里跑的是**同一个镜像**、
 **同一个 `app.main:app`**，区别只在网络方式与生命周期工具。
 
