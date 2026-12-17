@@ -59,6 +59,8 @@ docker compose version
 
 管理员进入「ALAS 管理 → 连接设置」，启用服务，填写 Runtime URL（例如 `http://192.168.1.20:22267`）和 Gyre API Token。**先保存，再重新打开连接设置检查连接**。普通用户还需要关联设备和 Runtime 配置。
 
+工作台的「打开 ALAS 面板」会在浮窗内打开 ALAS 原生界面。普通用户按设备和配置绑定访问，启停与编辑权限分别授权。原生界面不依赖 Runtime 的参数接口。
+
 [查看地址示例、配置关联和故障排查 →](docs/deployment/guide.zh.md#连接-alas)
 
 ## 工作原理

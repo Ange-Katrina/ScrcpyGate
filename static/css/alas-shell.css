@@ -399,3 +399,7 @@ a {
     transition-duration: 0.01ms !important;
   }
 }
+
+body.in-workbench { grid-template-rows: minmax(0, 1fr); }
+.in-workbench .alas-shell-bar,
+.in-workbench .alas-shell-state-actions a { display: none; }

@@ -39,12 +39,17 @@ def _close_http_error(error: HTTPError) -> None:
         pass
 
 
-def _http_error_details(error: HTTPError) -> tuple[object | None, str]:
+def _http_error_details(error: HTTPError, path: str = "") -> tuple[object | None, str]:
     """Consume a bounded error body without exposing Runtime-provided text."""
     try:
         # Keep the status code available to callers while discarding Runtime
         # body text, which may contain internal paths, URLs, or diagnostics.
-        read_bounded_response(error, ALAS_API_RESPONSE_MAX_BYTES)
+        raw = read_bounded_response(error, ALAS_API_RESPONSE_MAX_BYTES)
+        if error.code == 409 and path in {"config-fields", "config-fields/validate"}:
+            # Return only a fixed machine code. Never forward the original body.
+            details = json.loads(raw)
+            if isinstance(details, dict) and details.get("error") == "revision_conflict":
+                return {"error": "revision_conflict"}, "ALAS API HTTP 409"
     except ResponseBodyTooLarge:
         raise
     except Exception:
@@ -155,7 +160,9 @@ def _probe_connection_candidate(
 
 
 def _settings(include_token: bool = False) -> dict:
-    data = storage.get_settings()
+    data = storage.get_settings([
+        "alas_enabled", "alas_base_url", "alas_current_config", "alas_token", "workbench_alas_visible",
+    ])
     legacy_config = data.get("alas_current_config") or "alas"
     raw_workbench_visible = str(data.get("workbench_alas_visible", "true") or "").strip().lower()
     result = {
@@ -533,7 +540,7 @@ def request_api(path: str, method: str = "GET", params: dict | None = None, body
             return _read_api_json(resp), resp.getcode(), None
     except HTTPError as exc:
         try:
-            payload, err = _http_error_details(exc)
+            payload, err = _http_error_details(exc, path)
         except ResponseBodyTooLarge:
             return None, 502, ALAS_API_RESPONSE_TOO_LARGE
         return payload, exc.code, err

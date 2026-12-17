@@ -35,7 +35,7 @@
     return JSON.stringify({
       error: !!loadError,
       devices: (items || []).map(function (device) {
-        return [device.id, device.name, device.model, device.status, device.connectionLabel, !!device.online, !!device.permission,
+        return [device.id, device.name, device.model, device.status, device.connectionLabel, !!device.online, !!device.permission, device.canControl,
           device.viewers, device.controller || '', device.alas || '', device.quality && device.quality.name || '',
           device.quality && device.quality.meta || ''];
       })
@@ -64,9 +64,9 @@
       list.innerHTML = devices.map(function (device) {
         var state = device.online === true ? 'online' : (device.online === false ? 'offline' : 'unknown');
         var selected = selectedId && String(selectedId) === String(device.id) ? ' selected' : '';
-        var meta = device.permission ? (device.controller ? '有控制权限' : '可获取控制') : '仅观看';
-        return '<div class="device-card' + selected + '" role="button" tabindex="0" data-device-id="' + escHtml(device.id) + '">' +
-          '<span class="dev-dot ' + state + '" aria-hidden="true"></span><span class="dev-name">' + escHtml(device.name) + '</span>' +
+        var meta = device.permission && device.canControl !== false ? (device.controller ? '有控制权限' : '可获取控制') : '仅观看';
+        return '<div class="device-card' + selected + '" role="button" aria-pressed="' + (selected ? 'true' : 'false') + '" tabindex="0" data-device-id="' + escHtml(device.id) + '">' +
+          '<span class="dev-icon" aria-hidden="true"><i data-lucide="smartphone"></i></span><span class="dev-name">' + escHtml(device.name) + '</span>' +
           '<span class="dev-status ' + state + '">' + escHtml(tr(device.connectionLabel || (device.online === true ? '在线' : (device.online === false ? '离线' : '未检查')))) + '</span>' +
           '<span class="dev-meta">' + escHtml(tr(meta)) + '</span></div>';
       }).join('');

@@ -93,7 +93,7 @@ def embed_shell_html(title: str, iframe_src: str, message: str = "") -> str:
         </select>
       </div>
       <button id="refreshFrame" class="alas-shell-button" type="button">{safe_refresh}</button>
-      <a class="alas-shell-button" href="{safe_src}" target="_blank" rel="noopener noreferrer">{safe_open_new_window}</a>
+      <a class="alas-shell-button" href="" target="_blank" rel="noopener noreferrer">{safe_open_new_window}</a>
       <a class="alas-shell-button" href="/">{safe_back}</a>
     </div>
   </header>
@@ -108,7 +108,7 @@ def embed_shell_html(title: str, iframe_src: str, message: str = "") -> str:
     ></iframe>
     <section
       id="alasState"
-      class="alas-shell-state"
+      class="alas-shell-state is-visible"
       data-kind="loading"
       role="status"
       aria-live="polite"
@@ -399,6 +399,8 @@ def filter_user_html(
     page_path: str = "",
     gateway_context: str = "",
     hidden_matches: list | tuple | None = None,
+    can_edit: bool = True,
+    can_run: bool = True,
 ) -> str:
     """Prepare ALAS HTML for bound users.
 
@@ -410,9 +412,9 @@ def filter_user_html(
         escaped_config_name = html_utils.escape(config_name, quote=True)
         filtered = f"{filtered}<!-- bound ALAS config: {escaped_config_name} -->"
     filtered = rewrite_bound_html_urls(filtered, config_name, device_context, page_path, gateway_context)
-    filtered = inject_bound_config_script(filtered, config_name, device_context, gateway_context)
+    filtered = inject_bound_config_script(filtered, config_name, device_context, gateway_context, can_edit=can_edit, can_run=can_run)
     filtered = inject_feature_gate_script(filtered, hidden_matches)
-    return inject_alas_ready_script(filtered)
+    return inject_alas_ready_script(filtered, config_name, bound=True)
 
 
 def _feature_targets(hidden_matches: object) -> list[dict]:
@@ -544,7 +546,7 @@ def inject_feature_gate_script(html: str, hidden_matches: object = None) -> str:
     return f"{original}{script}"
 
 
-def inject_alas_ready_script(html: str) -> str:
+def inject_alas_ready_script(html: str, config_name: str = "", *, bound: bool = False) -> str:
     """Notify the ScrcpyGate shell after a proxied HTML document is ready."""
     original = str(html or "")
     if "data-scrcpygate-alas-ready" in original:
@@ -633,7 +635,9 @@ def inject_alas_ready_script(html: str) -> str:
     } catch (_) {}
     return "";
   }
+  var ready = false;
   function notifyParent(targetOrigin) {
+    if (!ready) return;
     try {
       if (window.parent && window.parent !== window) {
         var origin = validHttpOrigin(targetOrigin) || contextParentOrigin();
@@ -648,13 +652,78 @@ def inject_alas_ready_script(html: str) -> str:
     var origin = validHttpOrigin(event.origin);
     if (origin) notifyParent(origin);
   });
+  function watchNativePage() {
+    // PyWebIO builds the selected configuration asynchronously after HTML load.
+    var scoped = document.querySelector("script[data-scrcpygate-native-config]");
+    var observer;
+    function check() {
+      if (scoped && !document.querySelector("#pywebio-scope-overview, #scrcpygate-access-stopped")) return;
+      if (observer) observer.disconnect();
+      ready = true;
+      document.documentElement.dataset.alasReady = "true";
+      notifyParent();
+    }
+    if (scoped) {
+      observer = new MutationObserver(check);
+      observer.observe(document.body, {childList:true, subtree:true});
+    }
+    check();
+  }
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", notifyParent, {once: true});
+    document.addEventListener("DOMContentLoaded", watchNativePage, {once: true});
   } else {
-    notifyParent();
+    watchNativePage();
   }
 })();
 </script>"""
+    if config_name:
+        # PyWebIO reads "aside" on startup, then writes Home while building
+        # the shell. Keep this selection local to the document, even in two tabs.
+        # Desktop ALAS chooses layout by user agent, not by iframe width.
+        # Follow the collapse classes set by ALAS itself inside narrow dialogs.
+        compact = """
+<style data-scrcpygate-native-layout>
+@media (max-width: 950px) {
+  #pywebio-scope-ROOT #pywebio-scope-overview {
+    grid-auto-flow:row; grid-template-columns:minmax(0,1fr); grid-template-rows:100% 100%;
+  }
+  #pywebio-scope-ROOT #pywebio-scope-_groups { grid-template-columns:minmax(0,1fr); }
+  #pywebio-scope-ROOT #pywebio-scope-navigator { display:none; }
+  #pywebio-scope-ROOT #pywebio-scope-content { min-width:0; padding:.375rem; }
+  #pywebio-scope-ROOT [id^="pywebio-scope-arg_container-"] {
+    grid-auto-flow:row; grid-template-columns:minmax(0,1fr);
+  }
+  #pywebio-scope-ROOT [id^="pywebio-scope-arg_container-checkbox-"] {
+    grid-auto-flow:column; grid-template-columns:minmax(0,1fr) auto;
+  }
+}
+@media (max-width: 680px) {
+  #pywebio-scope-menu.container-menu-collapsed,
+  #pywebio-scope-content.container-content-collapsed { display:none; }
+  #pywebio-scope-ROOT #pywebio-scope-menu { flex:1 1 auto; min-width:0; }
+  #pywebio-scope-ROOT #pywebio-scope-aside { max-width:24vw; overflow-wrap:anywhere; }
+  #pywebio-scope-ROOT #pywebio-scope-header_title { min-width:0; }
+}
+</style>"""
+        script = compact + f"""
+<script data-scrcpygate-native-config>
+(function() {{
+  var current = {_json_for_script(config_name)};
+  var bound = {_json_for_script(bound)};
+  var get = Storage.prototype.getItem, set = Storage.prototype.setItem;
+  Storage.prototype.getItem = function(key) {{
+    if (key === "aside" && this === window.localStorage) return current;
+    return get.apply(this, arguments);
+  }};
+  Storage.prototype.setItem = function(key, value) {{
+    if (key === "aside" && this === window.localStorage) {{
+      if (!bound) current = String(value);
+      return;
+    }}
+    return set.apply(this, arguments);
+  }};
+}})();
+</script>""" + script
     head_match = re.search(r"<head(?:\s[^>]*)?>", original, flags=re.IGNORECASE)
     if head_match:
         return f"{original[:head_match.end()]}{script}{original[head_match.end():]}"
@@ -679,6 +748,7 @@ def inject_bound_config_script(
     config_name: str,
     device_context: str = "",
     gateway_context: str = "",
+    *, can_edit: bool = True, can_run: bool = True,
 ) -> str:
     """Inject a small bootstrap so PyWebIO child requests keep the bound config."""
     if not config_name or "data-scrcpygate-alas-bind" in str(html or ""):
@@ -718,9 +788,19 @@ def inject_bound_config_script(
     )
     config_keys_json = _json_for_script(list(CONFIG_QUERY_KEYS))
     script = f"""
+<style data-scrcpygate-native-loading>
+@media (max-width:680px) {{
+  #pywebio-scope-aside .btn-aside-active::after {{
+    display:block; content:"☰ 菜单"; font-size:12px; margin-top:4px; font-weight:500;
+  }}
+}}
+body:has(#pywebio-scope-menu [style*="--menu-HomePage--"]) :is(#pywebio-scope-content, #pywebio-scope-menu) {{visibility:hidden}}
+</style>
 <script data-scrcpygate-alas-bind>
 (function() {{
   var boundConfig = {config_json};
+  var readOnly = {_json_for_script(not can_edit)};
+  var canRun = {_json_for_script(can_run)};
   var deviceContext = {device_context_json};
   var gatewayContext = {gateway_context_json};
   var hiddenEndpointText = {hidden_endpoint_json};
@@ -938,6 +1018,24 @@ def inject_bound_config_script(
   }}, true);
   function runScrcpyGateFilters(root) {{
     maskSensitiveText(root || document.body || document.documentElement);
+    if (!canRun && root && root.querySelectorAll) {{
+      var runSelector = "#pywebio-scope-scheduler_btn button";
+      function disableRun(button) {{
+        button.disabled = true;
+        button.title = "当前配置没有启停权限";
+      }}
+      if (root.matches && root.matches(runSelector)) disableRun(root);
+      root.querySelectorAll(runSelector).forEach(disableRun);
+    }}
+    if (readOnly && root && root.querySelectorAll) {{
+      var selector = "#pywebio-scope-content :is(input,textarea,select)[name]";
+      function disable(field) {{
+        field.disabled = true;
+        field.title = "只读 · 当前配置没有编辑权限";
+      }}
+      if (root.matches && root.matches(selector)) disable(root);
+      root.querySelectorAll(selector).forEach(disable);
+    }}
   }}
   installSensitiveValueGuard(window.HTMLInputElement && window.HTMLInputElement.prototype);
   installSensitiveValueGuard(window.HTMLTextAreaElement && window.HTMLTextAreaElement.prototype);

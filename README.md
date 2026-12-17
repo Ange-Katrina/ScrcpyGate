@@ -59,6 +59,8 @@ Mirroring works independently of [ALAS](https://github.com/LmeSzinc/AzurLaneAuto
 
 In **ALAS management → Connection settings**, enable the service and enter the Runtime URL (for example, `http://192.168.1.20:22267`) and Gyre API token. **Save first, then reopen the settings to test the connection.** Bind a device and Runtime configuration for each regular user.
 
+The workbench opens the native ALAS interface in a floating window. ScrcpyGate checks the device and configuration binding for regular users. The optional Runtime field API is independent of this interface.
+
 [See network examples, user bindings and troubleshooting →](docs/deployment/guide.md#connect-alas)
 
 ## How it works

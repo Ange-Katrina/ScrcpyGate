@@ -640,6 +640,25 @@ class _WsAuditEmitter:
             )
 
 
+def _unused_readonly_pin(payload, decision: ProxyDecision) -> bool:
+    """Drop only standalone edit registrations for a read-only native page.
+
+    The disabled inputs cannot emit edits. Never forward or register those
+    callbacks. Value updates, clear-only commands and unfamiliar frames still use
+    the normal policy. An edit grant takes effect on a fresh page load.
+    """
+    if not decision.filtered or decision.can_edit or not isinstance(payload, dict):
+        return False
+    if payload.get("command") != "pin_onchange" or payload.keys() != {"command", "spec", "task_id"}:
+        return False
+    spec = payload["spec"]
+    return (
+        isinstance(spec, dict) and spec.keys() == {"name", "callback_id", "clear"}
+        and isinstance(spec["name"], str) and isinstance(spec["clear"], bool)
+        and isinstance(spec["callback_id"], str) and bool(spec["callback_id"])
+    )
+
+
 async def _ws_refresh_authorization(policy, authorization_check, connection_id: str, emit_audit) -> bool:
     """Revalidate the ALAS binding and refresh the run/edit policy."""
     if policy is None or authorization_check is None:
@@ -936,6 +955,8 @@ class _WebSocketProxySession:
                         if self.policy is not None:
                             original_message = message
                             original_payload = _parse_websocket_message(original_message)
+                            if not self.policy.can_edit and _unused_readonly_pin(original_payload, self.decision):
+                                continue
                             message, filtered_payload = _filter_user_websocket_downstream_payload(
                                 original_message,
                                 original_payload,
@@ -1480,6 +1501,8 @@ async def proxy_http_request(request: FastAPIRequest, base_url: str, path: str, 
             path,
             decision.gateway_context,
             hidden_matches=decision.hidden_matches,
+            can_edit=decision.can_edit,
+            can_run=decision.can_run,
         ).encode(charset, errors="xmlcharrefreplace")
         out_headers["Content-Type"] = f"{media_type}; charset={charset}"
     elif should_rewrite_only:
@@ -1493,7 +1516,7 @@ async def proxy_http_request(request: FastAPIRequest, base_url: str, path: str, 
             decision.gateway_context,
         )
         text = inject_feature_gate_script(text, decision.hidden_matches)
-        raw = inject_alas_ready_script(text).encode(charset, errors="xmlcharrefreplace")
+        raw = inject_alas_ready_script(text, decision.config_name).encode(charset, errors="xmlcharrefreplace")
         out_headers["Content-Type"] = f"{media_type}; charset={charset}"
     elif decision.filtered and media_type == "application/json":
         charset = _content_type_charset(content_type)

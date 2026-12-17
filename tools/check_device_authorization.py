@@ -1,4 +1,6 @@
 """Check authorization contracts against a fresh local SQLite database."""
+import asyncio
+import json
 import sqlite3
 import tempfile
 import time
@@ -7,9 +9,10 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
-from app import alas_gateway, storage, storage_schema
+from app import alas_embed_content, alas_embed_policy, alas_gateway, storage, storage_schema
+from app.routers import alas as routes
 from app.services.alas_service import alas_binding_for_user, require_alas_binding
 from app.services.gateway_service import gateway_scope_allowed
 
@@ -36,6 +39,57 @@ class DeviceAuthorizationChecks(unittest.TestCase):
         self.user = dict(storage.get_user("alice"))
         self.a = storage.create_device("A", "test-a")
         self.b = storage.create_device("B", "test-b")
+
+    def test_native_alas_sidebar(self):
+        def output(name, label):
+            frame = {"command": "output", "spec": {
+                "type": "custom_widget", "data": {"contents": [
+                    {"type": "html", "content": '<svg class="aside-icon"></svg>'},
+                    {"type": "buttons", "style": f";z-index: 2; --aside-{name}--;",
+                     "buttons": [{"label": label, "value": 0, "color": "aside"}],
+                     "callback_id": "CB-test"},
+                ]},
+            }}
+            return alas_embed_policy.filter_user_websocket_downstream(json.dumps(frame), "alpha") or ""
+
+        self.assertNotIn("CB-test", output("Home", "主页"))
+        self.assertNotIn("CB-test", output("beta", "beta"))
+        self.assertIn("CB-test", output("alpha", "alpha"))
+        html = alas_embed_content.filter_user_html("<head></head>", "alpha", can_edit=False, can_run=False)
+        self.assertIn("<script data-scrcpygate-native-config>", html)
+        self.assertIn("var readOnly = true", html)
+        self.assertIn("var canRun = false", html)
+        self.assertIn("data-scrcpygate-native-layout", html)
+        self.assertIn("#pywebio-scope-overview", html)
+        unscoped = alas_embed_content.inject_alas_ready_script("<head></head>")
+        self.assertNotIn("<script data-scrcpygate-native-config>", unscoped)
+        self.assertNotIn("Storage.prototype.setItem", unscoped)
+        self.assertEqual(alas_embed_content.inject_alas_ready_script(html, "alpha"), html)
+
+    def test_task_fields_require_exact_binding_and_edit_permission(self):
+        storage.upsert_user_alas_binding_with_view("alice", "alpha", False, False, True, self.a, grant_view=True)
+        storage.set_permission("alice", self.b, True, False)
+        self.enterContext(patch.object(routes.security, "require_active_user", return_value=self.user))
+        csrf = self.enterContext(patch.object(routes.security, "verify_csrf"))
+        self.enterContext(patch.object(routes, "parse_body", return_value={"revision": "r", "changes": {"x": True}}))
+        upstream = self.enterContext(patch.object(routes.alas, "request_api"))
+
+        def call(device, name, method="GET"):
+            query = f"device_id={storage.public_device_id(device)}&config={name}"
+            req = Request({"type": "http", "method": method, "query_string": query.encode()})
+            return asyncio.run(routes.alas_config_fields(req))
+
+        for device, name, method in [(self.b, "alpha", "GET"), (self.a, "beta", "GET"), (self.a, "alpha", "PUT"),
+                                     (self.a, "alpha", "POST")]:
+            with self.assertRaises(HTTPException) as error:
+                call(device, name, method)
+            self.assertEqual(error.exception.status_code, 403)
+        self.assertEqual(csrf.call_count, 2)
+        upstream.assert_not_called()
+        upstream.return_value = ({"ok": True, "config": "beta", "revision": "r", "fields": [{}]}, 200, None)
+        with self.assertRaises(HTTPException) as mismatch:
+            call(self.a, "alpha")
+        self.assertEqual(mismatch.exception.status_code, 502)
 
     def test_control_scope(self):
         storage.set_permission("alice", self.a, True, True)

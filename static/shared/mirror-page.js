@@ -6,16 +6,6 @@ document.addEventListener('DOMContentLoaded',function(){
       }catch(error){}
       lucide.createIcons();
       var sidebar=document.getElementById('sidebar');
-      var prefs=sidebar.querySelector('.sidebar-prefs');
-      var prefsKey='scrcpygate-mirror-prefs-open';
-      prefs.open=window.innerHeight>=720;
-      try{
-        var savedPrefs=localStorage.getItem(prefsKey);
-        if(savedPrefs!==null) prefs.open=savedPrefs==='true';
-      }catch(e){}
-      prefs.addEventListener('toggle',function(){
-        try{ localStorage.setItem(prefsKey,String(prefs.open)); }catch(e){}
-      });
       var themeToggle=document.getElementById('themeToggle');
       if(themeToggle){
         themeToggle.addEventListener('click',function(){
@@ -327,7 +317,7 @@ document.addEventListener('DOMContentLoaded',function(){
           escHtml:escHtml,
           getState:function(){ return { selectedDeviceId:selectedDevice&&selectedDevice.id }; },
           setState:function() {},
-          onDeviceSelected:function(id){ if(typeof selectDevice==='function') selectDevice(id); },
+          onDeviceSelected:chooseSidebarDevice,
           refreshIcons:function(){ if(window.lucide) lucide.createIcons(); }
         })
         : null;
@@ -506,6 +496,12 @@ document.addEventListener('DOMContentLoaded',function(){
         if(!mirrorIsAdmin()) return;
         setViewMode('grid');
       }
+      // 只有主动选择设备才退出宫格，设备列表后台刷新仍走 selectDevice。
+      function chooseSidebarDevice(id){
+        if(viewMode==='grid') openDeviceFromGrid(id);
+        else selectDevice(id);
+        if(document.body.classList.contains('sg-mobile-nav')) toggle.click();
+      }
       function openDeviceFromGrid(deviceId,options){
         if(!deviceId) return;
         // 先切回单画面并拿到「停止宫格观看端」的 Promise（setViewMode 内部只停一次，
@@ -514,11 +510,19 @@ document.addEventListener('DOMContentLoaded',function(){
         // 单画面会继承宫格的 1fps 缩略档位而不是用户自己的画质。
         var stopped=setViewMode('single');
         selectDevice(deviceId);
+        var generation=watchRequestGeneration;
+        function stillSelected(){
+          return viewMode==='single' && selectedDevice && String(selectedDevice.id)===String(deviceId)
+            && selectedDevice.online===true && selectedDevice.permission;
+        }
         var begin=function(){
+          if(!stillSelected() || generation!==watchRequestGeneration || watchState!=='idle') return;
           startWatchFlow();
+          generation=watchRequestGeneration;
           if(options&&options.control){
             var tries=0;
             var timer=setInterval(function(){
+              if(!stillSelected() || generation!==watchRequestGeneration){ clearInterval(timer); return; }
               tries+=1;
               if(watchState==='playing'){
                 clearInterval(timer);
@@ -553,11 +557,10 @@ document.addEventListener('DOMContentLoaded',function(){
           syncAdminOnly();
           return;
         }
-        list.innerHTML=deviceItems.map(function(d){ var state=d.online===true?'online':(d.online===false?'offline':'unknown'); var meta=d.permission ? (d.controller ? '有控制权限' : '可获取控制') : '仅观看'; return '<div class="device-card' + (selectedDevice && selectedDevice.id===d.id ? ' selected' : '') + '" role="button" tabindex="0" data-device-id="'+escHtml(d.id)+'"><span class="dev-dot '+state+'" aria-hidden="true"></span><span class="dev-name">'+escHtml(d.name)+'</span><span class="dev-status '+state+'">'+escHtml(mirrorStatusText(d))+'</span><span class="dev-meta">'+escHtml(meta)+'</span></div>'; }).join('');
+        list.innerHTML=deviceItems.map(function(d){ var state=d.online===true?'online':(d.online===false?'offline':'unknown'); var meta=d.permission && d.canControl!==false ? (d.controller ? '有控制权限' : '可获取控制') : '仅观看'; return '<div class="device-card' + (selectedDevice && selectedDevice.id===d.id ? ' selected' : '') + '" role="button" aria-pressed="'+String(!!selectedDevice && selectedDevice.id===d.id)+'" tabindex="0" data-device-id="'+escHtml(d.id)+'"><span class="dev-icon" aria-hidden="true"><i data-lucide="smartphone"></i></span><span class="dev-name">'+escHtml(d.name)+'</span><span class="dev-status '+state+'">'+escHtml(mirrorStatusText(d))+'</span><span class="dev-meta">'+escHtml(meta)+'</span></div>'; }).join('');
         list.querySelectorAll('[data-device-id]').forEach(function(card){
           function choose(){
-            selectDevice(card.getAttribute('data-device-id'));
-            if(document.body.classList.contains('sg-mobile-nav')) toggle.click();
+            chooseSidebarDevice(card.getAttribute('data-device-id'));
           }
           card.addEventListener('click',choose);
           card.addEventListener('keydown',function(e){
@@ -1730,6 +1733,7 @@ document.addEventListener('DOMContentLoaded',function(){
         mirrorPanel.style.removeProperty('max-height');
         mirrorPanel.style.removeProperty('flex');
         mirrorPanel.style.removeProperty('--mirror-frame-gutter');
+        mirrorPanel.style.removeProperty('--mirror-surface-radius');
         refreshVideoLayout();
       }
       /* 手机上「媒体查询」比窗口宽度更可靠：横竖屏切换时 innerWidth 已经变了。 */
@@ -1828,6 +1832,9 @@ document.addEventListener('DOMContentLoaded',function(){
         var frameHeight=contentHeight+gutter*2+2;
         mirrorPanel.classList.add('video-frame-adaptive');
         mirrorPanel.style.setProperty('--mirror-frame-gutter',gutter+'px');
+        // Scale with the displayed short edge, including portrait devices on wide desktops.
+        var radius=Math.max(5,Math.min(10,Math.round(Math.min(contentWidth,contentHeight)/64)));
+        mirrorPanel.style.setProperty('--mirror-surface-radius',radius+'px');
         mirrorPanel.style.width=frameWidth+'px';
         mirrorPanel.style.height=frameHeight+'px';
         mirrorPanel.style.maxWidth='100%';
@@ -3366,6 +3373,8 @@ document.addEventListener('DOMContentLoaded',function(){
       var alasFloatAnimation=null;
       var alasFloatMotionEpoch=0;
       var alasFloatHead=document.getElementById('alas-float-head');
+      var alasFloatPopout=document.getElementById('alas-float-popout');
+      var alasFloatRefresh=document.getElementById('alas-float-refresh');
       var alasFloatFrame=document.getElementById('alas-float-frame');
       var alasFloatCloseButton=document.getElementById('alas-float-close');
       var alasFloatMaximizeButton=document.getElementById('alas-float-maximize');
@@ -5316,6 +5325,7 @@ document.addEventListener('DOMContentLoaded',function(){
         });
       }
       function apOnDeviceChange(){
+        if(alasFloatWindow && alasFloatWindow.open) alasFloatClose();
         ++apSyncSeq;
         ++apStatusSeq;
         ++apOperationSeq;
@@ -5479,6 +5489,7 @@ document.addEventListener('DOMContentLoaded',function(){
         alasFloatWindow.setAttribute('aria-hidden','true');
         alasFloatWindow.setAttribute('inert','');
         if(alasFloatFrame) alasFloatFrame.removeAttribute('src');
+        if(alasFloatPopout) alasFloatPopout.removeAttribute('href');
         alasFloatDrag=null;
         apRefreshStatus();
         var target=alasFloatReturnFocus;
@@ -5519,12 +5530,17 @@ document.addEventListener('DOMContentLoaded',function(){
         vpClose();
         apClose();
         upClose();
-        alasFloatFrame.src=url;
+        var subtitle=document.getElementById('alas-float-subtitle');
+        subtitle.textContent=[selectedDevice?.name,apConfig?.name].filter(Boolean).join(' · ');
+        subtitle.title=subtitle.textContent;
+        alasFloatPopout.href=url;
+        if(alasFloatFrame.src!==url) alasFloatFrame.src=url;
         alasFloatWindow.removeAttribute('inert');
         alasFloatWindow.setAttribute('aria-hidden','false');
         var fresh=!alasFloatWindow.open;
         if(fresh) alasFloatWindow.show();
         if(!alasFloatGeometryReady) alasFloatCenter();
+        if(alasIsMobileViewport()&&!alasFloatWindow.classList.contains('is-maximized')) alasFloatToggleMaximize();
         alasFloatClamp();
         animateAlasFloat(true,fresh);
         if(alasFloatCloseButton) alasFloatCloseButton.focus();
@@ -5562,6 +5578,10 @@ document.addEventListener('DOMContentLoaded',function(){
           e.preventDefault();
         });
       }
+      if(alasFloatRefresh) alasFloatRefresh.addEventListener('click',function(){
+        var url=alasFloatSafeUrl(alasFloatPopout.getAttribute('href'));
+        if(url && alasFloatWindow.open) alasFloatFrame.src=url;
+      });
       if(alasFloatCloseButton) alasFloatCloseButton.addEventListener('click',alasFloatClose);
       if(alasFloatMaximizeButton) alasFloatMaximizeButton.addEventListener('click',alasFloatToggleMaximize);
       if(apOpenLink) apOpenLink.addEventListener('click',function(e){
@@ -5574,12 +5594,16 @@ document.addEventListener('DOMContentLoaded',function(){
           e.preventDefault();
           return;
         }
-        if(alasIsMobileViewport()) return;
+        if(e.metaKey||e.ctrlKey||e.shiftKey||e.altKey) return;
         e.preventDefault();
         alasFloatOpen(url,apOpenLink);
       });
       window.addEventListener('resize',alasFloatClamp);
-      window.addEventListener('focus',apRefreshStatus);
+      window.addEventListener('focus',function(){
+        // Clicking the floating toolbar also brings focus back from the iframe.
+        // Keep the periodic check and the final refresh on close.
+        if(!alasFloatWindow || !alasFloatWindow.open) apRefreshStatus();
+      });
       window.addEventListener('pagehide',function(){ apPageHidden=true; apStopPolling(); });
       window.addEventListener('pageshow',function(){ apPageHidden=false; apRefreshStatus(); });
       document.addEventListener('visibilitychange',function(){

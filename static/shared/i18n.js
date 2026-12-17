@@ -1686,7 +1686,7 @@
     '画质设置已同步': 'Quality settings synced',
     '联系管理员在后台"ALAS 管理"中绑定配置': 'Ask an administrator to bind a config under "ALAS management"',
     '该设备未绑定 ALAS 配置': 'No ALAS config is bound to this device',
-    '工作台内设置': 'Settings inside the workbench',
+    '工作台内设置': 'Settings inside the workbench', '在新窗口打开': 'Open in new window',
     '等待真实视频流': 'Waiting for a real video stream',
     '所选设备已断开连接，请检查设备状态': 'The selected device is disconnected — check the device',
     'ALAS 里的页面和功能': 'ALAS page and feature',
