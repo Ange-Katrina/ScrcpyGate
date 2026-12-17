@@ -9,6 +9,18 @@ cd "$SCRIPT_DIR"
 # runtime file permissions.
 umask 077
 
+
+runtime_manager() {
+  command -v python3 >/dev/null 2>&1 || { echo "需要宿主机 Python 3.9+" >&2; return 1; }
+  python3 -I "$SCRIPT_DIR/deploy/runtime.py" "$@"
+}
+
+if [ "${1:-}" = --runtime ]; then
+  shift
+  runtime_manager "$@"
+  exit $?
+fi
+
 DEPLOY_LOCK_DIR="$SCRIPT_DIR/.scrcpygate-deploy.lock"
 DEPLOY_LOCK_OWNER_FILE="$DEPLOY_LOCK_DIR/owner"
 DEPLOY_LOCK_HELD=false
@@ -351,6 +363,9 @@ SCRCPYGATE_UPDATE_IMAGE，避免更新通道被猜测。源码安装必须显式
   ./deploy.sh --geo-off           强制把地域策略改回关闭（误锁时唯一的自救出口）
 
 凭据与候选制品:
+  ./deploy.sh --runtime scan       手动查找本机 ALAS
+  ./deploy.sh --runtime assist --root /opt/ALAS   在后台确认安装 Runtime
+  ./deploy.sh --runtime --help     查看 Runtime 管理选项
   ./deploy.sh --token-status       输出脱敏的 ALAS Token 迁移状态
   ./deploy.sh --migrate-alas-token 执行迁移/轮换并输出脱敏状态
   ./deploy.sh --clear-alas-token   清空换不回密钥的 ALAS Token（之后在 ALAS 设置里重新填写）
@@ -4858,11 +4873,12 @@ show_menu() {
 
     menu_group "磁盘维护"
     menu_item 25 "磁盘占用与清理" "$C_CYAN"
+    menu_item 26 "ALAS 初始化助手（手动检测与安装）" "$C_CYAN"
     printf '\n'
     print_rule
     menu_item 0 "退出" "$C_GRAY"
 
-    printf '\n%s>%s 请选择 [0-25] / Choose: ' "$C_YELLOW" "$C_RESET"
+    printf '\n%s>%s 请选择 [0-26] / Choose: ' "$C_YELLOW" "$C_RESET"
     IFS= read -r choice || exit 1
     choice=$(printf '%s' "$choice" | tr -d '\r')
     case "$choice" in
@@ -4953,8 +4969,18 @@ show_menu() {
         pause_menu
         ;;
       25) run_menu_action disk_maintenance_menu || true; pause_menu ;;
+      26)
+        printf '1. 检测本机  2. 开启后台安装助手  0. 返回 > '
+        IFS= read -r runtime_choice || return
+        case "$runtime_choice" in
+          1) runtime_manager scan || true ;;
+          2) printf '可信 ALAS 根目录 > '; IFS= read -r runtime_root || return
+             [ -z "$runtime_root" ] || runtime_manager assist --root "$runtime_root" || true ;;
+        esac
+        pause_menu ;;
+
       0|q|Q|quit|exit) exit 0 ;;
-      *) error_msg "无效选项：请输入 0–25 / invalid choice: $choice"; pause_menu ;;
+      *) error_msg "无效选项：请输入 0–26 / invalid choice: $choice"; pause_menu ;;
     esac
   done
 }

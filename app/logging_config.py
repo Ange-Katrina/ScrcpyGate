@@ -5,12 +5,14 @@ import json
 import logging
 import math
 import os
+import stat
 import queue
 import re
 import sys
 import threading
 import time
 import uuid
+from contextlib import contextmanager, ExitStack
 from datetime import datetime, timezone
 from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
 from pathlib import Path
@@ -774,6 +776,18 @@ def shutdown_logging() -> None:
         _stop_logging_locked()
 
 
+@contextmanager
+def lock_runtime_files():
+    """Exclude rotation and retention while inspecting or deleting segments."""
+    with _configuration_lock, ExitStack() as stack:
+        _refresh_paths()
+        for handler in _output_handlers:
+            if isinstance(handler, SecureRotatingFileHandler):
+                handler.acquire()
+                stack.callback(handler.release)
+        yield
+
+
 def prune_rotated_log_files(days: int, now: float | None = None) -> int:
     """Delete rotated runtime-log segments older than ``days`` (0 = keep forever).
 
@@ -785,24 +799,24 @@ def prune_rotated_log_files(days: int, now: float | None = None) -> int:
     if days <= 0:
         return 0
     cutoff = float(now if now is not None else time.time()) - days * 86400
-    _refresh_paths()
-    directory = LOG_FILE.parent
-    if not directory.is_dir():
-        return 0
-    removed = 0
-    for candidate in sorted(directory.glob(LOG_FILE.name + ".*")):
-        try:
-            if not candidate.name.removeprefix(LOG_FILE.name + ".").isdigit():
+    with lock_runtime_files():
+        directory = LOG_FILE.parent
+        if not directory.is_dir():
+            return 0
+        removed = 0
+        for candidate in sorted(directory.glob(LOG_FILE.name + ".*")):
+            try:
+                if not candidate.name.removeprefix(LOG_FILE.name + ".").isdigit():
+                    continue
+                if not candidate.is_file() or candidate.is_symlink():
+                    continue
+                if candidate.stat().st_mtime >= cutoff:
+                    continue
+                candidate.unlink()
+                removed += 1
+            except OSError:
                 continue
-            if not candidate.is_file() or candidate.is_symlink():
-                continue
-            if candidate.stat().st_mtime >= cutoff:
-                continue
-            candidate.unlink()
-            removed += 1
-        except OSError:
-            continue
-    return removed
+        return removed
 
 
 def log_event(logger: logging.Logger, event_name: str, *, level: int = logging.INFO, **fields: object) -> None:
@@ -927,11 +941,16 @@ def _split_binary_log_records(raw_data: bytes) -> list[bytes]:
     return records
 
 
-def _tail_log_snapshot(max_lines: int = 300) -> tuple[list[str], str, dict[str, object]]:
+def _tail_log_snapshot(max_lines: int = 300, *, segment: int = 0, end: int | None = None, identity: str = "") -> tuple[list[str], str, dict[str, object]]:
     """Read a bounded tail while retaining exact separators for the selected lines."""
     _refresh_paths()
     limit = max(20, min(int(max_lines), 2000))
-    if not LOG_FILE.exists():
+    if not isinstance(segment, int) or not 0 <= segment <= 999999:
+        raise ValueError("Invalid log segment")
+    path = LOG_FILE if not segment else LOG_FILE.with_name(f"{LOG_FILE.name}.{segment}")
+    if not path.exists():
+        if segment or identity:
+            raise ValueError("日志已轮转或删除，请重新选择文件")
         return [], "", {
             "byte_limit_hit": False,
             "line_limit_hit": False,
@@ -954,10 +973,20 @@ def _tail_log_snapshot(max_lines: int = 300) -> tuple[list[str], str, dict[str, 
     file_size = 0
     previous = b""
     try:
-        with LOG_FILE.open("rb") as handle:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("非普通日志文件")
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+        with os.fdopen(fd, "rb") as handle:
+            opened = os.fstat(handle.fileno())
+            file_id = f"{opened.st_dev:x}-{opened.st_ino:x}"
+            if not os.path.samestat(info, opened) or opened.st_nlink != 1 or (identity and identity != file_id):
+                raise ValueError("日志已轮转，请刷新文件")
             handle.seek(0, os.SEEK_END)
             file_size = handle.tell()
-            position = file_size
+            if end is not None and (not identity or not 0 < end <= file_size):
+                raise ValueError("日志位置已失效，请刷新文件")
+            position = boundary = end if end is not None else file_size
             while position > 0 and bytes_read < max_read:
                 record_count = delimiter_count
                 if chunks and chunks[0][-1] not in {0x0D, 0x0A}:
@@ -1005,7 +1034,11 @@ def _tail_log_snapshot(max_lines: int = 300) -> tuple[list[str], str, dict[str, 
     records = _split_binary_log_records(data)
     line_limit_hit = line_threshold_hit or len(records) > limit
     selected = records[-limit:]
-    raw_text = b"".join(selected).decode("utf-8", "replace")
+    selected_bytes = b"".join(selected)
+    next_end = boundary - len(selected_bytes)
+    if next_end == boundary and boundary:
+        raise ValueError("单条日志超过读取限制，请导出运行日志")
+    raw_text = selected_bytes.decode("utf-8", "replace")
     lines = [
         _strip_log_line_ending(record).decode("utf-8", "replace")
         for record in selected
@@ -1014,6 +1047,8 @@ def _tail_log_snapshot(max_lines: int = 300) -> tuple[list[str], str, dict[str, 
         "byte_limit_hit": byte_limit_hit,
         "line_limit_hit": line_limit_hit,
         "partial_first_line": partial_first_line,
+        "file_id": file_id,
+        "next_end": next_end,
         "file_size_bytes": file_size,
         "tail_bytes_read": bytes_read,
     }
@@ -1440,7 +1475,8 @@ def runtime_log_facets(entries: list[dict[str, object]]) -> dict[str, list[dict[
 
 
 def runtime_log_snapshot(
-    max_entries: int = 300, min_severity: object = ""
+    max_entries: int = 300, min_severity: object = "", *,
+    segment: int = 0, end: int | None = None, identity: str = ""
 ) -> tuple[list[str], list[dict[str, object]], dict[str, object]]:
     """Return legacy raw lines plus filtered structured entries from a bounded tail."""
     limit = max(20, min(int(max_entries), 2000))
@@ -1453,7 +1489,7 @@ def runtime_log_snapshot(
         # 默认视图只读取 limit 与 600 行的较大者, 避免固定解析 2000 行
         # 造成每次日志请求数百毫秒的固定开销。
         tail_limit = max(limit, 600)
-    raw_lines, scanned_raw_text, tail_meta = _tail_log_snapshot(tail_limit)
+    raw_lines, scanned_raw_text, tail_meta = _tail_log_snapshot(tail_limit, segment=segment, end=end, identity=identity)
     entries, meta = parse_runtime_log_lines(raw_lines)
     if severity_filter:
         minimum_rank = RUNTIME_LOG_SEVERITY_RANK[severity_filter]
@@ -1473,6 +1509,8 @@ def runtime_log_snapshot(
     byte_limit_hit = bool(tail_meta.get("byte_limit_hit"))
     meta.update(
         {
+            "file_id": tail_meta.get("file_id", ""),
+            "next_end": tail_meta.get("next_end", 0),
             "returned_entries": len(returned),
             "matching_entries": len(matching),
             "min_severity": severity_filter,

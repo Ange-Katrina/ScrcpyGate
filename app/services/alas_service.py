@@ -198,6 +198,16 @@ def _alas_binding_accessible(user: dict, binding: dict) -> bool:
     )
 
 
+def _admin_device_bindings(username: str, device_id: str) -> list[dict]:
+    """Show each shared configuration once, preferring the administrator's own defaults."""
+    rows = storage.list_user_alas_bindings(device_id=device_id)
+    rows.sort(key=lambda row: row["username"] != username)
+    configs = {}
+    for row in rows:
+        configs.setdefault(row["config_name"].lower(), row)
+    return list(configs.values())
+
+
 def alas_binding_for_user(
     user: dict,
     allow_admin_global: bool = False,
@@ -211,12 +221,12 @@ def alas_binding_for_user(
         except ValueError:
             return None
         if user.get("role") == "admin" and device_id is not None:
-            binding = storage.get_alas_binding_by_config(requested, device_id)
+            binding = storage.get_user_alas_binding(user["username"], requested, device_id) or storage.get_alas_binding_by_config(requested, device_id)
         else:
             binding = storage.get_user_alas_binding(user["username"], requested, device_id)
     else:
         if user.get("role") == "admin" and device_id is not None:
-            bindings = storage.list_user_alas_bindings(device_id=device_id)
+            bindings = _admin_device_bindings(user["username"], device_id)
             binding = bindings[0] if bindings else None
         else:
             binding = storage.get_user_alas_config(user["username"], device_id)
@@ -290,7 +300,7 @@ def require_alas_binding(
 def public_user_alas_bindings(user: dict, device_id: str | None = None) -> list[dict]:
     if user.get("role") == "admin":
         bindings = (
-            storage.list_user_alas_bindings(device_id=device_id)
+            _admin_device_bindings(user["username"], device_id)
             if device_id is not None
             else storage.list_user_alas_bindings(user["username"])
         )
@@ -452,7 +462,7 @@ def auto_bind_admin_configs(username: str, runtime: RuntimeState | None = None) 
 
     返回逐条报告：`created` 为新建的绑定，`skipped` 带原因（`no_address` /
     `not_network_address` / `loopback` / `no_device` / `ambiguous` / `already_bound` /
-    `owned_by_other` / `runtime_error`）。
+    `device_conflict` / `runtime_error`）。
     """
     target = str(username or "").strip()
     account = storage.get_user(target) if target else None
@@ -506,15 +516,8 @@ def auto_bind_admin_configs(username: str, runtime: RuntimeState | None = None) 
             storage.upsert_user_alas_binding_with_view(
                 target, name, True, True, device_id=device_id, grant_view=False
             )
-        except storage.AlasConfigOwnershipError as exc:
-            skipped.append(
-                {
-                    "config_name": name,
-                    "reason": "owned_by_other",
-                    "owner": str(getattr(exc, "owner", "") or ""),
-                    "address": endpoint,
-                }
-            )
+        except storage.AlasConfigDeviceConflict:
+            skipped.append({"config_name": name, "reason": "device_conflict", "address": endpoint})
         except ValueError as exc:
             skipped.append({"config_name": name, "reason": str(exc) or "bind_rejected", "address": endpoint})
         else:
@@ -912,7 +915,7 @@ def _alas_overview_owners(assignments: list[dict]) -> dict[str, str]:
             name = alas.sanitize_config_name(binding.get("config_name"))
         except ValueError:
             continue
-        owners[name] = str(binding.get("username") or "").strip()
+        owners[name] = "" if name in owners else str(binding.get("username") or "").strip()
     return owners
 
 

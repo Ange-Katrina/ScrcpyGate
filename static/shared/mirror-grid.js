@@ -613,6 +613,7 @@
         tile.transitionFrame = null;
       }
       if (tile.jmuxer) {
+        if (RawV2 && RawV2.cancelStartup) RawV2.cancelStartup(tile.jmuxer);
         try { tile.jmuxer.destroy(); } catch (error) {}
         tile.jmuxer = null;
       }
@@ -755,7 +756,7 @@
       tile.lastFedSequence = packet.sequence;
       tile.lastFedSequenceSeen = true;
       markFrame(tile);
-      try { tile.jmuxer.feed({ video: packet.payload, duration: 0, isLastVideoFrameComplete: true }); } catch (error) {}
+      try { RawV2.feedAccessUnit(tile.jmuxer, tile.video, packet); } catch (error) {}
     }
 
     function markFrame(tile) {

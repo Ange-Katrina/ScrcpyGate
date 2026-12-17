@@ -261,13 +261,7 @@ BAN_SCRIPT_TAG = f'<script defer src="{asset_url("shared/ban-panel.js")}"></scri
 GEO_SCRIPT_TAG = f'<script defer src="{asset_url("shared/geo-panel.js")}"></script>'
 # 读模型预取清单：这些页面在 <head> 里同步发起读请求，api.js 复用其 Response。
 # 只放「首屏必读、且已确认是 GET」的接口；写接口不能预取。
-PAGE_PREFETCH_URLS = {
-    "alas.html": [
-        "/api/admin/alas/permissions",
-        "/api/admin/alas",
-        "/api/admin/permissions",
-    ],
-}
+PAGE_PREFETCH_URLS = {"alas.html": ["/api/admin/alas/setup"]}
 READ_PREFETCH_SCRIPT_TAG = f'<script src="{asset_url("shared/read-prefetch.js")}"></script>'
 EXTRA_SCRIPTS = {
     "mirror.html": COMMON_PAGE_ASSETS + [

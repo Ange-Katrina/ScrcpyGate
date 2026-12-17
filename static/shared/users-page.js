@@ -573,22 +573,9 @@
         });
         return ALAS_MATCH.loading;
       }
-      function alasConfigOwner(configName) {
-        for (var i = 0; i < USERS.length; i++) {
-          var item = USERS[i];
-          if (item.role === 'admin') continue;
-          if ((item.configIds || []).indexOf(configName) >= 0) return item.username;
-        }
-        return '';
-      }
-      // 选设备 → 建议配置：优先挑没有被别的用户占用的匹配配置。
-      function matchedConfigForDevice(deviceId, ignoreUser) {
+      function matchedConfigForDevice(deviceId) {
         var list = ALAS_MATCH.byDevice[String(deviceId)] || [];
-        var free = list.filter(function (name) {
-          var owner = alasConfigOwner(name);
-          return !owner || owner === ignoreUser;
-        });
-        return free[0] || list[0] || '';
+        return list[0] || '';
       }
       function matchedDeviceForConfig(configName) {
         return ALAS_MATCH.byConfig[String(configName)] || '';
@@ -635,7 +622,7 @@
         }).then(function () { return true; }).catch(function () { return false; });
       }
       // 仅首次生效的自动配对。source：'device' 表示用户在设备上做的选择，'config' 反之。
-      function autoPairAlas(prefix, source, ignoreUser) {
+      function autoPairAlas(prefix, source) {
         var stateKey = prefix === 'add' ? 'add' : 'edit';
         if (stateKey === 'add') {
           if (addAlasAutoState !== 'fresh') return false;
@@ -650,7 +637,7 @@
         if (source === 'device') {
           var deviceId = String(deviceNode.value || '');
           if (!deviceId) return false;
-          var configName = matchedConfigForDevice(deviceId, ignoreUser);
+          var configName = matchedConfigForDevice(deviceId);
           if (!configName) { syncAlasSummary(prefix); return false; }
           configNode.value = configName;
           // 两个方向保持一致：配对带出来的设备同样补上观看权限（ALAS 必须绑定到可观看设备）。
@@ -666,7 +653,7 @@
         if (prefix === 'add') ensureAddDeviceGranted(matched);
         deviceNode.value = matched;
         if (deviceNode.value !== matched) {
-          // 设备下拉里没有这个设备（已被其它用户独占/设备列表已变）时不要假装成功。
+          // 设备下拉里没有这个设备（设备列表已变）时不要假装成功。
           syncAlasSummary(prefix);
           return false;
         }
@@ -719,7 +706,7 @@
         updateAddAlasOptions();
         // 首次在设备列表里勾中某台设备时，顺手把与之匹配的 ALAS 配置带出来。
         if (permission.canView && addAlasAutoState === 'fresh' && !alasSelectValue('add', 'config')) {
-          var matched = matchedConfigForDevice(deviceId, '');
+          var matched = matchedConfigForDevice(deviceId);
           if (matched) {
             addAlasAutoState = 'done';
             document.getElementById('add-alas-config').value = matched;
@@ -1395,8 +1382,7 @@
          配对表还没到就先拉回来再配（打开弹窗时已经预取，这里只是兜底）。 */
       function handleAlasSelectChange(prefix, source) {
         var run = function () {
-          var ignoreUser = prefix === 'edit' && editTarget ? editTarget.username : '';
-          autoPairAlas(prefix, source, ignoreUser);
+          autoPairAlas(prefix, source);
           syncAlasSummary(prefix);
         };
         if (!ALAS_MATCH.loadedAt) { loadAlasMatches().then(run, run); return; }

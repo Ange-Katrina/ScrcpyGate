@@ -1146,3 +1146,27 @@ html, body { margin:0; height:100%; }
 }
 
     .activity-scope-note { margin:0; padding:10px 14px; color:var(--admin-muted); font-size:12px; line-height:1.6; }
+
+.storage-body { padding: 4px 16px 16px; }
+.storage-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr)); gap:10px; }
+.storage-grid > div { display:grid; align-content:start; gap:5px; padding:14px; border-radius:12px; background:var(--admin-field); font-size:13px; color:var(--admin-muted); }
+.storage-grid strong { font-size:22px; letter-spacing:-.4px; color:var(--admin-text); font-variant-numeric:tabular-nums; }
+.storage-grid #disk-retired { color:var(--admin-brand); }
+.storage-grid small,.storage-note { color:var(--admin-faint); font-size:12px; }
+.storage-actions { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:8px; margin-top:14px; }
+.storage-actions button:disabled { opacity:.5; cursor:not-allowed; }
+#storage-clean { color:var(--admin-danger); }
+#storage-apply { background:var(--admin-danger); color:var(--admin-surface); }
+.storage-note { margin:8px 0 0; line-height:1.6; }
+#storage-confirm { margin:auto; width:min(400px,92vw); padding:22px; border-radius:18px; border:1px solid var(--admin-border); background:var(--admin-surface); color:var(--admin-text); }
+#storage-confirm::backdrop { background:rgba(10,15,25,.48); backdrop-filter:blur(4px); }
+#storage-confirm p { margin:12px 0; font-size:14px; line-height:1.65; color:var(--admin-muted); }
+
+.page-logs .log-tabs { display:flex; gap:6px; flex-wrap:wrap; margin:0 0 16px; }
+.page-logs .log-tabs .view-tab { min-height:38px; padding:0 14px; border-radius:10px; }
+.page-logs .log-tabs .view-tab.active { background:var(--admin-brand-soft); color:var(--admin-brand); }
+.page-logs .runtime-tools { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:12px 16px; color:var(--admin-muted); font-size:13px; }
+.runtime-tools .field-input { width:auto; max-width:100%; }
+#runtime-range { font-size:12px; }
+.page-logs .is-hidden { display:none!important; }
+@media(max-width:560px) { .page-logs .log-tabs .view-tab { padding:0 6px; font-size:12px; } }

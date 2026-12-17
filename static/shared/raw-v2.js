@@ -54,7 +54,7 @@
       keyframe: !!(flags & FLAG_KEYFRAME),
       containsConfig: !!(flags & FLAG_CONFIG),
       discontinuity: !!(flags & FLAG_DISCONTINUITY),
-      payload: bytes.slice(headerLength)
+      payload: bytes.subarray(headerLength)
     };
   }
 
@@ -63,7 +63,37 @@
     return distance !== 0 && distance < 0x80000000;
   }
 
+  // Bundled JMuxer retains the last NAL until a new start code and buffers
+  // the last picture when duration is zero. Raw v2 already has whole pictures.
+  var aud = new Uint8Array([0, 0, 1, 9, 240]);
+  var startupTimers = new WeakMap();
+
+  function cancelStartup(player) {
+    if (!startupTimers.has(player)) return;
+    clearTimeout(startupTimers.get(player));
+    startupTimers.delete(player);
+  }
+
+  function feedAccessUnit(player, video, packet) {
+    cancelStartup(player);
+    var bytes = new Uint8Array(packet.payload.byteLength + aud.length);
+    bytes.set(packet.payload);
+    bytes.set(aud, packet.payload.byteLength);
+    var input = { video: bytes, duration: player.frameDuration || 0, isLastVideoFrameComplete: true };
+    player.feed(input);
+    if (!packet.keyframe || !video || video.readyState >= 2) return;
+    // Some MSE decoders need a second sample even on a static screen.
+    // Repeat only an isolated IDR locally, never across a delta or teardown.
+    startupTimers.set(player, setTimeout(function () {
+      startupTimers.delete(player);
+      if (video.readyState >= 2) return;
+      try { player.feed({ video: bytes, duration: input.duration, isLastVideoFrameComplete: true }); } catch (e) {}
+    }, 150));
+  }
+
   global.ScrcpyGateRawV2 = {
+    feedAccessUnit: feedAccessUnit,
+    cancelStartup: cancelStartup,
     HEADER_LENGTH: HEADER_LENGTH,
     MAX_PACKET_BYTES: MAX_PACKET_BYTES,
     FLAG_KEYFRAME: FLAG_KEYFRAME,

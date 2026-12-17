@@ -660,10 +660,10 @@ async def admin_replace_user_permissions(username: str, request: Request):
                             detail=i18n.translate("server.error.invalid_alas_config_name"),
                         ) from exc
         result = await asyncio.to_thread(storage.replace_user_permissions, target, normalized_devices, normalized_alas)
-    except storage.AlasConfigOwnershipError as exc:
+    except storage.AlasConfigDeviceConflict as exc:
         raise HTTPException(
             status_code=409,
-            detail=i18n.translate("server.error.alas_config_owned", config=exc.config_name, owner=exc.owner),
+            detail=i18n.translate("server.error.alas_config_device_conflict", config=exc.config_name),
         ) from exc
     except ValueError as exc:
         status = 409 if str(exc) == "device_view_permission_required" else 400

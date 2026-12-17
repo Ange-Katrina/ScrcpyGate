@@ -43,7 +43,7 @@ from . import (
     storage_users,
     storage_watch_history,
 )
-from .storage_types import AlasConfigOwnershipError
+from .storage_types import AlasConfigDeviceConflict as AlasConfigDeviceConflict
 
 try:
     from werkzeug.security import check_password_hash as werkzeug_check_password_hash
@@ -1041,12 +1041,7 @@ def _ensure_user_alas_default(conn: sqlite3.Connection, username: str) -> None:
 
 
 def _prune_orphan_alas_bindings(conn: sqlite3.Connection) -> None:
-    """Drop ALAS bindings whose owner or device no longer exists.
-
-    新库由外键（CASCADE / SET NULL）保证，但历史库里 user_alas_configs 可能是
-    没有外键的旧表：这样的孤儿行既不出现在管理页（列表都 JOIN users），又会被
-    `config_owner` 判成占位属主 —— 该配置名从此谁都绑不上，管理员也无从处理。
-    """
+    """Remove orphan users and detach missing devices in legacy databases."""
     conn.execute("DELETE FROM user_alas_configs WHERE username NOT IN (SELECT username FROM users)")
     conn.execute(
         "UPDATE user_alas_configs SET device_id=NULL "
@@ -1071,53 +1066,20 @@ def _backfill_alas_config_keys(conn: sqlite3.Connection) -> int:
     return changed
 
 
-def _deduplicate_alas_config_owners(conn: sqlite3.Connection) -> None:
-    """Keep one deterministic owner for each config **key** (config name is case-insensitive).
-
-    保留规则：``updated_at`` 最新者胜；并列时用户名小者胜；同一用户出现两条同键行时
-    （历史库里手工写入的大小写变体）按 rowid 小者胜 —— 全部确定性，重启不会来回改。
-    """
+def _deduplicate_user_alas_bindings(conn: sqlite3.Connection) -> None:
+    """Keep the latest spelling per user, never discard another user's grant."""
     conn.execute(
         """
-        DELETE FROM user_alas_configs
-        WHERE rowid IN (
-            SELECT candidate.rowid
-            FROM user_alas_configs candidate
+        DELETE FROM user_alas_configs WHERE rowid IN (
+            SELECT candidate.rowid FROM user_alas_configs candidate
             JOIN user_alas_configs preferred
-              ON preferred.config_key = candidate.config_key
-             AND (
-                  preferred.updated_at > candidate.updated_at
-                  OR (
-                      preferred.updated_at = candidate.updated_at
-                      AND (
-                          preferred.username < candidate.username
-                          OR (preferred.username = candidate.username AND preferred.rowid < candidate.rowid)
-                      )
-                  )
-             )
+              ON preferred.username = candidate.username
+             AND preferred.config_key = candidate.config_key
+             AND (preferred.updated_at > candidate.updated_at OR
+                  (preferred.updated_at = candidate.updated_at AND preferred.rowid < candidate.rowid))
         )
         """
     )
-
-
-def _ensure_alas_config_owner_index(conn: sqlite3.Connection) -> None:
-    """Keep the one-owner-per-config index built on ``config_key``.
-
-    历史库里的同名索引建在 ``config_name`` 上（大小写敏感），列换了但名字没换，
-    所以 ``CREATE UNIQUE INDEX IF NOT EXISTS`` 不会重建它 —— 这里显式比对列。
-    """
-    name = "ux_user_alas_configs_config_owner"
-    existing = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
-        (name,),
-    ).fetchone()
-    if existing:
-        columns = [row[2] for row in conn.execute(f"PRAGMA index_info('{name}')").fetchall()]
-        if columns != ["config_key"]:
-            conn.execute(f"DROP INDEX {name}")
-            existing = None
-    if not existing:
-        conn.execute(f"CREATE UNIQUE INDEX {name} ON user_alas_configs(config_key)")
 
 
 def _migrate_user_alas_configs(conn: sqlite3.Connection) -> None:
@@ -1142,7 +1104,7 @@ def _migrate_user_alas_configs(conn: sqlite3.Connection) -> None:
             _create_user_alas_configs_table(conn, "user_alas_configs_new")
             migrated_device_id = "old.device_id" if "device_id" in column_names else "NULL"
             # 旧表可能没有 config_key（甚至没有 is_default），键在 Python 里补；
-            # 同键重复行交给下面的 _deduplicate_alas_config_owners 统一收敛。
+            # 同键重复行交给下面的 _deduplicate_user_alas_bindings 统一收敛。
             legacy_rows = conn.execute(
                 f"""
                 SELECT old.username AS username,
@@ -1185,8 +1147,9 @@ def _migrate_user_alas_configs(conn: sqlite3.Connection) -> None:
         if "config_key" not in {row[1] for row in conn.execute("PRAGMA table_info(user_alas_configs)").fetchall()}:
             conn.execute("ALTER TABLE user_alas_configs ADD COLUMN config_key TEXT NOT NULL DEFAULT ''")
         _prune_orphan_alas_bindings(conn)
+        conn.execute("DROP INDEX IF EXISTS ux_user_alas_configs_config_owner")
         _backfill_alas_config_keys(conn)
-        _deduplicate_alas_config_owners(conn)
+        _deduplicate_user_alas_bindings(conn)
         usernames = conn.execute("SELECT DISTINCT username FROM user_alas_configs ORDER BY username").fetchall()
         for row in usernames:
             _ensure_user_alas_default(conn, row["username"])
@@ -1194,7 +1157,10 @@ def _migrate_user_alas_configs(conn: sqlite3.Connection) -> None:
             "CREATE UNIQUE INDEX IF NOT EXISTS ux_user_alas_configs_one_default "
             "ON user_alas_configs(username) WHERE is_default=1"
         )
-        _ensure_alas_config_owner_index(conn)
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ux_user_alas_configs_key_username "
+            "ON user_alas_configs(config_key, username)"
+        )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_user_alas_configs_device "
             "ON user_alas_configs(device_id)"
@@ -1816,26 +1782,28 @@ def run_log_retention(now: float | None = None, *, force: bool = False) -> dict:
     「上次执行日期」做闸门：既不会每次维护都全表扫描，也不会因重启反复裁剪。
     """
     days = log_retention_days()
-    if days <= 0:
+    # Until explicitly configured, preserve the existing shared policy on upgrade.
+    file_days = normalize_log_retention_days(get_setting("runtime_retention_days", str(days)))
+    if days <= 0 and file_days <= 0:
         return {"log_retention": "disabled", "audit_rows": 0, "log_files": 0}
     current = time.localtime(now if now is not None else time.time())
     today = time.strftime("%Y-%m-%d", current)
     if not force and str(get_setting(LOG_RETENTION_STATE_SETTING, "") or "") == today:
         return {"log_retention": "skipped", "audit_rows": 0, "log_files": 0}
     audit_rows = prune_audit_log_by_age(days, now)
-    log_files = prune_rotated_log_files(days, now)
+    log_files = prune_rotated_log_files(file_days, now)
     set_setting(LOG_RETENTION_STATE_SETTING, today)
     if log_files:
         AUDIT_LOGGER.info(
             "RUNTIME_LOG_RETENTION_PRUNED files=%s days=%s",
             log_files,
-            days,
+            file_days,
             extra={
                 "event_name": "runtime_log.retention_pruned",
-                "event_fields": {"removed_files": log_files, "retention_days": days},
+                "event_fields": {"removed_files": log_files, "retention_days": file_days},
             },
         )
-    return {"log_retention": "pruned", "audit_rows": audit_rows, "log_files": log_files, "days": days}
+    return {"log_retention": "pruned", "audit_rows": audit_rows, "log_files": log_files, "days": days, "runtime_days": file_days}
 
 
 def normalize_access_retention_days(value: object) -> int:
@@ -2568,6 +2536,7 @@ UI_SETTING_KEYS = (
     "expiry_reminder_days",
     "stop_alas_on_expiry",
     "log_retention_days",
+    "runtime_retention_days",
     "access_log_enabled",
     "access_retention_days",
     "geo_mode",
@@ -2596,6 +2565,9 @@ def get_ui_settings() -> dict[str, object]:
         "expiry_reminder_days": _int_setting(settings, "expiry_reminder_days", 3),
         "stop_alas_on_expiry": str(settings.get("stop_alas_on_expiry") or "false").lower() in ("1", "true", "yes", "on"),
         "log_retention_days": normalize_log_retention_days(settings.get("log_retention_days")),
+        "runtime_retention_days": normalize_log_retention_days(
+            settings.get("runtime_retention_days", settings["log_retention_days"])
+        ),
         "access_log_enabled": str(settings.get("access_log_enabled") or "true").lower() in ("1", "true", "yes", "on"),
         "access_retention_days": normalize_access_retention_days(settings.get("access_retention_days")),
         "geo_mode": str(settings.get("geo_mode") or DEFAULT_SETTINGS["geo_mode"]).strip().lower(),
@@ -3128,13 +3100,6 @@ def set_user_alas_restart_on_exit(username: str, enabled: bool) -> dict:
 # （早先这里还留着一份与重绑结果完全相同的副本，永远走不到，2026-09-11 审计删除）。
 
 
-# ALAS 归属判定（谁能拥有一个配置名）只有一处实现，在 app/storage_alas.py：
-# config_name_key() 负责大小写折叠，binding_row_for_config()/config_owner() 按折叠后的
-# config_key 取行，require_config_available() 既校验占用又把属主自己的行交给调用方。
-# （这里原有 _alas_config_owner/_require_alas_config_available 两份逐字重复的副本，
-# 2026-09-12 随大小写不敏感归属一起删除。）
-
-
 def upsert_user_alas_binding(
     username: str,
     config_name: str,
@@ -3154,8 +3119,7 @@ def upsert_user_alas_binding(
         try:
             if not conn.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
                 raise ValueError("invalid_username")
-            # 既校验占用，又拿到属主自己的那一行（大小写不敏感）。
-            existing = storage_alas.require_config_available(conn, username, config_name)
+            existing = storage_alas.binding_row(conn, username, config_name)
             if device_id is ALAS_DEVICE_UNCHANGED:
                 selected_device_id = existing["device_id"] if existing else None
             else:
@@ -3165,6 +3129,7 @@ def upsert_user_alas_binding(
                     (selected_device_id,),
                 ).fetchone():
                     raise ValueError("invalid_device")
+            storage_alas.check_shared_device(conn, username, config_name, selected_device_id)
             count = conn.execute("SELECT COUNT(*) FROM user_alas_configs WHERE username=?", (username,)).fetchone()[0]
             default_value = bool(existing and existing["is_default"]) if is_default is None else bool(is_default)
             if count == 0:
@@ -3184,8 +3149,8 @@ def upsert_user_alas_binding(
                 # 名字 —— 否则管理员发现自己写错大小写时无法纠正。
                 conn.execute(
                     "UPDATE user_alas_configs SET config_name=?,device_id=?,can_run=?,can_edit=?,"
-                    "is_default=?,updated_at=? WHERE config_key=?",
-                    (*values, storage_alas.config_name_key(config_name)),
+                    "is_default=?,updated_at=? WHERE username=? AND config_key=?",
+                    (*values, username, storage_alas.config_name_key(config_name)),
                 )
             else:
                 conn.execute(
@@ -3198,10 +3163,7 @@ def upsert_user_alas_binding(
                 )
             _ensure_user_alas_default(conn, username)
         except sqlite3.IntegrityError as exc:
-            owner = storage_alas.config_owner(conn, config_name)
             conn.rollback()
-            if owner is not None and owner != username:
-                raise AlasConfigOwnershipError(config_name, owner) from exc
             raise ValueError("invalid_alas_binding") from exc
         except Exception:
             conn.rollback()
@@ -3232,9 +3194,10 @@ def upsert_user_alas_binding_with_view(
             user = conn.execute("SELECT role FROM users WHERE username=?", (username,)).fetchone()
             if not user:
                 raise ValueError("invalid_username")
-            existing = storage_alas.require_config_available(conn, username, config_name)
+            existing = storage_alas.binding_row(conn, username, config_name)
             if device_id and not conn.execute("SELECT 1 FROM devices WHERE id=?", (device_id,)).fetchone():
                 raise ValueError("invalid_device")
+            storage_alas.check_shared_device(conn, username, config_name, device_id)
             if device_id and user["role"] != "admin":
                 permission = conn.execute(
                     "SELECT can_view,can_control FROM user_devices WHERE username=? AND device_id=?",
@@ -3269,8 +3232,8 @@ def upsert_user_alas_binding_with_view(
                 # 名字 —— 否则管理员发现自己写错大小写时无法纠正。
                 conn.execute(
                     "UPDATE user_alas_configs SET config_name=?,device_id=?,can_run=?,can_edit=?,"
-                    "is_default=?,updated_at=? WHERE config_key=?",
-                    (*values, storage_alas.config_name_key(config_name)),
+                    "is_default=?,updated_at=? WHERE username=? AND config_key=?",
+                    (*values, username, storage_alas.config_name_key(config_name)),
                 )
             else:
                 conn.execute(
@@ -3285,10 +3248,7 @@ def upsert_user_alas_binding_with_view(
             if previous_device_id and previous_device_id != str(device_id or "").strip():
                 _reclaim_alas_device_views(conn, username, [previous_device_id])
         except sqlite3.IntegrityError as exc:
-            owner = storage_alas.config_owner(conn, config_name)
             conn.rollback()
-            if owner is not None and owner != username:
-                raise AlasConfigOwnershipError(config_name, owner) from exc
             raise ValueError("invalid_alas_binding") from exc
         except Exception:
             conn.rollback()
@@ -3388,10 +3348,10 @@ def set_user_alas_config(
         try:
             if not conn.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
                 raise ValueError("invalid_username")
-            storage_alas.require_config_available(conn, username, config_name)
             device_id = (device_id or "").strip() or None
             if device_id and not conn.execute("SELECT 1 FROM devices WHERE id=?", (device_id,)).fetchone():
                 raise ValueError("invalid_device")
+            storage_alas.check_shared_device(conn, username, config_name, device_id)
             previous_device_ids = [
                 str(row["device_id"] or "")
                 for row in conn.execute(
@@ -3418,10 +3378,7 @@ def set_user_alas_config(
             )
             _reclaim_alas_device_views(conn, username, previous_device_ids)
         except sqlite3.IntegrityError as exc:
-            owner = storage_alas.config_owner(conn, config_name)
             conn.rollback()
-            if owner is not None and owner != username:
-                raise AlasConfigOwnershipError(config_name, owner) from exc
             raise ValueError("invalid_alas_binding") from exc
         except Exception:
             conn.rollback()
@@ -3654,11 +3611,11 @@ def _normalize_alas_bindings(
         seen_configs.add(config_key)
         if not _permission_bool(item.get("enabled"), True):
             continue
-        storage_alas.require_config_available(conn, username, config_name)
         raw_device = str(item.get("device_id") or item.get("deviceId") or "").strip()
         device_id = raw_device or None
         if device_id and not conn.execute("SELECT 1 FROM devices WHERE id=?", (device_id,)).fetchone():
             raise ValueError("invalid_device")
+        storage_alas.check_shared_device(conn, username, config_name, device_id)
         can_run = _permission_bool(item.get("can_run", item.get("canRun")), False)
         can_edit = _permission_bool(item.get("can_edit", item.get("canEdit")), False)
         grant_view = _permission_bool(item.get("grant_view", item.get("grantView")), False)
@@ -4405,6 +4362,9 @@ def resolve_audit_alert(event_id: str, handled_by: str) -> dict | None:
 def query_audit_events(
     *,
     before_id: int | None = None,
+    keyword: str = "",
+    category: str = "",
+    with_total: bool = False,
     actor: str = "",
     action: str = "",
     outcome: str = "",
@@ -4419,6 +4379,9 @@ def query_audit_events(
 ) -> dict:
     return storage_audit.query_audit_events(
         before_id=before_id,
+        keyword=keyword,
+        category=category,
+        with_total=with_total,
         actor=actor,
         action=action,
         outcome=outcome,

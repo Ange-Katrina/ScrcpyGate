@@ -5,7 +5,7 @@
   var PAGE_SIZE = 40;
   var LOGS = [];
   var AUDITS = [];
-  var integrityData = { issues: [] };
+  var integrityData = {};
   var autoTimer = null;
   var logsLoadSeq = 0;
   var auditLoadSeq = 0;
@@ -445,22 +445,65 @@
     icons();
   }
 
+  var runtimeRows = [], runtimeEnds = [], runtimeId = '', nextEnd = 0;
+  function resetRuntime() {
+    runtimeEnds = [];
+    runtimeId = '';
+    nextEnd = 0;
+  }
+  function listRuntimeFiles() {
+    window.ScrcpyGateApi.configured('logs.storage', { method:'GET' }).then(function (payload) {
+      var select = $('runtime-file'), selected = select.value;
+      select.options.length = 1;
+      (dataObject(payload).segments || []).forEach(function (n) {
+        select.add(new Option('webscrcpy.log.' + n, n));
+      });
+      select.value = selected;
+      if (!select.value) { select.value = '0'; resetRuntime(); loadLogs().catch(function () {}); }
+    }).catch(function (error) { showToast(apiError(error), 'error'); });
+  }
+  $('runtime-file').onchange = function () { resetRuntime(); loadLogs().catch(function () {}); };
+  $('runtime-newest').onclick = function () { resetRuntime(); listRuntimeFiles(); loadLogs().catch(function () {}); };
+  $('runtime-older').onclick = function () {
+    if (!nextEnd) return;
+    runtimeEnds.push(nextEnd);
+    nextEnd = 0;
+    loadLogs().catch(function () {});
+  };
   function loadLogs(options) {
     options = options || {};
     var requestSeq = ++logsLoadSeq;
+    page.logs.pending = true;
+    renderFooter();
     if (!isConfigured('logs.list')) {
       setUnavailable('logs', '接口尚未配置：logs.list');
       return Promise.reject(new Error('logs.list unavailable'));
     }
-    var offset = options.append ? LOGS.length : 0;
+    if (options.append) {
+      LOGS = runtimeRows.slice(0, LOGS.length + PAGE_SIZE).map(normalizeLog);
+      page.logs.pending = false;
+      page.logs.hasMore = LOGS.length < runtimeRows.length;
+      renderAll();
+      return Promise.resolve();
+    }
+    var query = logQuery(0);
+    query.segment = Number($('runtime-file').value);
+    query.end = runtimeEnds[runtimeEnds.length - 1];
+    query.identity = runtimeId;
+    $('runtime-older').disabled = true;
     setLoading(!options.silent);
-    return window.ScrcpyGateApi.configured('logs.list', { method:'GET', query:logQuery(offset) }).then(function (payload) {
+    return window.ScrcpyGateApi.configured('logs.list', { method:'GET', query:query }).then(function (payload) {
       if (requestSeq !== logsLoadSeq) return payload;
       var d = dataObject(payload);
-      var list = payloadList(payload, 'logs').map(normalizeLog);
-      LOGS = options.append ? LOGS.concat(list) : list;
-      page.logs.total = totalOf(d, LOGS);
-      page.logs.hasMore = hasMoreOf(d, offset, list, page.logs.total);
+      runtimeRows = d.matched || [];
+      runtimeId = d.fileId;
+      nextEnd = d.nextEnd;
+      $('runtime-older').disabled = !nextEnd;
+      $('runtime-range').textContent = tr('当前批次') + ' ' + (runtimeEnds.length + 1) + ' · ' + tr('筛选和导出仅限本批，最多 2000 行');
+      LOGS = runtimeRows.slice(0, PAGE_SIZE).map(normalizeLog);
+      page.logs.total = runtimeRows.length;
+      page.logs.pending = false;
+      page.logs.hasMore = LOGS.length < runtimeRows.length;
       meta.logsTotal = d.totalAll || d.totalRecords || d.logsTotal || page.logs.total;
       meta.lastUpdated = d.updatedAt || d.lastUpdated || new Date().toLocaleString();
       updateFacets(d);
@@ -471,7 +514,7 @@
       return payload;
     }).catch(function (error) {
       if (requestSeq !== logsLoadSeq) return;
-      if (!options.silent) {
+      if (!options.silent || state.activeTab !== 'maintenance') {
         $('logs-fail-banner').classList.remove('is-hidden');
         $('logs-fail-banner').querySelector('.banner-msg').textContent = apiError(error);
         showToast(apiError(error), 'error');
@@ -482,18 +525,27 @@
   function loadAudits(options) {
     options = options || {};
     var requestSeq = ++auditLoadSeq;
+    page.audit.pending = true;
+    renderFooter();
     if (!isConfigured('logs.audit')) {
       setUnavailable('audit', '接口尚未配置：logs.audit');
       return Promise.reject(new Error('logs.audit unavailable'));
     }
     var cursor = options.append ? page.audit.nextCursor : null;
     setLoading(!options.silent);
-    return window.ScrcpyGateApi.configured('logs.audit', { method:'GET', query:auditQuery(cursor) }).then(function (payload) {
+    var query = auditQuery(cursor);
+    if (options.append) query.savedFilters = page.audit.filters;
+    return window.ScrcpyGateApi.configured('logs.audit', { method:'GET', query:query }).then(function (payload) {
       if (requestSeq !== auditLoadSeq) return payload;
       var d = dataObject(payload);
       var list = payloadList(payload, 'audits').map(normalizeAudit);
       AUDITS = options.append ? AUDITS.concat(list) : list;
-      page.audit.total = AUDITS.length;
+      if (!options.append) {
+        page.audit.total = d.total == null ? AUDITS.length : d.total;
+        page.audit.filters = d.filters;
+      }
+      $('logs-fail-banner').classList.add('is-hidden');
+      page.audit.pending = false;
       page.audit.hasMore = !!d.hasMore;
       page.audit.nextCursor = d.nextCursor == null ? null : d.nextCursor;
       meta.auditTotal = d.totalAll || d.totalRecords || d.auditTotal || page.audit.total;
@@ -507,7 +559,7 @@
       return payload;
     }).catch(function (error) {
       if (requestSeq !== auditLoadSeq) return;
-      if (!options.silent) {
+      if (!options.silent || state.activeTab !== 'maintenance') {
         $('logs-fail-banner').classList.remove('is-hidden');
         $('logs-fail-banner').querySelector('.banner-msg').textContent = apiError(error);
         showToast(apiError(error), 'error');
@@ -516,6 +568,8 @@
     }).finally(function () { if (requestSeq === auditLoadSeq) setLoading(false); });
   }
   function debounceFilter(key, fn) {
+    if (page[state.activeTab]) page[state.activeTab].pending = true;
+    renderFooter();
     if (filterTimers[key]) window.clearTimeout(filterTimers[key]);
     filterTimers[key] = window.setTimeout(function () { filterTimers[key] = null; fn(); }, 350);
   }
@@ -588,8 +642,9 @@
     var p = state.activeTab === 'logs' ? page.logs : page.audit;
     var len = state.activeTab === 'logs' ? LOGS.length : AUDITS.length;
     var total = p.total == null ? len : p.total;
-    // 同上：页码信息整句翻译（「共 N 条 · 显示 1-N」/「已显示 N 条 · 还有更早记录」）
-    $('logs-footer-info').textContent = len ? (state.activeTab === 'audit' && p.hasMore ? tr('已显示 ' + len + ' 条 · 还有更早记录') : tr('共 ' + fmt(total) + ' 条 · 显示 1-' + len)) : tr('暂无记录');
+    $('logs-footer-info').textContent = len ? tr('共 ' + fmt(total) + ' 条 · 显示 1-' + len) : tr('暂无记录');
+    $('export-btn').disabled = !total || !!p.pending;
+    $('load-more-btn').disabled = !!p.pending;
     $('load-more-btn').hidden = !p.hasMore;
   }
   function renderAll() { renderStats(); renderContent(); renderFooter(); }
@@ -714,9 +769,16 @@
   }
 
   function syncTabUI() {
-    var isLogs = state.activeTab === 'logs';
+    var isLogs = state.activeTab === 'logs', maintenance = state.activeTab === 'maintenance';
+    toggle($('logs-panel'), !maintenance);
+    toggle($('log-maintenance'), maintenance);
+    toggle($('audit-stats'), state.activeTab === 'audit');
+    toggle($('logs-audit-banner'), state.activeTab === 'audit');
+    toggle($('runtime-tools'), isLogs);
+    $('tab-maintenance').classList.toggle('active', maintenance);
+    $('tab-maintenance').setAttribute('aria-selected', String(maintenance));
     $('tab-logs').classList.toggle('active', isLogs);
-    $('tab-audit').classList.toggle('active', !isLogs);
+    $('tab-audit').classList.toggle('active', state.activeTab === 'audit');
     $('tab-logs').setAttribute('aria-selected', isLogs ? 'true' : 'false');
     $('tab-audit').setAttribute('aria-selected', isLogs ? 'false' : 'true');
     toggle($('logs-filter-bar'), isLogs);
@@ -790,7 +852,7 @@
     }
     if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
     if (running) autoTimer = setInterval(function () {
-      if (document.visibilityState === 'visible') loadActive({ silent:true }).catch(function () {});
+      if (document.visibilityState === 'visible' && state.activeTab !== 'maintenance' && !(state.activeTab === 'logs' && (runtimeEnds.length || $('runtime-file').value !== '0'))) loadActive({ silent:true }).catch(function () {});
     }, 60000);
     renderStats();
   }
@@ -799,7 +861,7 @@
   function showExportPop() {
     var btn = $('export-btn');
     var pop = $('export-pop');
-    var count = state.activeTab === 'logs' ? LOGS.length : AUDITS.length;
+    var count = state.activeTab === 'logs' ? runtimeRows.length : page.audit.total;
     $('export-desc').textContent = tr('将导出当前筛选视图中的记录：' + count + ' 条');
     var r = btn.getBoundingClientRect();
     var w = 210, h = 178;
@@ -838,8 +900,10 @@
   }
   function doExport(format) {
     closeExportPop();
+    if ($('export-btn').disabled) return;
     if (!isConfigured('logs.export')) { showToast('接口尚未配置：logs.export', 'error'); return; }
-    var body = { type:state.activeTab, format:format, filters:state.activeTab === 'logs' ? logQuery(0) : auditQuery(null) };
+    var body = { type:state.activeTab, format:format, count:page.audit.total,
+      rows:state.activeTab === 'logs' ? runtimeRows : null, filters:Object.assign({}, page.audit.filters) };
     delete body.filters.limit;
     delete body.filters.offset;
     window.ScrcpyGateApi.configured('logs.export', { method:'POST', body:body }).then(function (payload) {
@@ -859,17 +923,18 @@
     });
   }
 
-  async function exportFullLogs() {
-    var button = $('export-all-btn');
+  async function exportFullLogs(event) {
+    var button = event.currentTarget;
+    var runtimeOnly = button.id === 'export-runtime-btn';
     if (button.disabled) return;
     button.disabled = true;
     button.setAttribute('aria-busy', 'true');
     button.querySelector('span').textContent = tr('正在导出…');
-    showToast('正在整理全部保留的日志，请稍候', 'info');
+    showToast(runtimeOnly ? '正在整理运行日志，请稍候' : '正在整理全部保留的日志，请稍候', 'info');
     try {
-      var payload = await window.ScrcpyGateApi.configured('logs.export.full', { method: 'POST' });
+      var payload = await window.ScrcpyGateApi.configured('logs.export.full', { method: 'POST', query: { runtime_only: runtimeOnly } });
       if (triggerDownload(payload, 'zip') !== true) throw new Error('export_content_unavailable');
-      showToast('完整日志已生成，开始下载 ZIP', 'success');
+      showToast(runtimeOnly ? '运行日志已生成，开始下载 ZIP' : '完整日志已生成，开始下载 ZIP', 'success');
     } catch (error) {
       var status = error && error.detail && error.detail.status;
       if (status === 401 || status === 403) $('logs-permission-banner').classList.remove('is-hidden');
@@ -878,13 +943,14 @@
     } finally {
       button.disabled = false;
       button.removeAttribute('aria-busy');
-      button.querySelector('span').textContent = tr('导出完整日志');
+      button.querySelector('span').textContent = tr(runtimeOnly ? '导出运行日志' : '导出完整日志');
     }
   }
 
   function renderIntegrity(payload) {
     var d = dataObject(payload);
-    integrityData = d || { issues: [] };
+    integrityData = d;
+    $('integrity-details-btn').disabled = !d.reason;
     var ok = d.ok === true || d.result === 'passed' || d.status === 'passed';
     var done = d.status || d.state || '已完成';
     $('integrity-status').className = 'result-chip ' + (ok ? 'success' : 'fail');
@@ -892,9 +958,9 @@
     $('integrity-result').className = 'result-chip ' + (ok ? 'success' : 'fail');
     $('integrity-result').innerHTML = '<span class="mini-dot"></span>' + esc(tr(d.resultLabel || (ok ? '通过' : '未通过')));
     $('integrity-time').textContent = d.checkedAt || d.updatedAt || d.time || '—';
-    $('integrity-range').textContent = d.range || d.scope || tr('未检查');
+    $('integrity-range').textContent = tr(d.range || d.scope || '未检查');
     $('integrity-verified').textContent = d.verifiedCount == null ? '—' : fmt(d.verifiedCount) + ' ' + tr('条');
-    $('integrity-failed').textContent = d.failedCount == null ? '—' : fmt(d.failedCount) + ' ' + tr('条');
+    $('integrity-failed').textContent = d.pruned == null ? '—' : fmt(d.pruned) + ' ' + tr('条');
     icons();
   }
   function runIntegrityCheck(showMessage) {
@@ -903,9 +969,9 @@
     btn.classList.add('loading');
     btn.disabled = true;
     btn.querySelector('span').textContent = tr('检查中…');
-    return window.ScrcpyGateApi.configured('logs.integrity', { method:'POST', body:{ range:state.auditTime, from:state.auditDateFrom, to:state.auditDateTo } }).then(function (payload) {
+    return window.ScrcpyGateApi.configured('logs.integrity', { method:'POST', body:{} }).then(function (payload) {
       renderIntegrity(payload);
-      if (showMessage) showToast('日志完整性检查已完成', 'success');
+      if (showMessage) showToast(integrityData.ok ? '审计校验通过' : '审计校验未通过，请查看详情', integrityData.ok ? 'success' : 'error');
       return payload;
     }).catch(function (error) {
       showToast(apiError(error), 'error');
@@ -917,14 +983,12 @@
     });
   }
   function openIntegrityIssues() {
-    var issues = payloadList(integrityData, 'issues').map(normalizeAudit);
-    $('integrity-issue-empty').classList.toggle('is-hidden', issues.length > 0);
-    $('integrity-issue-list').innerHTML = issues.map(function (a) {
-      var resultClass = dashResultClass(a);
-      var title = a.actionLabel || dashTitle(a);
-      return '<div class="issue-row">' + timeMarkup(a) + '<span class="issue-actor">' + esc(a.operatorLabel) + '</span><span class="issue-desc"><strong>' + esc(title) + '</strong> · ' + esc(a.desc) + '</span><span class="result-chip ' + esc(resultClass) + '"><span class="mini-dot"></span>' + esc(a.resultLabel || dashResultLabel(a)) + '</span></div>';
-    }).join('');
-    icons();
+    var reasons = { state_missing:'缺少校验状态', chain_link_mismatch:'记录与前一条哈希不一致',
+      event_hash_mismatch:'记录内容与哈希不一致', chain_head_mismatch:'记录数量或链尾不一致',
+      verification_failed:'校验服务异常，请稍后重试' };
+    $('integrity-issue-empty').classList.add('is-hidden');
+    $('integrity-issue-list').textContent = tr(reasons[integrityData.reason] || '未知错误') +
+      (integrityData.auditId ? ' · ID ' + integrityData.auditId : '') + ' (' + integrityData.reason + ')';
     $('integrity-modal-mask').classList.add('open');
   }
 
@@ -948,7 +1012,8 @@
     $('logs-target').addEventListener('input', function () { state.target = this.value; debounceFilter('logs-target', function () { loadAudits({ silent:true }).catch(function () {}); }); });
   }
 
-  $('tab-logs').addEventListener('click', function () { if (state.activeTab !== 'logs') { state.activeTab = 'logs'; syncTabUI(); loadLogs({ show:false }).catch(function () {}); } });
+  $('tab-maintenance').onclick = function () { state.activeTab = 'maintenance'; syncTabUI(); };
+  $('tab-logs').addEventListener('click', function () { if (state.activeTab !== 'logs') { state.activeTab = 'logs'; syncTabUI(); listRuntimeFiles(); loadLogs({ show:false }).catch(function () {}); } });
   $('tab-audit').addEventListener('click', function () { if (state.activeTab !== 'audit') { state.activeTab = 'audit'; syncTabUI(); loadAudits({ show:false }).catch(function () {}); } });
   $('view-structured').addEventListener('click', function () { state.viewMode = 'structured'; syncViewSeg(); renderContent(); renderFooter(); });
   $('view-raw').addEventListener('click', function () { state.viewMode = 'raw'; syncViewSeg(); renderContent(); renderFooter(); });
@@ -957,6 +1022,62 @@
   $('logs-fail-retry').addEventListener('click', function () { loadActive({ show:true }).catch(function () {}); });
   $('logs-down-close').addEventListener('click', function () { $('logs-down-banner').classList.add('is-hidden'); });
   $('export-btn').addEventListener('click', function (e) { e.stopPropagation(); showExportPop(); });
+  var storageReport = null;
+  function fileSize(value) {
+    if (!Number.isFinite(value)) return tr('暂不可用');
+    var units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'], index = 0;
+    while (value >= 1024 && index < units.length - 1) { value /= 1024; index++; }
+    return value.toFixed(index ? 1 : 0) + ' ' + units[index];
+  }
+  async function checkStorage() {
+    if ($('storage-check').disabled) return;
+    $('storage-check').disabled = $('storage-clean').disabled = true;
+    $('storage-summary').textContent = tr('检测中…');
+    storageReport = null;
+    try {
+      var report = dataObject(await window.ScrcpyGateApi.configured('logs.storage', { method: 'GET' }));
+      storageReport = report;
+      $('disk-runtime').textContent = fileSize(report.active_bytes + report.rotated_bytes);
+      $('disk-active').textContent = tr('当前写入') + ' ' + fileSize(report.active_bytes);
+      $('disk-retired').textContent = fileSize(report.rotated_bytes);
+      $('disk-files').textContent = tr('轮转文件') + ' × ' + report.rotated_count;
+      $('disk-audit').textContent = fileSize(report.audit_bytes == null ? null : report.audit_bytes + report.access_bytes);
+      $('disk-db-detail').textContent = tr('审计') + ' ' + fileSize(report.audit_bytes) + ' · ' + tr('访问') + ' ' + fileSize(report.access_bytes);
+      $('ram-total').textContent = fileSize(report.video_bytes + report.alas_bytes);
+      $('ram-detail').textContent = tr('投屏') + ' ' + fileSize(report.video_bytes) + ' · ALAS ' + fileSize(report.alas_bytes);
+      $('storage-summary').textContent = tr('可清理') + ' ' + fileSize(report.rotated_bytes);
+      $('storage-status').textContent = tr('运行日志包含历史文件。缓存仅统计投屏首帧及后续帧、ALAS 静态资源的内容大小。');
+      $('storage-clean').disabled = !report.rotated_count;
+    } catch (error) {
+      $('storage-summary').textContent = tr('检测失败');
+      $('storage-status').textContent = apiError(error);
+      $('storage-panel').querySelectorAll('strong,small').forEach(function (node) { node.textContent = '—'; });
+    } finally { $('storage-check').disabled = false; }
+  }
+  $('storage-panel').addEventListener('toggle', function () { if (this.open) checkStorage(); });
+  $('storage-check').onclick = checkStorage;
+  $('storage-clean').onclick = function () {
+    if (!storageReport) return;
+    $('storage-target').textContent = $('disk-files').textContent + ' · ' + fileSize(storageReport.rotated_bytes);
+    $('storage-confirm').showModal();
+  };
+  $('storage-cancel').onclick = function () { $('storage-confirm').close(); };
+  $('storage-apply').onclick = async function () {
+    if (!storageReport || $('storage-clean').disabled) return;
+    $('storage-confirm').close();
+    $('storage-check').disabled = $('storage-clean').disabled = true;
+    try {
+      var result = dataObject(await window.ScrcpyGateApi.configured('logs.cleanup', {
+        method:'POST', body:{ scope:'rotated', snapshot:storageReport.snapshot }
+      }));
+      var message = tr('已清理') + ' ' + fileSize(result.removed_bytes);
+      if (result.failed) message += ' · ' + tr('删除失败') + ' × ' + result.failed;
+      showToast(message, result.failed ? 'error' : 'success');
+      if (state.activeTab !== 'maintenance') loadActive({ silent:true }).catch(function () {});
+    } catch (error) { showToast(apiError(error), 'error'); }
+    finally { $('storage-check').disabled = false; checkStorage(); }
+  };
+  $('export-runtime-btn').addEventListener('click', exportFullLogs);
   $('export-all-btn').addEventListener('click', exportFullLogs);
   $('export-csv').addEventListener('click', function () { doExport('csv'); });
   $('export-json').addEventListener('click', function () { doExport('json'); });
@@ -1040,60 +1161,43 @@
 
   /* ---------- 日志保存时长（审计日志 + 运行日志轮转段；固定档位，0 = 不清理） ---------- */
   var LOG_RETENTION_OPTIONS = [0, 1, 3, 7, 15, 30];
-  var logRetention = { logRetentionDays: 30 };
-
-  function logRetentionDaysOf(payload) {
-    var settings = (payload && payload.settings) || payload || {};
-    var days = Number(settings.logRetentionDays);
-    if (LOG_RETENTION_OPTIONS.indexOf(days) >= 0) return days;
-    // 存量值不在档位内（更早的任意天数）：按「不超过它的最大档位」显示，和后台维护逻辑一致。
-    if (!isFinite(days) || days <= 0) return 0;
-    var allowed = LOG_RETENTION_OPTIONS.filter(function (option) { return option > 0 && option <= days; });
-    return allowed.length ? allowed[allowed.length - 1] : LOG_RETENTION_OPTIONS[LOG_RETENTION_OPTIONS.length - 1];
-  }
-  function renderLogRetention() {
-    var input = $('log-retention-days');
-    if (input) input.value = String(logRetention.logRetentionDays);
-    var state = $('log-retention-state');
-    if (state) {
-      state.textContent = logRetention.logRetentionDays > 0
-        ? tr('保留最近') + ' ' + logRetention.logRetentionDays + ' ' + tr('天')
-        : tr('不清理');
-    }
+  var retentionInputs = {
+    logRetentionDays: 'log-retention-days', runtimeRetentionDays: 'runtime-retention-days',
+    accessRetentionDays: 'access-retention-days'
+  };
+  var savedRetention;
+  function renderLogRetention(payload) {
+    var labels = Object.keys(retentionInputs).map(function (key) {
+      var days = payload[key];
+      if (LOG_RETENTION_OPTIONS.indexOf(days) < 0) throw new Error('Invalid retention value');
+      $(retentionInputs[key]).value = String(days);
+      return days ? days + ' ' + tr('天') : tr('不清理');
+    });
+    savedRetention = payload;
+    $('log-retention-state').textContent = labels.join(' / ');
+    $('log-retention-save').disabled = false;
   }
   function loadLogRetention() {
-    if (!isConfigured('logs.retention')) return Promise.resolve();
-    return window.ScrcpyGateApi.configured('logs.retention', { method: 'GET' }).then(function (payload) {
-      logRetention.logRetentionDays = logRetentionDaysOf(payload);
-      renderLogRetention();
-    }).catch(function () {});
+    return window.ScrcpyGateApi.configured('logs.retention', { method:'GET' }).then(renderLogRetention)
+      .catch(function (error) { $('log-retention-state').textContent = apiError(error); });
   }
-  function saveLogRetention() {
-    var input = $('log-retention-days');
-    var days = input ? Number(input.value) : NaN;
-    if (LOG_RETENTION_OPTIONS.indexOf(days) < 0) {
-      showToast('日志保存时长只能是：不清理 / 1 / 3 / 7 / 15 / 30 天', 'error');
-      return;
-    }
-    var btn = $('log-retention-save');
-    if (btn) btn.disabled = true;
-    window.ScrcpyGateApi.configured('logs.retention.update', {
-      method: 'PUT',
-      body: { logRetentionDays: days }
-    }).then(function (payload) {
-      logRetention.logRetentionDays = logRetentionDaysOf(payload);
-      renderLogRetention();
-      showToast('日志保存时长已保存', 'success');
-    }).catch(function (error) {
-      showToast(apiError(error), 'error');
-    }).finally(function () {
-      if (btn) btn.disabled = false;
+  $('log-retention-save').onclick = function () {
+    if (!savedRetention) return;
+    var updates = {};
+    Object.keys(retentionInputs).forEach(function (key) {
+      var days = Number($(retentionInputs[key]).value);
+      if (days !== savedRetention[key]) updates[key] = days;
     });
-  }
-  (function wireLogRetention() {
-    var btn = $('log-retention-save');
-    if (btn) btn.addEventListener('click', saveLogRetention);
-  })();
+    // Changing audit retention must not silently change the former shared file policy.
+    if (updates.logRetentionDays !== undefined) updates.runtimeRetentionDays = Number($('runtime-retention-days').value);
+    if (!Object.keys(updates).length) return;
+    $('log-retention-save').disabled = true;
+    window.ScrcpyGateApi.configured('logs.retention.update', { method:'PUT', body:updates }).then(function (payload) {
+      renderLogRetention(payload);
+      showToast('日志保存时长已保存', 'success');
+    }).catch(function (error) { showToast(apiError(error), 'error'); })
+      .finally(function () { $('log-retention-save').disabled = false; });
+  };
 
   bindFilters();
   state.autoOn = $('auto-switch').checked;

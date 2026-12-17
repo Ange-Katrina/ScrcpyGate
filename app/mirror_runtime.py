@@ -1364,6 +1364,10 @@ class MirrorSession:
             }
         )
 
+    def join_cache_bytes(self) -> int:
+        return (len(self._latest_raw_keyframe or b"") + self._raw_tail_bytes
+                + sum(map(len, self._latest_legacy_keyframe or ())))
+
     def _clear_join_cache(self) -> None:
         self._latest_raw_keyframe = None
         self._raw_tail = None

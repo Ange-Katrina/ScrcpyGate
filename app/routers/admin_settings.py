@@ -43,6 +43,7 @@ def admin_ui_settings_payload() -> dict:
             "expiryReminderDays": settings["expiry_reminder_days"],
             "stopAlasOnExpiry": settings["stop_alas_on_expiry"],
             "logRetentionDays": settings["log_retention_days"],
+            "runtimeRetentionDays": settings["runtime_retention_days"],
             "accessLogEnabled": settings["access_log_enabled"],
             "accessRetentionDays": settings["access_retention_days"],
             "geoMode": settings["geo_mode"],
@@ -70,6 +71,7 @@ _UI_SETTING_FIELDS = (
     ("expiryReminderDays", "expiry_reminder_days", ("int", 0, 90)),
     ("stopAlasOnExpiry", "stop_alas_on_expiry", "bool"),
     # 日志保存时长：固定档位（0 = 不清理），不是任意天数。
+    ("runtimeRetentionDays", "runtime_retention_days", ("choice", storage.LOG_RETENTION_DAY_OPTIONS)),
     ("logRetentionDays", "log_retention_days", ("choice", storage.LOG_RETENTION_DAY_OPTIONS)),
     # 访问记录（VIS）：采集开关与保留档位，与日志同样是固定档位。
     ("accessLogEnabled", "access_log_enabled", "bool"),
@@ -584,6 +586,7 @@ def _admin_ui_settings_export_payload() -> dict:
             "expiryReminderDays": settings["expiry_reminder_days"],
             "stopAlasOnExpiry": settings["stop_alas_on_expiry"],
             "logRetentionDays": settings["log_retention_days"],
+            "runtimeRetentionDays": settings["runtime_retention_days"],
             "accessLogEnabled": settings["access_log_enabled"],
             "accessRetentionDays": settings["access_retention_days"],
             "geoMode": settings["geo_mode"],

@@ -13,7 +13,8 @@ from fastapi import HTTPException, Request
 
 from app import alas_embed_content, alas_embed_policy, alas_gateway, storage, storage_schema
 from app.routers import alas as routes
-from app.services.alas_service import alas_binding_for_user, require_alas_binding
+from app.services import alas_push
+from app.services.alas_service import alas_binding_for_user, public_user_alas_bindings, require_alas_binding
 from app.services.gateway_service import gateway_scope_allowed
 
 
@@ -135,6 +136,59 @@ class DeviceAuthorizationChecks(unittest.TestCase):
         storage.delete_user_alas_binding("alice", "alpha")
         self.assertFalse(gateway_scope_allowed(record))
         self.assertTrue(storage.user_can("alice", self.a, "view"))
+
+    def test_shared_config_survives_upgrade_and_restart(self):
+        storage.upsert_user_alas_binding_with_view("root", "alas", True, True, True, self.a)
+        with storage.db_connect() as db:
+            db.execute("CREATE UNIQUE INDEX ux_user_alas_configs_config_owner ON user_alas_configs(config_key)")
+            db.commit()
+            storage._migrate_user_alas_configs(db)
+        storage.replace_user_permissions("alice", [], [dict(config_name="alas", device_id=self.a, grant_view=True)])
+        storage.upsert_user_alas_binding_with_view("bob", "alas", True, False, True, self.a, grant_view=True)
+        with storage.db_connect() as db:
+            storage._migrate_user_alas_configs(db)
+        self.assertEqual(len(storage.list_user_alas_bindings(device_id=self.a)), 3)
+        admin = dict(storage.get_user("root"))
+        self.assertEqual(len(public_user_alas_bindings(admin, self.a)), 1)
+        self.assertEqual(alas_binding_for_user(admin, device_id=self.a)["username"], "root")
+        self.assertFalse(storage.user_can("alice", self.a, "control"))
+        self.assertIsNone(alas_binding_for_user(self.user, device_id=self.b))
+        with self.assertRaises(HTTPException):
+            require_alas_binding(self.user, device_id=self.a, config_name="alas", edit=True)
+        storage.upsert_user_alas_binding("alice", "ALAS", False, False, device_id=self.a)
+        storage.upsert_user_alas_binding_with_view("bob", "alas", True, True, True, self.a)
+        self.assertFalse(storage.get_user_alas_binding("alice", "alas")["can_edit"])
+        self.assertTrue(storage.get_user_alas_binding("root", "alas")["can_edit"])
+        storage.delete_user_alas_binding("alice", "alas")
+        self.assertFalse(storage.user_can("alice", self.a, "view"))
+        self.assertTrue(storage.user_can("bob", self.a, "view"))
+        self.assertTrue(storage.get_user_alas_binding("bob", "alas")["can_edit"])
+        self.assertEqual(len(storage.list_user_alas_bindings(device_id=self.a)), 2)
+
+    def test_shared_config_rejects_cross_device_and_rolls_back(self):
+        storage.upsert_user_alas_binding_with_view("root", "alas", True, True, True, self.a)
+        storage.upsert_user_alas_binding_with_view("alice", "alas", False, False, True, self.a, grant_view=True)
+        with self.assertRaises(storage.AlasConfigDeviceConflict):
+            storage.replace_user_permissions("alice", [], [dict(config_name="ALAS", device_id=self.b, grant_view=True)])
+        with self.assertRaises(storage.AlasConfigDeviceConflict):
+            storage.upsert_user_alas_binding_with_view("bob", "alas", True, True, True, self.b, grant_view=True)
+        self.assertFalse(storage.user_can("bob", self.b, "view"))
+        self.assertEqual(storage.get_user_alas_binding("alice", "alas")["device_id"], self.a)
+        self.assertTrue(storage.user_can("alice", self.a, "view"))
+
+    def test_shared_config_preserves_push_until_recipient_revoked(self):
+        for username in ("alice", "bob"):
+            storage.upsert_user_alas_binding_with_view(username, "alas", True, True, True, self.a, grant_view=True)
+        storage.set_setting("alas_push_recipient_user:alas", "alice")
+        with patch.object(alas_push, "clear_managed_config", return_value={"status": "removed"}) as clear:
+            self.assertEqual(alas_push.apply_to_binding("bob", "alas")["reason"], "shared_config")
+            storage.delete_user_alas_binding("bob", "alas")
+            alas_push.clear_unbound_configs(["alas"])
+            clear.assert_not_called()
+            storage.upsert_user_alas_binding_with_view("bob", "alas", True, True, True, self.a, grant_view=True)
+            storage.delete_user_alas_binding("alice", "alas")
+            alas_push.clear_unbound_configs(["alas"])
+            clear.assert_called_once_with("alas")
 
     def test_inherited_view(self):
         rows = [dict(config_name=name, device_id=self.a, grant_view=True) for name in ("alpha", "other")]

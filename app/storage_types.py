@@ -8,15 +8,12 @@ without introducing a reverse import from a domain owner into ``storage``.
 from __future__ import annotations
 
 
-class AlasConfigOwnershipError(ValueError):
-    """Raised when an ALAS config is already assigned to another user."""
+class AlasConfigDeviceConflict(ValueError):
+    """A shared Runtime configuration cannot target two different devices."""
 
-    code = "alas_config_already_assigned"
-
-    def __init__(self, config_name: str, owner: str):
+    def __init__(self, config_name: str):
         self.config_name = config_name
-        self.owner = owner
-        super().__init__(f'ALAS config "{config_name}" is already assigned to user "{owner}"')
+        super().__init__("alas_config_device_conflict")
 
 
-__all__ = ["AlasConfigOwnershipError"]
+__all__ = ["AlasConfigDeviceConflict"]

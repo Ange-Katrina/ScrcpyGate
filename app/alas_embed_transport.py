@@ -79,6 +79,10 @@ _STATIC_PROXY_CACHE_MAX_ENTRIES = 128
 _static_proxy_cache: dict[tuple[str, str, bool, str, str, str], tuple[bytes, int, str, float]] = {}
 
 
+def static_proxy_cache_bytes() -> int:
+    return sum(len(entry[0]) for entry in list(_static_proxy_cache.values()))
+
+
 def _static_proxy_cache_key(
     base_url: str,
     path: str,

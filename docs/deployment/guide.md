@@ -70,6 +70,26 @@ aspect ratio.
 
 ## Connect ALAS
 
+### First visit to ALAS management
+
+An unconfigured site shows the setup wizard on the first administrator visit. Installing ScrcpyGate, opening the page and refreshing it do not scan, install or start anything. **Skip for now** dismisses the wizard site-wide. Reopen it under **Connection settings → Setup wizard**. For an existing Runtime, choose **Enter manually**. The URL and token are saved only after verification.
+
+On Linux with ALAS and its dependencies already installed, use the helper as an alternative to the manual steps below. Run it as the ALAS user with a trusted directory. Stop the original instance first and check which tasks may resume on startup.
+
+```sh
+# Optional directory search
+./deploy.sh --runtime scan
+# Replace the sample path and leave this terminal open
+./deploy.sh --runtime assist --root /opt/ALAS
+```
+
+The helper waits for requests for ten minutes. Click **Check this host → Install Runtime → Start ALAS → Confirm connection** separately. Installation verifies the pinned Gyre Overlay in a private sibling directory and leaves ALAS stopped. Starting ALAS leaves the connection settings unchanged. Exiting preserves completed steps. Without a helper, detection only checks `127.0.0.1:22267` from the ScrcpyGate network namespace.
+
+- The default container is `scrcpygate`. For a native server use `--gate local` with the same Python environment, account and data directory. Use `--python /opt/ALAS/.venv/bin/python` for a custom ALAS interpreter.
+- For bridge networking, supply a reachable private host interface such as `--host 192.168.1.20`. Restrict inbound access and check outbound allowlists. Keep ALAS WebUI off the public internet.
+- For upstream host-network Compose use `--service ALAS` with a prebuilt image and no unmanaged container for that service. The helper does not install ALAS or its dependencies.
+- Replace `assist` with `status`, `stop` or `rollback` using the same options to inspect, stop or archive the managed instance. Protect archives containing plaintext tokens. Disable the connection separately in the admin panel.
+
 ### 1. Prepare the Runtime on the ALAS host
 
 ScrcpyGate uses the Alas-Gyre Overlay Runtime API under `/api/gyre`. The standard ALAS web interface alone does not provide this integration.
@@ -103,7 +123,9 @@ Enter the **Runtime URL** and **API Token**, then click **Save settings**. Reope
 
 ### 4. Grant access to a regular user
 
-In **Users & ownership**, select a user and click **Add binding**. Choose a device and Runtime configuration. Verify device viewing permission, review **Run and edit** and the default selection, then click **Create binding**. Each configuration can be bound to one device. Administrators can access ALAS without creating a user binding for themselves.
+In **Users & ownership**, select a user and click **Add binding**. Choose a device and Runtime configuration. Verify device viewing permission, review **Run and edit** and the default selection, then click **Create binding**. Multiple users can share a configuration on the same device. Permissions and defaults are per user. Changes to the shared configuration affect everyone using it. Administrators can access ALAS without creating a user binding for themselves.
+
+Sharing preserves the existing OnePush recipient. Review personal notification targets on older configurations. Back up data before upgrading. If you roll back to a single-owner version, restore the pre-upgrade backup because the older startup migration removes shared grants.
 
 Sign in as the user, select the linked device and open ALAS in the workbench. Check the configuration name and task status. If only administrators see the configuration, verify ownership, device viewing permission and workbench visibility.
 

@@ -179,6 +179,9 @@ def audit_filter_int(value: object, field: str) -> int | None:
 
 def audit_filters(values: dict) -> dict:
     return {
+        "keyword": str(values.get("keyword") or "").strip()[:256],
+        "category": str(values.get("category") or "").strip()[:32],
+        "before_id": audit_filter_int(values.get("before"), "before"),
         "actor": str(values.get("actor") or "").strip(),
         "action": str(values.get("action") or "").strip(),
         "outcome": str(values.get("outcome") or "").strip(),
@@ -204,12 +207,13 @@ def audit_csv_cell(value: object) -> str:
 
 async def collect_audit_export(filters: dict) -> list[dict]:
     events: list[dict] = []
-    before_id = None
-    while len(events) < AUDIT_EXPORT_MAX_ROWS:
+    filters = filters.copy()
+    before_id = filters.pop("before_id", None)
+    while len(events) <= AUDIT_EXPORT_MAX_ROWS:
         page = await asyncio.to_thread(
             storage.query_audit_events,
             before_id=before_id,
-            limit=min(500, AUDIT_EXPORT_MAX_ROWS - len(events)),
+            limit=min(500, AUDIT_EXPORT_MAX_ROWS + 1 - len(events)),
             **filters,
         )
         items = page.get("items") or []
@@ -217,4 +221,4 @@ async def collect_audit_export(filters: dict) -> list[dict]:
         before_id = page.get("next_before_id")
         if not page.get("has_more") or not items or before_id is None:
             break
-    return events[:AUDIT_EXPORT_MAX_ROWS]
+    return events

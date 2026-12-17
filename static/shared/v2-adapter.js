@@ -116,11 +116,6 @@
     firstFrameRecoveryCount: 0,
     videoFrameRevealTimer: null,
     videoFrameCallbackId: null,
-    videoRevealBaseline: null,
-    videoRevealFallbackTicks: 0,
-    videoRevealHoldTimer: null,
-    videoRevealFirstFrameAt: null,
-    videoRevealMaxWaitTimer: null,
     staleVideoEl: null,
     videoTransition: null,
     staleVideoRetireTimer: null,
@@ -186,12 +181,6 @@
     state.latencyTuning = latencyTuningFor(key);
     return state.latencyTuning;
   }
-  // 稳定性优先：解码器刚启动（或刚重建）时可能先输出一帧绿色/残缺画面。
-  // 关键帧到达后至少再等这么多帧，并额外保持一小段时间，才把画面显示出来。
-  var VIDEO_REVEAL_MIN_FRAMES = 2;
-  var VIDEO_REVEAL_HOLD_MS = 120;
-  // 静态画面可能长时间不产生新帧；超过这个等待上限就照常显示，避免卡在等待态。
-  var VIDEO_REVEAL_MAX_WAIT_MS = 600;
   // 重建解码器期间保留上一帧，避免黑屏断开。
   var VIDEO_STALE_FADE_MS = 180;
   // 保留的上一帧最迟保留这么久：新解码器迟迟拿不到关键帧时，宁可露出黑屏也不能
@@ -247,7 +236,7 @@
       if (!isFinite(numeric)) return null;
       return Math.floor(Math.abs(numeric) >= 1000000000000 ? numeric / 1000 : numeric);
     }
-    var m = String(value).match(/^(\d{4})-(\d{2})-(\d{2})/);
+    var m = String(value).match(/^(\d{4})-(\d{2})-(\d{2})$/);
     if (m) return Math.floor(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() / 1000);
     var d = new Date(String(value).replace(' ', 'T'));
     return isNaN(d.getTime()) ? null : Math.floor(d.getTime() / 1000);
@@ -274,12 +263,15 @@
   }
   function timeRangeBounds(timeRange, from, to) {
     var out = { fromTs: null, toTs: null };
-    var toTs = to ? toEpoch(to) + 86399 : null;
-    if (timeRange === '24h') { out.fromTs = nowTs() - 86400; out.toTs = toTs; }
-    else if (timeRange === 'today') { out.fromTs = toEpoch(dateStr(nowTs())); out.toTs = toTs; }
-    else if (timeRange === '7d') { out.fromTs = nowTs() - 7 * 86400; out.toTs = toTs; }
-    else if (timeRange === '30d') { out.fromTs = nowTs() - 30 * 86400; out.toTs = toTs; }
-    else if (timeRange === 'custom') { out.fromTs = from ? toEpoch(from) : null; out.toTs = to ? toEpoch(to) + 86399 : null; }
+    if (timeRange === '24h') out.fromTs = nowTs() - 86400;
+    else if (timeRange === 'today') out.fromTs = toEpoch(dateStr(nowTs()));
+    else if (timeRange === '7d') out.fromTs = nowTs() - 7 * 86400;
+    else if (timeRange === '30d') out.fromTs = nowTs() - 30 * 86400;
+    else if (timeRange === 'custom') {
+      out.fromTs = toEpoch(from);
+      out.toTs = toEpoch(to);
+      if (out.fromTs != null && out.toTs != null && out.fromTs > out.toTs) throw unsupportedError('结束时间不能早于开始时间');
+    }
     return out;
   }
   function withinTimeBounds(ts, bounds) {
@@ -324,7 +316,7 @@
     var method = String(opts.method || 'GET').toUpperCase();
     var body = opts.body;
     // Credential forms must never enter optional mirroring diagnostic exports.
-    var privateForm = /^\/api\/(?:auth|account|admin\/(?:users|geo\/(?:credentials|downloads)))(?:\/|\?|$)/.test(path);
+    var privateForm = /^\/api\/(?:auth|account|admin\/(?:users|alas|geo\/(?:credentials|downloads)))(?:\/|\?|$)/.test(path);
     var recordedBody = privateForm || body === undefined ? null : body;
     return Api.request(path, {
       method: method,
@@ -590,8 +582,8 @@
       userAgent: rec.user_agent || rec.userAgent || '',
       schemaVersion: rec.schema_version || rec.schemaVersion,
       metadata: rec.metadata && typeof rec.metadata === 'object' ? rec.metadata : {},
-      sequenceId: rec.sequence_id || rec.sequenceId,
-      previousHash: rec.previous_hash || rec.previousHash || '',
+      sequenceId: rec.sequence_id || rec.sequenceId || rec.id,
+      previousHash: rec.prev_hash || rec.previous_hash || rec.previousHash || '',
       eventHash: rec.event_hash || rec.eventHash || '',
       dedupeKey: rec.dedupe_key || rec.dedupeKey || '',
       raw: raw,
@@ -1305,7 +1297,7 @@
 
   /* ---------------- 日志 ---------------- */
 
-  function adaptAuditList(payload, query) {
+  function adaptAuditList(payload) {
     // 兼容后端按时间正序返回单页的历史契约；界面与游标追加统一保持最新事件优先。
     payload = payload && typeof payload === 'object' ? payload : {};
     var serverLogs = (payload.logs || []).slice().reverse();
@@ -1313,20 +1305,7 @@
     if (!serverLogs.length && Array.isArray(payload.items)) serverLogs = payload.items.slice().reverse();
     var pageInfo = payload.page || payload.pagination || {};
     var summary = payload.summary || {};
-    var bounds = timeRangeBounds(query.timeRange, query.from, query.to);
-    var filtered = serverLogs
-      .map(adaptAuditRecord)
-      .filter(function (a) {
-        if (!withinTimeBounds(a.ts, bounds)) return false;
-        if (query.q && !hasText(a.operator + ' ' + a.action + ' ' + a.message + ' ' + a.target + ' ' + a.ip, query.q)) return false;
-        if (query.eventType && query.eventType !== 'all' && a.eventType !== query.eventType) return false;
-        if (query.result && query.result !== 'all' && a.result !== query.result) return false;
-        if (query.actor === 'none' && ['', '?', 'anonymous', 'none'].indexOf(a.operator) < 0) return false;
-        if (query.actor && query.actor !== 'all' && query.actor !== 'none' && a.operator !== query.actor) return false;
-        if (query.ip && a.ip.indexOf(query.ip) < 0) return false;
-        if (query.target && a.target.indexOf(query.target) < 0) return false;
-        return true;
-      });
+    var filtered = serverLogs.map(adaptAuditRecord);
     var actors = {};
     filtered.forEach(function (a) {
       if (a.operator && !actors[a.operator]) actors[a.operator] = { id: a.operator, username: a.operator };
@@ -1334,7 +1313,7 @@
     return {
       audits: filtered,
       logs: filtered,
-      total: filtered.length,
+      total: pageInfo.total,
       totalAll: summary.total != null ? summary.total : filtered.length,
       auditTotal: summary.total != null ? summary.total : filtered.length,
       abnormalCount: summary.high_risk != null ? summary.high_risk : undefined,
@@ -1352,7 +1331,7 @@
     var entries = payload.entries || [];
     var meta = payload.meta || {};
     var bounds = timeRangeBounds(query.timeRange, query.from, query.to);
-    var filtered = entries
+    var filtered = entries.slice().reverse()
       .map(adaptRuntimeEntry)
       .filter(function (e) {
         if (!withinTimeBounds(e.timestamp, bounds)) return false;
@@ -1388,6 +1367,9 @@
     }
     return {
       logs: slice,
+      matched: filtered,
+      fileId: meta.file_id,
+      nextEnd: meta.next_end,
       total: filtered.length,
       totalAll: meta.returned_entries != null ? meta.returned_entries : filtered.length,
       logsTotal: meta.returned_entries != null ? meta.returned_entries : filtered.length,
@@ -1856,13 +1838,9 @@
     };
     el.addEventListener('loadedmetadata', refreshVideoGeometry);
     el.addEventListener('resize', refreshVideoGeometry);
-    el.addEventListener('playing', function () {
-      if (state.videoEl !== el) return;
-      // `playing` means playback was scheduled, not that a decoded frame has
-      // reached the compositor.  requestVideoFrameCallback is the reliable
-      // hand-off; the timer fallback covers older WebViews/Safari versions.
-      scheduleVideoFrameReveal(el);
-    });
+    // A static stream may have already presented its only frame before playing.
+    el.addEventListener('loadeddata', function () { scheduleVideoFrameReveal(el); });
+    el.addEventListener('playing', function () { scheduleVideoFrameReveal(el); });
     surface.insertBefore(el, surface.firstChild);
     state.videoEl = el;
     updateVideoRotationLayout();
@@ -1952,8 +1930,7 @@
   }
 
   function staleVideoRetireReady() {
-    // 新解码器已经拿到关键帧、可以出画面了。仅凭「揭示兜底」的 600ms 超时不足以
-    // 判断这一点：解码器没有参考帧时不会输出任何画面，此时撤掉旧画面就是黑屏。
+    // 跳帧恢复时仍需等到参考帧可用再撤掉旧画面。
     return state.rawV2KeyframeSeen && !state.rawV2AwaitingKeyframe;
   }
 
@@ -1978,24 +1955,13 @@
       window.clearTimeout(state.videoFrameRevealTimer);
       state.videoFrameRevealTimer = null;
     }
-    if (state.videoRevealHoldTimer) {
-      window.clearTimeout(state.videoRevealHoldTimer);
-      state.videoRevealHoldTimer = null;
-    }
-    if (state.videoRevealMaxWaitTimer) {
-      window.clearTimeout(state.videoRevealMaxWaitTimer);
-      state.videoRevealMaxWaitTimer = null;
-    }
-    clearStaleVideoRetireTimer();
-    state.videoRevealBaseline = null;
-    state.videoRevealFallbackTicks = 0;
-    state.videoRevealFirstFrameAt = null;
     var oldVideo = state.videoEl;
     if (oldVideo && state.videoFrameCallbackId !== null && typeof oldVideo.cancelVideoFrameCallback === 'function') {
       try { oldVideo.cancelVideoFrameCallback(state.videoFrameCallbackId); } catch (e) {}
     }
     state.videoFrameCallbackId = null;
     if (state.jmuxer) {
+      if (sharedRawV2 && sharedRawV2.cancelStartup) sharedRawV2.cancelStartup(state.jmuxer);
       try { state.jmuxer.destroy(); } catch (e) {}
       state.jmuxer = null;
     }
@@ -2021,9 +1987,10 @@
 
   function markVideoFrameReady(el) {
     if (state.videoEl !== el || state.videoFrameReady || !state.watchActive) return;
-    if (Number(el.readyState || 0) < 2) {
-      scheduleVideoFrameReveal(el);
-      return;
+    if (!state.rawV2KeyframeSeen || el.readyState < 2 || !el.videoWidth || !el.videoHeight) return;
+    if (state.videoFrameRevealTimer !== null) {
+      window.clearTimeout(state.videoFrameRevealTimer);
+      state.videoFrameRevealTimer = null;
     }
     state.videoFrameReady = true;
     state.videoPlaying = true;
@@ -2045,80 +2012,25 @@
     emitVideoLifecycle('scrcpygate:videoplaying');
   }
 
-  function revealAfterStability(el) {
-    // 稳定性优先：确认关键帧已到达、解码器又稳定输出了若干帧之后，再额外保持
-    // 一个短窗口才显示，宁可多几十毫秒延迟也不闪首帧绿屏。
-    if (state.videoEl !== el || state.videoFrameReady || !state.watchActive) return;
-    if (state.videoRevealHoldTimer) return;
-    state.videoRevealHoldTimer = window.setTimeout(function () {
-      state.videoRevealHoldTimer = null;
-      markVideoFrameReady(el);
-    }, VIDEO_REVEAL_HOLD_MS);
-  }
-
   function scheduleVideoFrameReveal(el) {
-    if (state.videoEl !== el || state.videoFrameReady || !state.watchActive) return;
-    if (typeof el.requestVideoFrameCallback === 'function') {
-      if (state.videoFrameCallbackId !== null) return;
+    if (!el || state.videoEl !== el || state.videoFrameReady || !state.watchActive) return;
+    // Arm before the first feed. The compositor can present a single frame
+    // before playing fires, or suppress callbacks on a hidden video surface.
+    if (state.videoFrameCallbackId === null && typeof el.requestVideoFrameCallback === 'function') {
       try {
-        state.videoFrameCallbackId = el.requestVideoFrameCallback(function (_now, metadata) {
+        state.videoFrameCallbackId = el.requestVideoFrameCallback(function () {
+          if (state.videoEl !== el) return;
           state.videoFrameCallbackId = null;
-          if (state.videoEl !== el || state.videoFrameReady || !state.watchActive) return;
-          if (!state.rawV2KeyframeSeen) {
-            scheduleVideoFrameReveal(el);
-            return;
-          }
-          if (state.videoRevealFirstFrameAt === null) {
-            state.videoRevealFirstFrameAt = Date.now();
-            // 静态画面不会产生新帧，requestVideoFrameCallback 也就不会再触发；
-            // 用独立定时器兜底，避免画面永远卡在等待态。
-            if (state.videoRevealMaxWaitTimer) window.clearTimeout(state.videoRevealMaxWaitTimer);
-            state.videoRevealMaxWaitTimer = window.setTimeout(function () {
-              state.videoRevealMaxWaitTimer = null;
-              if (state.videoEl === el && !state.videoFrameReady && state.watchActive && state.rawV2KeyframeSeen) {
-                revealAfterStability(el);
-              }
-            }, VIDEO_REVEAL_MAX_WAIT_MS);
-          }
-          var waitedLongEnough = Date.now() - state.videoRevealFirstFrameAt >= VIDEO_REVEAL_MAX_WAIT_MS;
-          var presented = Number(metadata && metadata.presentedFrames);
-          if (isFinite(presented)) {
-            if (state.videoRevealBaseline === null) state.videoRevealBaseline = presented;
-            if (!waitedLongEnough && presented - state.videoRevealBaseline < VIDEO_REVEAL_MIN_FRAMES) {
-              scheduleVideoFrameReveal(el);
-              return;
-            }
-          } else {
-            state.videoRevealFallbackTicks += 1;
-            if (!waitedLongEnough && state.videoRevealFallbackTicks < VIDEO_REVEAL_MIN_FRAMES) {
-              scheduleVideoFrameReveal(el);
-              return;
-            }
-          }
-          revealAfterStability(el);
+          markVideoFrameReady(el);
         });
-        return;
-      } catch (e) {
-        state.videoFrameCallbackId = null;
-      }
+      } catch (e) { state.videoFrameCallbackId = null; }
     }
-    if (state.videoFrameRevealTimer) return;
+    if (el.readyState < 2 || state.videoFrameRevealTimer !== null) return;
     state.videoFrameRevealTimer = window.setTimeout(function () {
+      if (state.videoEl !== el) return;
       state.videoFrameRevealTimer = null;
-      if (state.videoEl !== el || state.videoFrameReady || !state.watchActive) return;
-      if (Number(el.readyState || 0) >= 2 && state.rawV2KeyframeSeen) {
-        if (state.videoRevealFirstFrameAt === null) state.videoRevealFirstFrameAt = Date.now();
-        var waitedLongEnough = Date.now() - state.videoRevealFirstFrameAt >= VIDEO_REVEAL_MAX_WAIT_MS;
-        state.videoRevealFallbackTicks += 1;
-        if (!waitedLongEnough && state.videoRevealFallbackTicks < VIDEO_REVEAL_MIN_FRAMES) {
-          scheduleVideoFrameReveal(el);
-          return;
-        }
-        revealAfterStability(el);
-      } else {
-        scheduleVideoFrameReveal(el);
-      }
-    }, 50);
+      markVideoFrameReady(el);
+    }, 80);
   }
 
   function ensurePlayer() {
@@ -2214,13 +2126,6 @@
     state.videoPlaying = false;
     state.rawV2ConfigGeneration = 0;
     state.rawV2ConfigGenerationSeen = false;
-    state.videoRevealBaseline = null;
-    state.videoRevealFallbackTicks = 0;
-    state.videoRevealFirstFrameAt = null;
-    if (state.videoRevealMaxWaitTimer) {
-      window.clearTimeout(state.videoRevealMaxWaitTimer);
-      state.videoRevealMaxWaitTimer = null;
-    }
       state.videoWidth = 0;
       state.videoHeight = 0;
       state.videoDimensionsAuthoritative = false;
@@ -2784,6 +2689,8 @@
           videoRecord('keyframe', 'info', '收到首个关键帧（legacy 通道）', { bytes: bytes.byteLength });
           emitVideoLifecycle('scrcpygate:videokeyframe');
         }
+        state.rawV2AwaitingKeyframe = false;
+        if (!state.videoFrameReady) scheduleVideoFrameReveal(state.videoEl);
         try { state.jmuxer.feed({ video: bytes, duration: 0 }); } catch (e) {}
         return;
       }
@@ -2846,9 +2753,12 @@
         }
         state.rawV2LastFedSequence = packet.sequence;
         state.rawV2LastFedSequenceSeen = true;
-        // Raw v2/protocol packets are complete access units. Tell jMuxer so
-        // it does not wait for the next NAL to flush one extra frame.
-        try { state.jmuxer.feed({ video: packet.payload, duration: 0, isLastVideoFrameComplete: true }); state.jmuxerFeedCount = (state.jmuxerFeedCount || 0) + 1; } catch (e) {
+        try {
+          if (packet.keyframe) scheduleVideoFrameReveal(state.videoEl);
+          if (sharedRawV2 && sharedRawV2.feedAccessUnit) sharedRawV2.feedAccessUnit(state.jmuxer, state.videoEl, packet);
+          else state.jmuxer.feed({ video: packet.payload, duration: 0, isLastVideoFrameComplete: true });
+          state.jmuxerFeedCount = (state.jmuxerFeedCount || 0) + 1;
+        } catch (e) {
           rawRecord('player', 'feed_failed', { error: String((e && e.message) || e), sequence: packet.sequence });
         }
       } catch (e) {
@@ -4997,15 +4907,10 @@
     var query = (opts && opts.query) || {};
     var limit = Number(query.limit) || 40;
     var offset = Number(query.offset) || 0;
-    // 列表视图默认只取 600 行, 按请求量自适应(导出等大批量场景仍取服务端上限),
-    // 降低服务端逐行解析成本, 提升日志页与自动刷新时的响应速度。
-    var serverQuery = { lines: Math.min(2000, Math.max(300, limit * 4)) };
-    if (offset || query.q || query.device || query.user || query.source || query.from || query.to || query.timeRange !== '24h') {
-      serverQuery.lines = 2000;
-    }
-    if (query.severity && query.severity !== 'all') {
-      var sev = query.severity === 'warn' ? 'warning' : query.severity;
-      if (['debug', 'info', 'warning', 'error', 'critical'].indexOf(sev) >= 0) serverQuery.min_severity = sev;
+    var serverQuery = { lines: 2000, segment: query.segment || 0 };
+    if (query.end) {
+      serverQuery.end = query.end;
+      serverQuery.identity = query.identity;
     }
     return apiGet('/api/admin/runtime-logs', serverQuery).then(function (payload) {
       return adaptRuntimeLogs(payload, query, offset, limit);
@@ -5017,11 +4922,13 @@
     var filters = {};
     if (bounds.fromTs !== null) filters.from_ts = bounds.fromTs;
     if (bounds.toTs !== null) filters.to_ts = bounds.toTs;
+    if (query.q) filters.keyword = query.q;
+    if (query.eventType) filters.category = query.eventType;
     if (query.actor && query.actor !== 'all') filters.actor = query.actor;
     if (query.device && query.device !== 'all') filters.device_id = query.device;
     if (query.ip) filters.source_ip = query.ip;
     if (query.target) filters.target = query.target;
-    if (query.result && query.result !== 'all') filters.outcome = query.result === 'fail' ? 'failure' : query.result;
+    if (query.result && query.result !== 'all') filters.outcome = query.result;
     return filters;
   }
 
@@ -5041,13 +4948,16 @@
   function handlerLogsAudit(opts) {
     var query = (opts && opts.query) || {};
     var limit = Number(query.limit) || 40;
-    var needsLocalFiltering = !!(query.q || (query.eventType && query.eventType !== 'all'));
-    var serverQuery = Object.assign(auditServerFilters(query), { limit: needsLocalFiltering ? 200 : Math.min(200, Math.max(1, limit)) });
+    var serverQuery = Object.assign({}, query.savedFilters || auditServerFilters(query), { limit: Math.min(200, Math.max(1, limit)) });
     if (query.before !== undefined && query.before !== null && query.before !== '') serverQuery.before = query.before;
     return Promise.all([apiGet('/api/admin/logs', serverQuery), fetchAuditFacets()]).then(function (results) {
       var payload = results[0];
       if (results[1]) payload.facets = results[1];
-      return adaptAuditList(payload, query);
+      var result = adaptAuditList(payload);
+      delete serverQuery.limit;
+      result.filters = serverQuery;
+      if (result.audits.length) result.filters.before = Number(result.audits[0].id) + 1;
+      return result;
     });
   }
 
@@ -5119,12 +5029,14 @@
     if (body.type === 'audit') {
       // 统一走 JSON 分支取回完整事件,再由客户端合成目标格式:
       // 避免 text/csv 附件响应在个别浏览器(headless Chrome)被吞成 204 空响应。
-      var reqBody = Object.assign({ format: 'json' }, auditServerFilters(filters));
+      var reqBody = Object.assign({ format: 'json' }, filters);
+      reqBody.all_time = filters.from_ts == null && filters.to_ts == null;
+      if ((filters.to_ts != null && filters.from_ts == null) || (filters.from_ts != null && (filters.to_ts || nowTs()) - filters.from_ts > 31 * 86400))
+        return Promise.reject(unsupportedError('自定义导出最长 31 天，请缩小范围或使用完整日志'));
       return apiPost('/api/admin/logs/export', reqBody).then(function (payload) {
         var events = payload && Array.isArray(payload.events) ? payload.events : [];
         if (payload && payload.truncated) throw unsupportedError('结果过多，请缩小时间范围后导出');
-        var selected = new Set(adaptAuditList({ logs: events }, filters).audits.map(function (row) { return row.eventId; }));
-        events = events.filter(function (event) { return selected.has(adaptAuditRecord(event).eventId); });
+        if (events.length !== body.count) throw unsupportedError('审计记录已变化，请刷新后重新导出');
         if (body.format === 'csv') {
           return { content: auditToCsv(events), filename: 'scrcpygate-audit.csv' };
         }
@@ -5137,14 +5049,18 @@
         return { content: JSON.stringify(events, null, 2), filename: 'scrcpygate-audit.json' };
       });
     }
-    return handlerLogsList({ query: Object.assign({}, filters, { limit: 2000, offset: 0 }) }).then(function (adapted) {
-      var lines = (adapted.logs || []).map(function (e) {
-        return [e.time, '[' + e.level + ']', e.sourceLabel, e.userLabel, e.summary].join(' | ');
-      });
-      var content = lines.join('\n') || '(无记录)';
-      if (body.format === 'json') content = JSON.stringify(adapted.logs || [], null, 2);
-      return { content: content, filename: 'scrcpygate-runtime.' + (body.format === 'json' ? 'json' : 'txt') };
-    });
+    var rows = body.rows || [];
+    var content = rows.map(function (e) { return e.raw; }).join('\n');
+    var ext = 'txt';
+    if (body.format === 'json') { ext = 'json'; content = JSON.stringify(rows, null, 2); }
+    if (body.format === 'csv') {
+      ext = 'csv';
+      var cols = ['time', 'level', 'source', 'user', 'device', 'summary', 'raw'];
+      content = '\ufeff' + [cols.join(',')].concat(rows.map(function (row) {
+        return cols.map(function (key) { return auditCsvEscape(auditCsvCell(row[key])); }).join(',');
+      })).join('\r\n');
+    }
+    return Promise.resolve({ content: content, filename: 'scrcpygate-runtime.' + ext });
   }
 
   function handlerLogsIntegrity() {
@@ -5156,10 +5072,11 @@
         state: ok ? 'passed' : 'failed',
         resultLabel: ok ? '通过' : '未通过',
         checkedAt: new Date().toLocaleString(),
-        range: '未检查',
+        range: '全部保留的审计记录',
         verifiedCount: r && r.checked != null ? r.checked : 0,
-        failedCount: ok ? 0 : 1,
-        issues: []
+        reason: r.error || '',
+        auditId: r.audit_id,
+        pruned: r.pruned_count
       };
     });
   }
@@ -5976,7 +5893,8 @@
     var days = settings.logRetentionDays;
     days = days == null ? 90 : Number(days);
     if (!isFinite(days) || days < 0) days = 0;
-    return { logRetentionDays: Math.floor(days) };
+    return { logRetentionDays: Math.floor(days), runtimeRetentionDays: settings.runtimeRetentionDays,
+      accessRetentionDays: settings.accessRetentionDays };
   }
 
   function handlerLogRetention() {
@@ -5985,8 +5903,11 @@
 
   function handlerLogRetentionUpdate(opts) {
     var body = (opts && opts.body) || {};
-    if (body.logRetentionDays === undefined) return handlerUnsupported('没有需要保存的日志保留设置');
-    return apiPut('/api/admin/settings', { logRetentionDays: Number(body.logRetentionDays) })
+    var updates = {};
+    ['logRetentionDays', 'runtimeRetentionDays', 'accessRetentionDays'].forEach(function (key) {
+      if (body[key] !== undefined) updates[key] = Number(body[key]);
+    });
+    return apiPut('/api/admin/settings', updates)
       .then(function (payload) { return logRetentionPayload(payload); });
   }
 
@@ -6473,8 +6394,15 @@
     'alerts.list': handlerAdminAlerts,
     'alerts.resolve': handlerAdminAlertResolve,
     'logs.export': handlerLogsExport,
-    'logs.export.full': function () {
-      return Api.request('/api/admin/logs/export-full', { method: 'POST', body: {}, timeout: 180000 })
+    'logs.storage': function () {
+      return Api.request('/api/admin/logs/storage', { method: 'GET', force: true, cache: false });
+    },
+    'logs.cleanup': function (opts) {
+      return Api.request('/api/admin/logs/cleanup', { method: 'POST', body: opts.body });
+    },
+    'logs.export.full': function (opts) {
+      var runtimeOnly = !!(opts && opts.query && opts.query.runtime_only);
+      return Api.request('/api/admin/logs/export-full' + (runtimeOnly ? '?runtime_only=true' : ''), { method: 'POST', body: {}, timeout: 180000 })
         .then(function (payload) {
           if (!payload || payload.encoding !== 'base64' || typeof payload.content !== 'string') throw new Error('Invalid log archive response');
           var parts = [];
@@ -6484,10 +6412,14 @@
             for (var index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
             parts.push(bytes);
           }
-          return { blob: new Blob(parts, { type: 'application/octet-stream' }), filename: 'scrcpygate-logs-full.zip' };
+          return { blob: new Blob(parts, { type: 'application/octet-stream' }), filename: runtimeOnly ? 'scrcpygate-logs-runtime.zip' : 'scrcpygate-logs-full.zip' };
         });
     },
     'logs.integrity': handlerLogsIntegrity,
+    'alas.setup': function (opts) {
+      return apiRequest('/api/admin/alas/setup', { method: opts.body ? 'POST' : 'GET', body: opts.body,
+        force: true, cache: false, coalesce: false, timeout: opts.body && ['install', 'start'].indexOf(opts.body.action) >= 0 ? 110000 : 25000 });
+    },
     'alas.overview': handlerAlasOverview,
     'alas.settings.update': handlerAlasSettingsUpdate,
     'alas.config.action': handlerAlasConfigAction,

@@ -8,7 +8,7 @@ import logging
 
 from fastapi import APIRouter, HTTPException, Request
 
-from .. import alas, alas_gateway, alas_visibility, i18n, security, storage
+from .. import alas, alas_gateway, alas_visibility, i18n, runtime_setup, security, storage
 from ..account_access import account_connections
 from ..booleans import InvalidBooleanValue, parse_bool_strict
 from ..http_helpers import parse_body, public_error_detail
@@ -54,6 +54,34 @@ async def admin_alas(request: Request):
         clear_alas_status_cache(runtime)
         return await asyncio.to_thread(admin_alas_payload, config_name, None)
     return await asyncio.to_thread(admin_alas_payload, config_name, runtime)
+
+
+@router.get("/api/admin/alas/setup")
+async def admin_setup_state(request: Request):
+    security.require_admin(request)
+    return {"initial": await asyncio.to_thread(runtime_setup.initial)}
+
+
+@router.post("/api/admin/alas/setup")
+async def admin_setup_action(request: Request):
+    security.verify_csrf(request)
+    admin = security.require_admin(request)
+    data = await parse_body(request)
+    action = data.get("action")
+    if action == "skip":
+        await asyncio.to_thread(storage.set_setting, "alas_setup_skipped", "true")
+        result = {"state": "skipped"}
+    elif action == "connect":
+        result = await asyncio.to_thread(runtime_setup.connect, data.get("url"), data.get("token"), replace=True)
+    elif action in ("detect", "install", "start", "link"):
+        result = await asyncio.to_thread(runtime_setup.request_host, action, data.get("ticket"))
+    else:
+        raise HTTPException(status_code=400, detail="Unknown setup action")
+    if result.get("state") == "connected":
+        clear_alas_status_cache(runtime_for(request))
+    audit_request(request, admin, "alas_setup", target_type="system_settings", target_id="alas",
+                  metadata={"action": action, "state": result["state"]})
+    return result
 
 
 @router.put("/api/admin/alas")
@@ -430,8 +458,8 @@ def _set_alas_permission_sync(request: Request, admin: dict, payload: dict):
                     can_edit,
                     selected_device_id,
                 )
-    except storage.AlasConfigOwnershipError as exc:
-        detail = i18n.translate("server.error.alas_config_owned", config=exc.config_name, owner=exc.owner)
+    except storage.AlasConfigDeviceConflict as exc:
+        detail = i18n.translate("server.error.alas_config_device_conflict", config=exc.config_name)
         raise HTTPException(status_code=409, detail=detail) from exc
     except ValueError as exc:
         status_code = 409 if str(exc) == "device_view_permission_required" else 400

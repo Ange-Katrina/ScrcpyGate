@@ -84,15 +84,24 @@ def _probe_connection_candidate(
     candidate: str,
     token: str,
     token_configured: bool,
+    path: str = "/health",
 ) -> tuple[dict | None, bool]:
     """Probe one Runtime candidate; return (result, stop_search)."""
-    url = candidate + API_PREFIX + "/status"
+    url = candidate + API_PREFIX + path
     headers = {"X-Alas-Gyre-Token": token} if token else {}
     req = Request(url, method="GET", headers=headers)
     try:
         opener, _target = build_outbound_opener(url)
         with opener.open(req, timeout=4.0) as resp:
-            read_bounded_response(resp, ALAS_API_RESPONSE_MAX_BYTES)
+            if path == "/health":
+                try:
+                    health = _read_api_json(resp)
+                except ValueError:
+                    health = None
+                if not isinstance(health, dict) or not health.get("ok") or not health.get("overlay"):
+                    return None, False
+            else:
+                read_bounded_response(resp, ALAS_API_RESPONSE_MAX_BYTES)
             return (
                 {
                     "ok": True,
@@ -120,6 +129,9 @@ def _probe_connection_candidate(
                 )
             except Exception:
                 pass
+            if exc.code == 404 and path == "/health":
+                # Older Runtime releases only expose the config-specific endpoint.
+                return _probe_connection_candidate(candidate, token, token_configured, "/status")
             if exc.code in (401, 403):
                 state = "token_missing" if not token else "token_invalid"
                 return (

@@ -89,7 +89,12 @@
             <p>运行日志与安全审计事件记录</p>
           </div>
 
-          <section class="stats-grid" aria-label="日志审计统计">
+          <div class="filter-tabs log-tabs" role="tablist" aria-label="日志视图切换">
+            <button class="view-tab active" id="tab-audit" type="button" role="tab" aria-selected="true">安全审计<span class="count" id="tab-audit-count">—</span></button>
+            <button class="view-tab" id="tab-logs" type="button" role="tab" aria-selected="false">运行日志<span class="count" id="tab-logs-count">—</span></button>
+            <button class="view-tab" id="tab-maintenance" type="button" role="tab" aria-selected="false">存储与维护</button>
+          </div>
+          <section id="audit-stats" class="stats-grid" aria-label="日志审计统计">
             <div class="stat-card static">
               <div class="stat-top"><span>审计事件</span><span class="stat-icon blue"><i data-lucide="scroll-text"></i></span></div>
               <div class="stat-main"><strong class="stat-value" id="stat-total-count">—</strong><span class="stat-unit">条</span></div>
@@ -112,14 +117,45 @@
             </div>
           </section>
 
+          <div id="log-maintenance" class="is-hidden">
+          <details class="admin-disclosure panel" id="storage-panel" data-start-closed>
+            <summary class="panel-header">
+              <h2 class="panel-title">日志与缓存占用<span class="panel-subtitle">磁盘与内存分开统计</span></h2>
+              <span class="refresh-meta" id="storage-summary">展开检测</span>
+            </summary>
+            <div class="storage-body">
+              <div class="storage-grid">
+                <div><span>运行日志 · 磁盘</span><strong id="disk-runtime">—</strong><small id="disk-active"></small></div>
+                <div><span>历史日志 · 可清理</span><strong id="disk-retired">—</strong><small id="disk-files"></small></div>
+                <div><span>数据库日志 · 磁盘</span><strong id="disk-audit">—</strong><small id="disk-db-detail"></small></div>
+                <div><span>缓存 · 内存</span><strong id="ram-total">—</strong><small id="ram-detail"></small></div>
+              </div>
+              <div class="storage-actions">
+                <button class="tool-btn" type="button" id="storage-check"><i data-lucide="refresh-cw"></i>重新检测</button>
+                <button class="tool-btn" type="button" id="export-runtime-btn"><i data-lucide="archive"></i><span>导出运行日志</span></button>
+                <button class="tool-btn" type="button" id="storage-clean" disabled><i data-lucide="trash-2"></i>清理历史日志</button>
+              </div>
+              <p class="storage-note" role="status" id="storage-status"></p>
+            </div>
+          </details>
+          <dialog id="storage-confirm" aria-labelledby="storage-title">
+            <h3 id="storage-title">确认清理历史日志？</h3>
+            <p id="storage-target"></p>
+            <p>仅删除已轮转的运行日志。保留当前日志、安全审计和缓存。删除后无法恢复，建议先导出。</p>
+            <div class="storage-actions">
+              <button class="tool-btn" id="storage-cancel" type="button" autofocus>取消</button>
+              <button class="tool-btn" id="storage-apply" type="button">确认删除</button>
+            </div>
+          </dialog>
+
           <details class="admin-disclosure panel" id="log-retention-panel" aria-labelledby="log-retention-title">
             <summary class="panel-header">
-              <h2 class="panel-title" id="log-retention-title">日志保存时长<span class="panel-subtitle">审计日志与运行日志的保留天数</span></h2>
+              <h2 class="panel-title" id="log-retention-title">日志保存时长<span class="panel-subtitle">分别设置审计、运行日志与访问记录</span></h2>
               <span class="refresh-meta" id="log-retention-state">读取中…</span>
             </summary>
             <div class="log-retention-grid">
               <label class="log-retention-field" for="log-retention-days">
-                <span class="log-retention-label">保存时长</span>
+                <span class="log-retention-label">安全审计</span>
                 <select class="field-input" id="log-retention-days" aria-describedby="log-retention-hint">
                   <option value="0">不清理</option>
                   <option value="1">1 天</option>
@@ -129,11 +165,34 @@
                   <option value="30">30 天</option>
                 </select>
               </label>
+              <label class="log-retention-field" for="runtime-retention-days">
+                <span class="log-retention-label">运行日志</span>
+                <select class="field-input" id="runtime-retention-days" aria-describedby="log-retention-hint">
+                  <option value="0">不清理</option>
+                  <option value="1">1 天</option>
+                  <option value="3">3 天</option>
+                  <option value="7">7 天</option>
+                  <option value="15">15 天</option>
+                  <option value="30">30 天</option>
+                </select>
+              </label>
+              <label class="log-retention-field" for="access-retention-days">
+                <span class="log-retention-label">访问记录</span>
+                <select class="field-input" id="access-retention-days" aria-describedby="log-retention-hint">
+                  <option value="0">不清理</option>
+                  <option value="1">1 天</option>
+                  <option value="3">3 天</option>
+                  <option value="7">7 天</option>
+                  <option value="15">15 天</option>
+                  <option value="30">30 天</option>
+                </select>
+              </label>
               <span class="sg-help"><button class="sg-help-trigger" type="button" aria-label="日志保存时长说明" aria-describedby="log-retention-hint" aria-expanded="false"><i data-lucide="info" aria-hidden="true"></i></button><span class="sg-help-pop" id="log-retention-hint" role="tooltip">「不清理」仅关闭按天清理，行数与文件轮转上限仍生效。审计日志会保留校验链，运行日志只清理超期轮转段。</span></span>
-              <button class="btn-primary" type="button" id="log-retention-save"><i data-lucide="save"></i><span>保存</span></button>
+              <button class="btn-primary" type="button" id="log-retention-save" disabled><i data-lucide="save"></i><span>保存</span></button>
             </div>
           </details>
 
+          </div>
           <section class="panel" id="logs-panel" aria-labelledby="logs-panel-title">
             <div class="panel-header">
               <h2 class="panel-title" id="logs-panel-title">运行日志与安全审计<span class="panel-subtitle">实时记录 · 按需刷新</span></h2>
@@ -147,13 +206,12 @@
               </div>
             </div>
 
-            <div class="table-toolbar" role="tablist" aria-label="日志视图切换">
-              <div class="filter-tabs">
-                <button class="view-tab" id="tab-logs" type="button" role="tab" aria-selected="false">运行日志<span class="count" id="tab-logs-count">0</span></button>
-                <button class="view-tab active" id="tab-audit" type="button" role="tab" aria-selected="true">安全审计<span class="count" id="tab-audit-count">0</span></button>
-              </div>
+            <div class="runtime-tools is-hidden" id="runtime-tools">
+              <label><span>日志文件</span> <select class="field-input" id="runtime-file"><option value="0">webscrcpy.log</option></select></label>
+              <button type="button" class="tool-btn" id="runtime-newest">最新一批</button>
+              <button type="button" class="tool-btn" id="runtime-older" disabled>更早一批</button>
+              <span id="runtime-range" role="status"></span>
             </div>
-
             <div class="logs-filter-bar is-hidden" id="logs-filter-bar">
               <label class="search-box"><i data-lucide="search"></i><input type="search" id="logs-search" placeholder="搜索关键词" aria-label="搜索日志关键词"></label>
               <span class="filter-field" id="f-time"><span class="f-label">时间范围</span><span class="select-wrap"><select id="logs-time" aria-label="时间范围"><option value="24h" selected>最近 24 小时</option><option value="today">今天</option><option value="7d">近 7 天</option><option value="30d">近 30 天</option><option value="all">全部时间</option><option value="custom">自定义</option></select><i data-lucide="chevron-down"></i></span></span>
@@ -171,9 +229,9 @@
             </div>
 
             <div class="logs-filter-bar" id="audit-filter-bar">
-              <label class="search-box" id="f-audit-search"><i data-lucide="search"></i><input type="search" id="audit-search" placeholder="搜索审计关键词" aria-label="搜索审计关键词"></label>
+              <label class="search-box" id="f-audit-search"><i data-lucide="search"></i><input type="search" id="audit-search" maxlength="256" placeholder="搜索审计关键词" aria-label="搜索审计关键词"></label>
               <span class="filter-field" id="f-audit-time"><span class="f-label">时间范围</span><span class="select-wrap"><select id="audit-time" aria-label="审计时间范围"><option value="24h" selected>最近 24 小时</option><option value="today">今天</option><option value="7d">近 7 天</option><option value="30d">近 30 天</option><option value="all">全部时间</option><option value="custom">自定义</option></select><i data-lucide="chevron-down"></i></span></span>
-              <span class="custom-range is-hidden" id="audit-date-range">
+              <span class="custom-range is-hidden" id="audit-date-range"><small>自定义导出最长 31 天</small>
                 <input class="field-input" type="datetime-local" id="audit-date-from" aria-label="自定义开始时间">
                 <span>至</span>
                 <input class="field-input" type="datetime-local" id="audit-date-to" aria-label="自定义结束时间">
@@ -248,17 +306,17 @@
               </div>
               <div class="integrity-card">
                 <span class="integrity-ic"><i data-lucide="shield-check"></i></span>
-                <div class="integrity-copy"><b>日志完整性检查</b><span>校验日志文件是否被篡改或缺失，与安全事件失败相互独立</span></div>
+                <div class="integrity-copy"><b>日志完整性检查</b><span>校验全部保留的审计记录及哈希链，不受列表筛选影响</span></div>
                 <div class="integrity-fields">
                   <div class="integrity-field"><span class="k">检查状态</span><span class="v"><span class="result-chip" id="integrity-status"><span class="mini-dot"></span>未检查</span></span></div>
                   <div class="integrity-field"><span class="k">最近检查时间</span><span class="v" id="integrity-time">—</span></div>
                   <div class="integrity-field"><span class="k">检查范围</span><span class="v" id="integrity-range">未检查</span></div>
                   <div class="integrity-field"><span class="k">检查结果</span><span class="v"><span class="result-chip" id="integrity-result"><span class="mini-dot"></span>—</span></span></div>
                   <div class="integrity-field"><span class="k">已验证记录</span><span class="v" id="integrity-verified">—</span></div>
-                  <div class="integrity-field"><span class="k">检查失败记录</span><span class="v" id="integrity-failed">—</span></div>
+                  <div class="integrity-field"><span class="k">已按策略清理</span><span class="v" id="integrity-failed">—</span></div>
                 </div>
                 <div class="integrity-actions">
-                  <button class="tool-btn" id="integrity-details-btn" type="button"><i data-lucide="list-checks"></i><span>异常记录详情</span></button>
+                  <button class="tool-btn" id="integrity-details-btn" disabled type="button"><i data-lucide="list-checks"></i><span>异常记录详情</span></button>
                 </div>
               </div>
             </div>
@@ -347,7 +405,7 @@
         <button class="modal-close" id="integrity-modal-close" type="button" aria-label="关闭"><i data-lucide="x"></i></button>
       </div>
       <div class="modal-body">
-        <p class="q-modal-target">以下为完整性检查覆盖范围内发现的失败或拒绝审计事件</p>
+        <p class="q-modal-target">校验遇到异常时会停止，以下为首次发现的问题。</p>
         <div class="integrity-issue-list" id="integrity-issue-list"></div>
         <div class="logs-empty" id="integrity-issue-empty">
           <i data-lucide="shield-check"></i><span>当前无完整性异常记录</span>

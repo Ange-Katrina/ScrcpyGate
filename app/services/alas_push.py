@@ -98,12 +98,20 @@ def clear_managed_config(config_name: str) -> dict:
     saved = alas.save_config(config_name, config_name, updated, False)
     if not saved.get("ok"):
         return {"status": "error", "reason": "runtime_rejected"}
-    storage.set_setting(key, "")
+    storage.set_settings({key: "", f"alas_push_recipient_user:{config_name}": ""})
     log_event(log, "ALAS_PUSH_CONFIG_REMOVED", config=config_name)
     return {"status": "removed"}
 
 
 def apply_to_binding(username: str, config_name: str) -> dict:
+    # OnePush has one recipient per configuration. Never let a new grant
+    # overwrite the previous recipient or clear an existing configuration.
+    bindings = [row for row in storage.list_user_alas_bindings()
+                if row["config_name"].lower() == config_name.lower()]
+    if len(bindings) > 1:
+        return {"status": "skipped", "reason": "shared_config"}
+    if not bindings or bindings[0]["username"] != username:
+        return {"status": "skipped", "reason": "binding_removed"}
     user = storage.get_user(username)
     qq = str(user["qq"] or "") if user and "qq" in user.keys() else ""
     if not qq:
@@ -136,7 +144,10 @@ def apply_to_binding(username: str, config_name: str) -> dict:
     result = alas.save_config(config_name, config_name, updated, False)
     if not result.get("ok"):
         return {"status": "error", "reason": "runtime_rejected"}
-    storage.set_setting(f"alas_push_managed:{config_name}", hashlib.sha256(rendered.encode()).hexdigest())
+    storage.set_settings({
+        f"alas_push_managed:{config_name}": hashlib.sha256(rendered.encode()).hexdigest(),
+        f"alas_push_recipient_user:{config_name}": username,
+    })
     log_event(log, "ALAS_PUSH_CONFIG_APPLIED", config=config_name, user=username)
     return {"status": "applied"}
 
@@ -170,7 +181,9 @@ def clear_unbound_configs(config_names: list[str]) -> dict:
     for name in dict.fromkeys(config_names):
         try:
             if storage.get_alas_binding_by_config(name):
-                continue
+                recipient = storage.get_setting(f"alas_push_recipient_user:{name}")
+                if not recipient or storage.get_user_alas_binding(recipient, name):
+                    continue
             outcomes[name] = clear_managed_config(name)
         except Exception as exc:
             log_event(log, "ALAS_PUSH_CONFIG_FAILED", level=logging.WARNING, error_type=type(exc).__name__)
