@@ -11,8 +11,7 @@
  *   6..7   头长度（固定 32）
  *   8..11  帧序号（u32）
  *   12..15 配置代次（u32）
- *   16..19 保留
- *   20..23 保留
+ *   16..23 服务端发布时刻（u64，微秒）
  *   24..25 宽（u16，raw 模式下为 0）
  *   26..27 高（u16，raw 模式下为 0）
  *   28..31 负载长度（u32）
@@ -49,6 +48,7 @@
     return {
       sequence: u32(bytes, 8),
       configGeneration: u32(bytes, 12),
+      publishedMs: Math.round((u32(bytes, 16) * 4294967296 + u32(bytes, 20)) / 1000),
       width: u16(bytes, 24),
       height: u16(bytes, 26),
       keyframe: !!(flags & FLAG_KEYFRAME),
@@ -74,12 +74,38 @@
     startupTimers.delete(player);
   }
 
+  // max_fps is a ceiling. At 15 fps, assigning 33 ms to every sample
+  // drains MSE twice as fast as frames arrive. Use the server clock so
+  // WebSocket bursts don't rewrite the cadence. Never replay idle time.
+  var clocks = new WeakMap();
+  function sampleDuration(player, packet) {
+    var fallback = player.frameDuration || 0;
+    if (!player.useServerCadence) return fallback;
+    var now = packet.publishedMs;
+    var last = clocks.get(player);
+    var clock = { time: now, generation: packet.configGeneration, sequence: packet.sequence, carry: 0 };
+    clocks.set(player, clock);
+    if (!last || !last.time || !now || packet.discontinuity ||
+        last.generation !== clock.generation || ((last.sequence + 1) >>> 0) !== clock.sequence) return fallback;
+    var gap = now - last.time;
+    if (gap < 0 || gap > Math.max(150, fallback * 2)) return fallback;
+    // Bound individual samples and carry small rounding/batching errors
+    // forward, without holding the current frame for the next packet.
+    // Build at most 80 ms of jitter reserve over four frames after idle.
+    // Leave the first response immediate and never accumulate it per GOP.
+    clock.warmup = (last.warmup || 0) + 1;
+    var target = gap + last.carry + (clock.warmup <= 4 ? 20 : 0);
+    var duration = Math.max(5, Math.min(Math.max(85, fallback), target));
+    clock.carry = Math.max(-25, Math.min(25, target - duration));
+    return duration;
+  }
+
   function feedAccessUnit(player, video, packet) {
     cancelStartup(player);
     var bytes = new Uint8Array(packet.payload.byteLength + aud.length);
     bytes.set(packet.payload);
     bytes.set(aud, packet.payload.byteLength);
-    var input = { video: bytes, duration: player.frameDuration || 0, isLastVideoFrameComplete: true };
+    var input = { video: bytes, duration: sampleDuration(player, packet), isLastVideoFrameComplete: true };
     player.feed(input);
     if (!packet.keyframe || !video || video.readyState >= 2) return;
     // Some MSE decoders need a second sample even on a static screen.

@@ -440,6 +440,45 @@
               </div>
               <div class="param-list">
                 <div class="param-group">
+                  <div class="param-group-title"><i data-lucide="focus"></i>焦点管理</div>
+                  <div class="param-row" id="row-viewer_focus_enabled">
+                    <div class="param-copy">
+                      <label class="param-label" for="viewer_focus_enabled">按工作台焦点计时</label>
+                      <div class="param-desc">工作台在前台且获得焦点时不限观看时长。切换窗口、标签页或最小化时累计离开时间，短暂返回只暂停计时。控制权仍按空闲规则释放。</div>
+                    </div>
+                    <div class="param-control">
+                      <input id="viewer_focus_enabled" type="checkbox" class="sg-switch-input">
+                    </div>
+                  </div>
+                  <div class="param-row" id="row-viewer_focus_grace_seconds">
+                    <div class="param-copy">
+                      <label class="param-label" for="viewer_focus_grace_seconds">失焦宽限</label>
+                    </div>
+                    <div class="param-control">
+                      <input class="num-control" id="viewer_focus_grace_seconds" type="number" min="0" max="3600" step="1" required><span class="unit">秒</span>
+                      <div class="param-field-error"><span>0 – 3600 秒</span></div>
+                    </div>
+                  </div>
+                  <div class="param-row" id="row-viewer_focus_timeout_seconds">
+                    <div class="param-copy">
+                      <label class="param-label" for="viewer_focus_timeout_seconds">宽限后倒计时</label>
+                    </div>
+                    <div class="param-control">
+                      <input class="num-control" id="viewer_focus_timeout_seconds" type="number" min="1" max="86400" step="1" required><span class="unit">秒</span>
+                      <div class="param-field-error"><span>1 – 86400 秒</span></div>
+                    </div>
+                  </div>
+                  <div class="param-row" id="row-viewer_focus_reset_seconds">
+                    <div class="param-copy">
+                      <label class="param-label" for="viewer_focus_reset_seconds">连续聚焦后清零</label>
+                    </div>
+                    <div class="param-control">
+                      <input class="num-control" id="viewer_focus_reset_seconds" type="number" min="1" max="300" step="1" required><span class="unit">秒</span>
+                      <div class="param-field-error"><span>1 – 300 秒</span></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="param-group">
                   <div class="param-group-title"><i data-lucide="hourglass"></i>无操作管理</div>
                   <div class="param-row" id="row-control_idle_minutes">
                     <div class="param-copy">
@@ -541,7 +580,7 @@
                   <div class="param-row" id="row-session-limit">
                     <div class="param-copy">
                       <label class="param-label" for="inp-session-limit"><i data-lucide="timer-reset"></i>连续投屏时间上限</label>
-                      <div class="param-desc">单次投屏会话允许的最长持续时间，到达后自动结束；0 表示不限制</div>
+                      <div class="param-desc">每个观看端独立计时，重新开始观看时重置。0 表示不限制。</div>
                     </div>
                     <div class="param-control">
                       <input class="num-control" type="number" id="inp-session-limit" min="0" max="10080" step="1" value="0">
@@ -550,6 +589,15 @@
                         <option value="min">分钟</option>
                       </select>
                       <div class="param-field-error" id="err-session-limit"><i data-lucide="circle-alert"></i><span>小时需在 0-168、分钟需在 0-10080 之间，0 为不限制</span></div>
+                    </div>
+                  </div>
+                  <div class="param-row" id="row-viewer_control_renew_enabled">
+                    <div class="param-copy">
+                      <label class="param-label" for="viewer_control_renew_enabled">控制设备时自动续时</label>
+                      <div class="param-desc">通过工作台成功发送触控或按键后，重新计算本次投屏时限。仅观看不会续时。</div>
+                    </div>
+                    <div class="param-control">
+                      <input id="viewer_control_renew_enabled" type="checkbox" class="sg-switch-input">
                     </div>
                   </div>
                 </div>

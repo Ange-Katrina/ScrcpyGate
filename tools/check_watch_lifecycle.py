@@ -157,6 +157,17 @@ def main():
           const step = seconds => {now+=seconds*1000; ViewerPolicy.sync();};
           window.dispatchEvent(new Event('focus'));
           await start();
+          const clock = state.videoSocket;
+          let cleared = false;
+          document.addEventListener('scrcpygate:viewer-stop-cancelled', e=>{ if(e.detail.mode==='limit') cleared=true; });
+          ViewerPolicy.limit('single', 20);
+          step(5);
+          check(warnings.at(-1).mode==='limit','session warning');
+          clock.onmessage({data:JSON.stringify({type:'viewer_limit', limit_seconds:600})});
+          check(cleared && state.watchActive, 'control renewal clears old warning');
+          step(16);
+          check(state.watchActive, 'passed old deadline');
+          ViewerPolicy.limit('single', 0);
           window.dispatchEvent(new Event('blur'));
           step(265);
           check(warnings.at(-1).text.includes('35 秒'), 'actual remaining seconds');
@@ -209,6 +220,29 @@ def main():
           show(true);
           check(!grid.isLive('A') && !grid.isLive('B'),'grid stops after frozen timer');
           grid.destroy();
+          Object.assign(settings, {viewer_focus_enabled:true, viewer_focus_grace_seconds:30,
+              viewer_focus_timeout_seconds:60, viewer_focus_reset_seconds:10});
+          const focus = () => window.dispatchEvent(new Event('focus'));
+          const blur = () => window.dispatchEvent(new Event('blur'));
+          focus();
+          await start();
+          ViewerPolicy.limit('single', 30);
+          warnings.length=0;
+          step(7200);
+          check(state.watchActive && !warnings.length, 'focused viewer has no viewing deadline');
+          blur(); step(20); focus(); step(4); blur(); step(9);
+          check(!warnings.length,'grace survives short switches');
+          step(1);
+          check(warnings.at(-1).text.includes('60 秒'),'countdown starts after cumulative grace');
+          step(45); focus(); step(9); blur(); step(1);
+          check(warnings.at(-1).text.includes('14 秒'),'brief focus pauses countdown');
+          focus(); step(10); blur(); step(30);
+          check(warnings.at(-1).text.includes('60 秒'),'stable focus resets grace and countdown');
+          show(false); step(59);
+          check(state.watchActive,'still viewing before deadline');
+          step(1);
+          check(!state.watchActive,'background deadline enforced');
+          show(true); focus();
         }""")
         # Use the real page handlers and adapter with a competing owner arriving during handshake.
         controls = source[source.index("function applyControlResult("):source.index("acquireBtn.addEventListener('click'")]

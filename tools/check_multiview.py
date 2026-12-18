@@ -1,11 +1,12 @@
 """Shared-stream joins, backpressure, and departures without Android hardware."""
 import asyncio
+import struct
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from app import mirror_websocket as ws
 from app.mirror_manager import MirrorManager
-from app.mirror_runtime import ClientSession, MirrorSession, _raw_v2_sequence
+from app.mirror_runtime import ClientSession, MirrorSession, _raw_v2_sequence, unpack_raw_v2_packet
 
 
 class MultiViewerChecks(unittest.IsolatedAsyncioTestCase):
@@ -32,6 +33,53 @@ class MultiViewerChecks(unittest.IsolatedAsyncioTestCase):
 
     async def sequences(self, client):
         return [_raw_v2_sequence(await client.get_frame()) for _ in range(client.queue.qsize())]
+
+    async def test_static_screen_click_publishes_without_another_picture(self):
+        def packet(data, flags=0):
+            return struct.pack(">QI", flags, len(data)) + data
+
+        config = b"\x00\x00\x01\x67\x42\x00\x1f\x00\x00\x01\x68\xce"
+        key = b"\x00\x00\x01\x65\x88\x84"
+        delta = b"\x00\x00\x01\x41\x9a\x20"
+        stream = packet(config, 1 << 63) + packet(key, 1 << 62)
+        for byte in stream:
+            self.session.publish_video(bytes([byte]))
+        await asyncio.sleep(0)
+        self.assertEqual(self.first.queue.qsize(), 1)
+        frame = unpack_raw_v2_packet(await self.first.get_frame())
+        self.assertTrue(frame.keyframe and frame.contains_config)
+        self.assertEqual(frame.payload, config + key)
+        click = packet(delta, 1000000)
+        self.session.publish_video(click[:-1])
+        await asyncio.sleep(0)
+        self.assertTrue(self.first.queue.empty())
+        self.session.publish_video(click[-1:])
+        await asyncio.sleep(0)
+        self.assertEqual(self.first.queue.qsize(), 1)
+        self.assertEqual(unpack_raw_v2_packet(await self.first.get_frame()).payload, delta)
+        self.session.publish_video(click + click)
+        await asyncio.sleep(0)
+        self.assertEqual(await self.sequences(self.first), [3, 4])
+
+    async def test_single_view_promotes_only_grid_stream(self):
+        target = dict(self.session.video_options, profile="custom", max_fps=30)
+        self.session.video_options = dict(target, profile="grid", max_fps=1)
+        token = self.session.reserve_viewer("single")
+        with patch("app.mirror_runtime.adb_monitor.ensure_connected", return_value={"ok": True}), \
+                patch("app.mirror_runtime.storage.get_setting", side_effect=lambda k, default="": default), \
+                patch.object(self.session, "_start_scrcpy", return_value=True) as start, \
+                patch.object(self.session, "_wait_for_stream_health", return_value=True):
+            self.assertTrue(await self.session.start(target, reservation_token=token))
+            start.assert_not_called()
+            self.first.grid_view = True
+            pending = self.session.reserve_viewer("other")
+            self.assertTrue(await self.session.start(target, reservation_token=token))
+            start.assert_not_called()
+            self.session.release_viewer_reservation(pending, "other")
+            self.assertTrue(await self.session.start(target, reservation_token=token))
+            start.assert_called_once()
+            self.assertEqual(self.session.video_options["max_fps"], 30)
+            self.assertEqual((await self.first.get_frame()).video["max_fps"], 30)
 
     async def test_late_join(self):
         for mode in ("raw", "protocol"):

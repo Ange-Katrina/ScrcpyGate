@@ -32,11 +32,12 @@ class ScrcpyProtocolDemuxer:
     CODEC_META_SIZE = 12
     FRAME_HEADER_SIZE = 12
 
-    def __init__(self, max_packet_size: int = 16 * 1024 * 1024) -> None:
+    def __init__(self, max_packet_size: int = 16 * 1024 * 1024, *, frames_only: bool = False) -> None:
+        self.frames_only = frames_only
         self.buffer = bytearray()
         self.max_packet_size = max_packet_size
-        self.state = "maybe_dummy"
-        self.expected = 1
+        self.state = "frame_header" if self.frames_only else "maybe_dummy"
+        self.expected = self.FRAME_HEADER_SIZE if self.frames_only else 1
         self.device_name = ""
         self.codec_id = ""
         self.width: int | None = None
@@ -136,8 +137,8 @@ class ScrcpyProtocolDemuxer:
 
     def reset(self) -> None:
         self.buffer.clear()
-        self.state = "maybe_dummy"
-        self.expected = 1
+        self.state = "frame_header" if self.frames_only else "maybe_dummy"
+        self.expected = self.FRAME_HEADER_SIZE if self.frames_only else 1
         self._current_header = None
 
     @staticmethod

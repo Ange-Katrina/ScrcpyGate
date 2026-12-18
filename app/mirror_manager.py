@@ -615,7 +615,7 @@ class MirrorManager:
         return stopped
 
     async def stop_expired_sessions(self, max_seconds: int) -> list[str]:
-        """强制停止运行时长超过上限的会话（连续投屏时间上限，0/负数禁用）。"""
+        """Only reap unoccupied encoders. Live viewers have independent WebSocket deadlines."""
         if max_seconds <= 0:
             return []
         now = time.monotonic()
@@ -623,12 +623,12 @@ class MirrorManager:
         for device_id, session in list(self.sessions.items()):
             if not session.running or session.started_at is None:
                 continue
-            if now - session.started_at < max_seconds:
+            if now - session.started_at < max_seconds or session.has_clients_or_reservations():
                 continue
             async with self.target_guard(session):
                 if session.started_at is None or time.monotonic() - session.started_at < max_seconds:
                     continue
-                ok = await session.stop(reason="session_limit")
+                ok = await session.stop_if_no_clients()
             if ok:
                 stopped.append(device_id)
                 await self.broadcast(

@@ -86,28 +86,38 @@ def discover(device_id: str, target: str, force: bool = False) -> dict | None:
         return None
 
 
-def supported_limits(report: dict | None, size: int, fps: int) -> tuple[int, int]:
-    """Use tested 16:9 limits conservatively. Missing probe data is not a rejection."""
+def supported_limits(report: dict | None, size: int, fps: int, *, retry: bool = False) -> tuple[int, int]:
+    """Choose a long-edge cap without assuming a portrait or landscape capture.
+
+    The probe tests only two 16:9 shapes. An unsupported portrait mode is
+    not evidence against landscape (and vice versa). Do not extrapolate a
+    rejection to untested sizes, rates or unlimited FPS on the first try.
+    """
     sizes = (report or {}).get("sizes", {})
     if not sizes or size < 1280 or (fps and fps < 24):
         return size, fps
 
-    def support(width, rate):
+    def orientations(width, rate):
         height = width * 9 // 16
-        values = [sizes.get(f"{w}x{h}@{rate}") for w, h in ((width, height), (height, width))]
-        known = [v for v in values if v is not None]
-        return all(known) if known else None
+        return (sizes.get(f"{width}x{height}@{rate}"), sizes.get(f"{height}x{width}@{rate}"))
 
-    # Preserve untested combinations unless a smaller or equal mode explicitly failed.
-    requested = fps or 240
-    if not any(support(w, f) is False for w in (1280, 1920) if w <= size
-               for f in (24, 30, 60) if f <= requested):
+    requested = orientations(size, fps)
+    if not retry and requested != (False, False):
         return size, fps
+
+    # Prefer spatial detail over frame rate when an actual limit is known.
     for width in (1920, 1280):
         for rate in (60, 30, 24):
-            if width <= size and rate <= requested and support(width, rate):
+            if width > size or (fps and rate > fps):
+                continue
+            if True in orientations(width, rate):
                 return width, rate
-    return min(size, 960), min(requested, 24)
+
+    # Some emulators report no valid sizes at all. Only use the unverified
+    # compatibility mode after a real startup failure, never on probe data alone.
+    if retry and False in requested:
+        return 960, 24
+    return size, fps
 
 
 def resolve(report: dict | None, requested: int, mode: str) -> dict:

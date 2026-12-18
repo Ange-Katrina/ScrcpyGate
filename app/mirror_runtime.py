@@ -394,6 +394,10 @@ class ClientSession:
     # 宫格观看端：宫格一路多端混进单画面的记录里只会互相干扰，因此不参与投屏记录。
     grid_view: bool = False
     linked_control_id: str = ""
+    watch_since: float = field(default_factory=time.monotonic, init=False)
+    renewed_at: float | None = field(default=None, init=False)
+    last_limit_notice: float | None = field(default=None, init=False)
+    watch_policy: dict = field(default_factory=dict, init=False)
     connected_at: int = field(default_factory=lambda: int(time.time()))
     queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=rt.get("VIDEO_QUEUE_MAXSIZE", VIDEO_QUEUE_MAXSIZE)))
     queue_max_bytes: int = field(default_factory=lambda: rt.get("VIDEO_QUEUE_MAX_BYTES", VIDEO_QUEUE_MAX_BYTES))
@@ -933,7 +937,16 @@ class MirrorSession:
                         token != reservation_token for token in self._viewer_reservations
                     )
                     idle = not self.clients and not other_viewers
-                if not idle:
+                    # A thumbnail-only stream may be running at 1 fps. The
+                    # first full viewer must not inherit that capture rate.
+                    promote_grid = (
+                        not other_viewers
+                        and reservation_token in self._viewer_reservations
+                        and self.video_options.get("profile") == "grid"
+                        and target_options.get("profile") != "grid"
+                        and all(client.grid_view for client in self.clients.values())
+                    )
+                if not idle and not promote_grid:
                     log.info(
                         "MIRROR_JOIN_RUNNING device=%s clients=%s pending=%s mode=%s",
                         self.device_id,
@@ -942,8 +955,7 @@ class MirrorSession:
                         self.effective_stream_mode,
                     )
                     return True
-                # 确实没有观看端时让本次请求的画质生效：宫格用 1fps 缩略档位起流，
-                # 之后打开单画面必须能恢复用户自己的画质，而不是继承缩略档位。
+                # Idle or grid-only. Existing tiles receive a stream_reset.
                 log.info("MIRROR_RESTART_FOR_OPTIONS device=%s mode=%s", self.device_id, self.effective_stream_mode)
                 force_restart = True
             self._advance_video_generation()
@@ -980,8 +992,7 @@ class MirrorSession:
         options = await asyncio.to_thread(rt.encoder_options, self.device_id)
         bit_rate = min(bit_rate, round(options["max_mbps"] * 1000000))
         selected = resolve_encoder(report, bit_rate, options["SCRCPY_BITRATE_MODE"])
-        if selected["name"]:
-            max_size, max_fps = supported_limits(report, max_size, max_fps)
+        requested_size, requested_fps = max_size, max_fps
         limit_source = "encoder" if selected["bitrate"] < bit_rate else (
             options["limit_source"] if bit_rate < target_options["video_bit_rate"] else "preset"
         )
@@ -993,8 +1004,16 @@ class MirrorSession:
             # Vendor declarations may be wrong. Retry without forcing encoder or mode.
             attempts.append(resolve_encoder(None, selected["bitrate"], "auto"))
         last_error = ""
-        for encoder in attempts:
+        for attempt, encoder in enumerate(attempts):
+            if selected["name"]:
+                max_size, max_fps = supported_limits(report, requested_size, requested_fps, retry=bool(attempt))
             encoder.update(max_size=max_size, max_fps=max_fps, limit_source=limit_source)
+            if (max_size, max_fps) != (requested_size, requested_fps):
+                encoder["size_reason"] = "retry" if attempt else "probe"
+                log.warning(
+                    "MIRROR_ENCODER_LIMIT device=%s requested=%s@%s effective=%s@%s reason=%s",
+                    self.device_id, requested_size, requested_fps, max_size, max_fps, encoder["size_reason"],
+                )
             self.encoder = encoder
             bit_rate = encoder["bitrate"]
             log.info(
@@ -1377,7 +1396,13 @@ class MirrorSession:
     def _reset_video_state(self, mode: str) -> None:
         self.video_parser = H264AnnexBParser()
         self.video_assembler = H264AccessUnitAssembler() if mode == "raw" else None
-        self.protocol_demuxer = ScrcpyProtocolDemuxer() if mode == "protocol" else None
+        if self.video_assembler is not None:
+            # The forward dummy byte has already been consumed by Scrcpy.
+            self.protocol_demuxer = ScrcpyProtocolDemuxer(
+                max_packet_size=self.video_assembler.max_access_unit_bytes, frames_only=True
+            )
+        else:
+            self.protocol_demuxer = ScrcpyProtocolDemuxer() if mode == "protocol" else None
         self.sps = b""
         self.pps = b""
         self.config_packet = b""
@@ -1485,13 +1510,21 @@ class MirrorSession:
     def publish_video(self, data: bytes, generation: int | None = None) -> None:
         if generation is not None and not self._generation_is_current(generation):
             return
-        if self.protocol_demuxer is not None:
-            for packet in self.protocol_demuxer.feed(data):
-                self._process_packet(packet, generation)
-            return
-        if self.video_assembler is not None:
-            for access_unit in self.video_assembler.feed(data):
-                self._process_access_unit(access_unit, generation)
+        demuxer, assembler = self.protocol_demuxer, self.video_assembler
+        if demuxer is not None:
+            for packet in demuxer.feed(data):
+                if generation is not None and not self._generation_is_current(generation):
+                    return
+                if assembler is None:
+                    self._process_packet(packet, generation)
+                    continue
+                # A scrcpy packet ends at a codec output boundary, unlike a
+                # TCP read. Flush there even when no later frame will arrive.
+                # SPS/PPS without a picture stay pending until the first IDR.
+                units = assembler.feed(normalize_h264_payload(packet.payload))
+                units.extend(assembler.flush())
+                for access_unit in units:
+                    self._process_access_unit(access_unit, generation)
             return
         for nal in self.video_parser.feed(data):
             self._process_nal(nal, generation)

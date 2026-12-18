@@ -115,6 +115,10 @@ document.addEventListener('DOMContentLoaded',function(){
         lines.push(tr('运行目标')+' '+(e.bitrate/1000000)+' Mbps');
         var source={device:'设备码率上限',global:'全局码率上限',encoder:'编码器声明上限'};
         if(source[e.limit_source]) lines.push(tr(source[e.limit_source]));
+        if(quality.requestedSize && (quality.requestedSize!==e.max_size || quality.requestedFps!==e.max_fps)){
+          lines.push(tr('预设长边上限')+' '+quality.requestedSize+' px'+(quality.requestedFps?' · ≤'+quality.requestedFps+' fps':''));
+          if(e.size_reason) lines.push(tr(e.size_reason==='retry'?'启动失败后使用兼容参数':'编码器声明不支持该组合'));
+        }
         if(e.max_size) lines.push(tr('长边上限')+' '+e.max_size+' px'+(e.max_fps?' · ≤'+e.max_fps+' fps':''));
         return '\n'+lines.join('\n');
       }
@@ -139,8 +143,18 @@ document.addEventListener('DOMContentLoaded',function(){
         if(!rateShown){ el.textContent=qualityMetaBase; el.removeAttribute('title'); return; }
         // 配置码率/实测码率:实测值单独着色;移动端省略单位,避免状态栏尾部被挤出可视区。
         var compact=window.matchMedia&&window.matchMedia('(max-width:767px)').matches;
-        el.textContent=hasBase?qualityMetaBase+' / ':'';
-        el.title=(hasBase?tr('目标码率 / 接收码率'):tr('接收码率'))+encoderText+averageText();
+        var adapter=window.ScrcpyGateV2;
+        var video=adapter&&adapter.state&&adapter.state.videoEl;
+        var decoded=watchState==='playing'&&video&&video.readyState>=2&&video.videoWidth&&video.videoHeight
+          ? video.videoWidth+'×'+video.videoHeight : '';
+        var label=qualityMetaBase;
+        if(decoded&&hasBase) {
+          var separator=label.indexOf(' · ');
+          if(separator>=0) label=Math.min(video.videoWidth,video.videoHeight)+'p'+label.slice(separator);
+        }
+        el.textContent=hasBase?label+' / ':'';
+        el.title=(hasBase?tr('目标码率 / 接收码率'):tr('接收码率'))+
+          (decoded?'\n'+tr('实际解码尺寸')+' '+decoded:'')+encoderText+averageText();
         var rate=document.createElement('span');
         rate.className='pill-rate';
         rate.textContent=videoAverage?rateText(measuredMbps)+(compact&&hasBase?'':' Mbps'):'—';
@@ -849,11 +863,9 @@ document.addEventListener('DOMContentLoaded',function(){
           keyboardOn=false;
           if(controlState==='self'){ controlState='unknown'; controlOwner=''; }
         }
-        if(live!==rateShown){
-          rateShown=live;
-          if(!live){ encoderText=''; measuredMbps=0; measuredFps=0; videoAverage=null; }
-          renderQualityMeta();
-        }
+        rateShown=live;
+        if(!live){ encoderText=''; measuredMbps=0; measuredFps=0; videoAverage=null; }
+        renderQualityMeta();
         if(live!==fpsShown){
           fpsShown=live;
           renderQualityFps();
@@ -2810,7 +2822,7 @@ document.addEventListener('DOMContentLoaded',function(){
         var nativeMode=nativeFullscreenElement()===app;
         applyFullscreenState(nativeMode,nativeMode);
       });
-      document.addEventListener('scrcpygate:videosize',function(event){ syncVideoOrientation(event&&event.detail); });
+      document.addEventListener('scrcpygate:videosize',function(event){ syncVideoOrientation(event&&event.detail); renderQualityMeta(); });
       window.addEventListener('orientationchange',function(){ syncVideoOrientation(); syncKeyboardViewport(); applyDockAnchor(); });
       window.addEventListener('resize',function(){ syncVideoOrientation(); applyDockAnchor(); });
 
@@ -3073,13 +3085,16 @@ document.addEventListener('DOMContentLoaded',function(){
       var vpFit='contain';
       var vpApplyPending=false;
       function vpPresetById(id){ for(var i=0;i<vpPresets.length;i++){ if(vpPresets[i].id===id) return vpPresets[i]; } return null; }
-      function vpParamsSpec(){
-        var dims=vpParams.resMode==='custom' ? [vpParams.customW,vpParams.customH] : String(vpParams.resMode).split('x');
-        var edge=Math.max(Number(dims[0]),Number(dims[1]));
+      function vpQualitySpec(width,height,fps,bitrate){
+        var edge=Math.max(Number(width),Number(height));
         var adapter=window.ScrcpyGateV2;
         var resolution=adapter&&typeof adapter.resolutionCapLabel==='function'
           ? tr(adapter.resolutionCapLabel(edge)) : tr('长边上限')+' '+edge+'px';
-        return resolution+' · ≤'+vpParams.fps+'fps · '+vpParams.bitrate+'Mbps';
+        return resolution+' · ≤'+fps+'fps · '+bitrate+'Mbps';
+      }
+      function vpParamsSpec(){
+        var dims=vpParams.resMode==='custom' ? [vpParams.customW,vpParams.customH] : String(vpParams.resMode).split('x');
+        return vpQualitySpec(dims[0],dims[1],vpParams.fps,vpParams.bitrate);
       }
       function vpSyncSeg(seg){
         if(!seg) return;
@@ -3102,7 +3117,7 @@ document.addEventListener('DOMContentLoaded',function(){
         var html=vpPresets.map(function(p){
           var on=p.id===vpSelectedPresetId;
           return '<button class="vp-profile-card'+(on?' active':'')+'" type="button" role="radio" aria-checked="'+(on?'true':'false')+'" data-preset-id="'+escHtml(p.id)+'">'
-            +'<span class="vp-p-main"><span class="vp-p-name">'+escHtml(p.name)+'</span><span class="vp-p-desc">'+escHtml(tr('长边上限')+' '+Math.max(p.width,p.height)+'px · ≤'+p.fps+'fps · '+p.bitrate+'Mbps')+'</span></span>'
+            +'<span class="vp-p-main"><span class="vp-p-name">'+escHtml(p.name)+'</span><span class="vp-p-desc" title="'+escHtml(tr('长边上限')+' '+Math.max(p.width,p.height)+' px')+'">'+escHtml(vpQualitySpec(p.width,p.height,p.fps,p.bitrate))+'</span></span>'
             +'<span class="vp-p-check" aria-hidden="true"><i data-lucide="check"></i></span></button>';
         }).join('');
         vpPresetsBox.innerHTML=html||'<p class="vp-note">'+escHtml(tr('管理员尚未启用任何画质预设'))+'</p>';

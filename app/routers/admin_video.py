@@ -110,9 +110,9 @@ def _viewer_stop_updates(payload: dict, current_settings: dict) -> dict[str, str
         # Legacy clients can only display whole minutes. Timers always use seconds.
         updates["auto_stop_minutes"] = str((int(updates["unwatched_seconds"]) + 59) // 60)
         updates["auto_stop_time"] = updates["auto_stop_minutes"]
-    key = "viewer_grid_idle_enabled"
-    if key in payload:
-        updates[key] = str(_strict_viewer_bool(payload, key, True)[0]).lower()
+    for key in ("viewer_grid_idle_enabled", "viewer_control_renew_enabled", "viewer_focus_enabled"):
+        if key in payload:
+            updates[key] = str(_strict_viewer_bool(payload, key, True)[0]).lower()
     return updates
 
 

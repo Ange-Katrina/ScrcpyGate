@@ -7,6 +7,7 @@ import base64
 import inspect
 import json
 import logging
+import math
 import time
 import uuid
 from dataclasses import dataclass
@@ -207,6 +208,7 @@ class ControlLeaseState:
     verified_until: float = 0.0
     epoch: int = -1
     permission_verified_until: float = 0.0
+    viewer_id: str = ""
     last_input: float | None = None
 
     def mark_verified(self, epoch: int) -> None:
@@ -312,11 +314,38 @@ async def _video_sender(
         )
 
 
-def _remaining_limit(session, policy: dict) -> int:
-    limit = policy.get("max_session_minutes", 0)
-    if limit and session.started_at is not None:
-        return max(1, int(limit * 60 - (time.monotonic() - session.started_at)))
-    return 0
+def _watch_deadline(client: ClientSession) -> float | None:
+    policy = client.watch_policy
+    if policy.get("viewer_focus_enabled"):
+        return None
+    minutes = policy.get("max_session_minutes", 0)
+    if not minutes:
+        return None
+    start = client.watch_since
+    if policy.get("viewer_control_renew_enabled") and client.renewed_at is not None:
+        start = client.renewed_at
+    return start + minutes * 60
+
+
+def _remaining_limit(client: ClientSession) -> int:
+    deadline = _watch_deadline(client)
+    return max(1, math.ceil(deadline - time.monotonic())) if deadline is not None else 0
+
+
+def _renew_control_viewer(session, lease, username, control_id, now):
+    viewer = session.clients.get(lease.viewer_id)
+    if (not viewer or viewer.terminated or viewer.grid_view or viewer.username != username
+            or viewer.linked_control_id != control_id or not viewer.watch_policy.get("viewer_control_renew_enabled")):
+        return
+    deadline = _watch_deadline(viewer)
+    if deadline is None or now >= deadline:
+        return
+    viewer.renewed_at = now
+    # Coalesce drag events and never evict video packets for a clock update.
+    if viewer.last_limit_notice is not None and now - viewer.last_limit_notice < 1:
+        return
+    if not viewer.queue.full() and viewer.push_notice({"type": "viewer_limit", "limit_seconds": _remaining_limit(viewer)}):
+        viewer.last_limit_notice = now
 
 
 async def _video_receiver(
@@ -329,7 +358,8 @@ async def _video_receiver(
     state: _VideoStreamState,
 ) -> None:
     activity = ViewerActivity()
-    policy = await connection_policy(websocket)
+    policy = client.watch_policy or await connection_policy(websocket)
+    client.watch_policy = policy
     next_policy = time.monotonic() + 5
     # Incoming messages must not extend the authorization recheck deadline.
     next_check = time.monotonic() + VIDEO_PERMISSION_RECHECK_SECONDS
@@ -339,8 +369,17 @@ async def _video_receiver(
                 updated = await connection_policy(websocket)
                 if updated != policy:
                     policy = updated
-                    client.push_notice({"type": "viewer_policy", "policy": policy, "limit_seconds": _remaining_limit(session, policy)})
+                    client.watch_policy = policy
+                    client.push_notice({"type": "viewer_policy", "policy": policy, "limit_seconds": _remaining_limit(client)})
+                elif client.renewed_at is not None and client.last_limit_notice != client.renewed_at and not client.queue.full():
+                    if client.push_notice({"type": "viewer_limit", "limit_seconds": _remaining_limit(client)}):
+                        client.last_limit_notice = client.renewed_at
                 next_policy = time.monotonic() + 5
+            deadline = _watch_deadline(client)
+            if deadline is not None and time.monotonic() >= deadline:
+                state.end_reason = "session_limit"
+                await websocket.close(code=4410, reason="session_limit")
+                return
             mode = activity.expired(policy, client.grid_view, time.monotonic())
             if mode:
                 state.end_reason = "viewer_" + mode
@@ -375,10 +414,14 @@ async def _video_receiver(
                     )
                     return
                 next_check = time.monotonic() + VIDEO_PERMISSION_RECHECK_SECONDS
+            wake_at = min(next_policy, next_check)
+            stop_at = activity.focus_deadline(policy) if policy.get("viewer_focus_enabled") else deadline
+            if stop_at is not None:
+                wake_at = min(wake_at, stop_at)
             try:
                 text = await asyncio.wait_for(
                     websocket.receive_text(),
-                    timeout=max(0.001, min(next_policy, next_check) - time.monotonic()),
+                    timeout=max(0.001, wake_at - time.monotonic()),
                 )
             except asyncio.TimeoutError:
                 continue
@@ -392,7 +435,7 @@ async def _video_receiver(
             if activity.expired(policy, client.grid_view, time.monotonic()):
                 continue
             if msg.get("type") == "viewer_activity":
-                activity.update(msg, time.monotonic())
+                activity.update(msg, time.monotonic(), policy)
             elif msg.get("type") == "viewer_end" and msg.get("mode") in ("idle", "blur", "hidden"):
                 state.end_reason = "viewer_" + msg["mode"]
                 await websocket.close(code=4412, reason=state.end_reason)
@@ -503,7 +546,8 @@ async def video_socket(
         public_id = exposed_device_id or device_id
         hello = _video_hello_payload(session, client, public_id)
         hello["policy"] = await connection_policy(websocket)
-        hello["limit_seconds"] = _remaining_limit(session, hello["policy"])
+        client.watch_policy = hello["policy"]
+        hello["limit_seconds"] = _remaining_limit(client)
         await websocket.send_json(hello)
         # 多端投屏记录：晚一步接入的观看端在这里补一条邀请，发起端重连后在这里拿回主导权
         # （前端把「本机会话 id + 角色」存在 localStorage，重连时作为 claim 带上来）。
@@ -602,7 +646,7 @@ async def video_socket(
             if session.last_client_left_at == departed:
                 session.disconnect_delay = delay
                 manager.schedule_disconnect_stop(device_id, session, delay_seconds=delay)
-        if client.linked_control_id and stream_state.end_reason in ("viewer_idle", "viewer_hidden", "viewer_blur"):
+        if client.linked_control_id and stream_state.end_reason in ("viewer_idle", "viewer_hidden", "viewer_blur", "session_limit"):
             await asyncio.to_thread(release_control_lock, device_id, username,
                                     client_id=client.linked_control_id, only_if_owned=True)
         try:
@@ -794,6 +838,8 @@ async def handle_control_text(
         viewer = session.clients.get(str(data.get("id"))) if session else None
         if viewer and viewer.username == user["username"] and not viewer.grid_view:
             viewer.linked_control_id = client_id
+            if lease:
+                lease.viewer_id = viewer.id
         return
     if msg_type in {"acquire_control", "takeover_control"}:
         takeover = msg_type == "takeover_control"
@@ -958,6 +1004,8 @@ async def handle_control_bytes(
     ok = await asyncio.to_thread(session.send_control_for_epoch, payload, epoch)
     if ok and lease:
         lease.last_input = time.monotonic()
+        if lease.viewer_id and payload[0] in (0, 1, 2, 3, 4, 9):
+            _renew_control_viewer(session, lease, user["username"], client_id, lease.last_input)
     if not ok:
         if control_lock_epoch(device_id) != epoch:
             lock = await asyncio.to_thread(storage.get_lock, device_id)

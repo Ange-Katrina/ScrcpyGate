@@ -19,12 +19,24 @@ DEVICE = {"id": "test", "address": "test-serial", "enabled": True}
 
 class CodecChecks(unittest.TestCase):
     def test_probed_limits(self):
-        sizes = {"1920x1080@60": False, "1920x1080@30": True, "1280x720@30": True}
+        sizes = {"1920x1080@60": False, "1080x1920@60": False, "1920x1080@30": True, "1280x720@30": True}
         self.assertEqual(probe.supported_limits({"sizes": sizes}, 1920, 60), (1920, 30))
         sizes["1080x1920@30"] = False
+        self.assertEqual(probe.supported_limits({"sizes": sizes}, 1920, 60), (1920, 30))
+        sizes["1920x1080@30"] = False
         self.assertEqual(probe.supported_limits({"sizes": sizes}, 1920, 60), (1280, 30))
         self.assertEqual(probe.supported_limits(None, 1920, 60), (1920, 60))
         self.assertEqual(probe.supported_limits({"sizes": sizes}, 640, 1), (640, 1))
+
+    def test_asymmetric_and_incomplete_codec_reports(self):
+        for landscape, portrait in ((True, False), (False, True), (False, None)):
+            sizes = {"1920x1080@30": landscape, "1080x1920@30": portrait,
+                     "1280x720@30": True, "720x1280@30": False}
+            for size, fps in ((1920, 30), (1280, 30), (1600, 45), (1920, 0)):
+                self.assertEqual(probe.supported_limits({"sizes": sizes}, size, fps), (size, fps))
+        report = {"sizes": {"1920x1080@30": False, "1080x1920@30": False}}
+        self.assertEqual(probe.supported_limits(report, 1920, 30), (1920, 30))
+        self.assertEqual(probe.supported_limits(report, 1920, 30, retry=True), (960, 24))
 
     def test_grid_and_defaults(self):
         from app.services import domain_helpers as helpers
@@ -210,10 +222,14 @@ class CaptureChecks(unittest.IsolatedAsyncioTestCase):
                 session = runtime.MirrorSession("test", DEVICE["address"], asyncio.get_running_loop())
                 session._wait_for_stream_health = AsyncMock(return_value=True)
                 self.assertTrue(await session.start({"video_bit_rate": 6000000, "max_size": 1920, "max_fps": 60}))
+                self.assertIn("send_frame_meta=true", commands[0])
                 self.assertIn("video_encoder=OMX.example.avc", commands[0])
                 self.assertIn("bitrate-mode=2", commands[0])
                 self.assertIn("video_bit_rate=4000000", commands[-1])
-                self.assertIn("max_size=1280 max_fps=30", commands[-1])
+                self.assertIn("max_size=1920 max_fps=60", commands[0])
+                if fail_first:
+                    self.assertIn("max_size=1280 max_fps=30", commands[-1])
+                    self.assertEqual(session.encoder["size_reason"], "retry")
                 self.assertEqual(session.encoder["limit_source"], "encoder")
                 self.assertEqual(session._video_payload()["video_bit_rate"], 6000000)
                 self.assertEqual(session._video_payload()["encoder"]["bitrate"], 4000000)

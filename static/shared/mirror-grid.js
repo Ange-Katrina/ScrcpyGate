@@ -624,7 +624,8 @@
       if (tile.jmuxer) return true;
       var JMuxer = global.JMuxer;
       if (!JMuxer || !tile.video) return false;
-      var configuredFps = Number(tile.device && tile.device.quality && tile.device.quality.fps);
+      var quality = tile.device && tile.device.quality || {};
+      var configuredFps = Number((quality.encoder && quality.encoder.max_fps) || quality.max_fps || quality.fps);
       var fps = isFinite(configuredFps) && configuredFps > 0 ? Math.max(1, Math.min(60, Math.round(configuredFps))) : 24;
       try {
         tile.jmuxer = new JMuxer({
@@ -632,7 +633,7 @@
           mode: 'video',
           flushingTime: 0,
           clearBuffer: true,
-          maxDelay: 500,
+          maxDelay: Math.max(500, Math.ceil(1000 / fps) + 100),
           fps: fps,
           readFpsFromTrack: true,
           debug: false,
@@ -744,7 +745,7 @@
         // 观看端加入时服务端会先补发一个缓存关键帧，随后直接跳到当前进度，
         // 中间缺失的 P 帧会让解码器输出绿屏。检测到跳号就丢弃到下一个关键帧，
         // 期间保留上一帧画面（服务端因队列丢帧时也会走到这里，语义一致）。
-        var expectedSequence = (tile.lastFedSequence + 1) >>> 0;
+        var expectedSequence = ((tile.lastFedSequence + 1) >>> 0) || 1;
         if (tile.lastFedSequenceSeen && packet.sequence !== expectedSequence) {
           tile.awaitingKeyframe = true;
         }
@@ -874,6 +875,7 @@
             global.ViewerPolicy.limit(tile, message.limit_seconds);
             global.ViewerPolicy.update(message.policy);
           } else if (message.type === 'stream_reset') {
+            if (message.video) tile.device.quality = message.video;
             resetStreamState(tile);
             setState(tile, 'connecting');
           }

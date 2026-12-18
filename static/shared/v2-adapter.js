@@ -688,6 +688,8 @@
       id: video.profile || '',
       encoder: video.encoder || null,
       requestedMbps: Number(video.video_bit_rate) / 1000000,
+      requestedSize: Number(video.max_size),
+      requestedFps: Number(video.max_fps),
       meta: profileLabel(video.encoder && video.encoder.max_size || video.max_size) + ' · ' +
         (video.encoder ? video.encoder.bitrate / 1000000 : bpsToMbps(video.video_bit_rate)) + ' Mbps'
     };
@@ -842,10 +844,15 @@
       fullscreenQuality: prefs.fullscreen_profile || '',
       defaultPreset: defaultPreset,
       unwatched_seconds: viewerStop.unwatched_seconds,
+      viewer_focus_enabled: viewerStop.viewer_focus_enabled,
+      viewer_focus_grace_seconds: viewerStop.viewer_focus_grace_seconds,
+      viewer_focus_timeout_seconds: viewerStop.viewer_focus_timeout_seconds,
+      viewer_focus_reset_seconds: viewerStop.viewer_focus_reset_seconds,
       viewer_idle_minutes: viewerStop.viewer_idle_minutes,
       control_idle_minutes: viewerStop.control_idle_minutes,
       viewer_warning_seconds: viewerStop.viewer_warning_seconds,
       viewer_grid_idle_enabled: viewerStop.viewer_grid_idle_enabled,
+      viewer_control_renew_enabled: viewerStop.viewer_control_renew_enabled,
       disconnect_seconds: viewerStop.disconnect_seconds,
       sessionLimitH: String(sessionValue),
       sessionLimitUnit: sessionUnit,
@@ -1890,12 +1897,11 @@
           lag_s: Math.round(lag * 100) / 100,
           threshold_s: tuning.seekThresholdSeconds
         });
-        // 回跳目标之前的那个 IDR 可能已经被 JMuxer 按 maxDelay 裁掉，直接回跳会让
-        // 解码器一时找不到参考帧（表现为无提示的黑屏）。顺手让服务端立刻补一个
-        // IDR，并把喂包拦到关键帧为止，把黑屏窗口从「等自然关键帧（可达数秒）」
-        // 压到「等这次补帧（实测毫秒级）」。
-        requestFreshKeyframe('latency_seek');
-        try { el.currentTime = Math.max(0, end - tuning.recoverySeconds); } catch (e) {
+        // Seeking within MSE changes playback position, not the incoming
+        // H.264 reference chain. Keep feeding consecutive delta frames.
+        try {
+          el.currentTime = Math.max(el.buffered.start(el.buffered.length - 1), end - tuning.recoverySeconds);
+        } catch (e) {
           state.videoLatencyRecovering = false;
         }
       }
@@ -2033,6 +2039,69 @@
     }, 80);
   }
 
+  // Sample one bounded window per interaction burst. Never record coordinates.
+  var touchProbe = null;
+  function droppedFrames(el) {
+    try {
+      var count = el.getVideoPlaybackQuality().droppedVideoFrames;
+      return Number.isFinite(count) ? count : null;
+    } catch (e) { return null; }
+  }
+
+  function recordTouchCadence() {
+    var el = state.videoEl;
+    if (!el || touchProbe || document.hidden || !videoRecordAllowed() ||
+        typeof el.requestVideoFrameCallback !== 'function') return;
+    var start = performance.now();
+    var droppedStart = droppedFrames(el);
+    var previous = state.rawV2SequenceSeen ? state.rawV2Sequence : null;
+    var stats = { missing_sequences: 0, browser_dropped: null, seeks: 0, fed: 0,
+      received: 0, display_callbacks: 0, receive_gap_ms: 0, display_gap_ms: 0,
+      server_gap_ms: null, cadence: !!(state.jmuxer && state.jmuxer.useServerCadence) };
+    var lastDisplay = start, lastReceive = start, lastServer = 0;
+    var probe = touchProbe = function (packet) {
+      var now = performance.now();
+      stats.received++;
+      if (previous !== null && !packet.discontinuity) {
+        var distance = (packet.sequence - previous) >>> 0;
+        // The publisher wraps 0xffffffff to 1, skipping zero.
+        if (distance && distance < 0x80000000)
+          stats.missing_sequences += Math.max(0, distance - (packet.sequence < previous ? 2 : 1));
+      }
+      previous = packet.sequence;
+      stats.receive_gap_ms = Math.max(stats.receive_gap_ms, Math.round(now - lastReceive));
+      lastReceive = now;
+      if (lastServer && packet.publishedMs >= lastServer)
+        stats.server_gap_ms = Math.max(stats.server_gap_ms || 0, packet.publishedMs - lastServer);
+      lastServer = packet.publishedMs;
+    };
+    probe.stats = stats;
+    function onSeek() { stats.seeks++; }
+    el.addEventListener('seeking', onSeek);
+    function frame() {
+      if (touchProbe !== probe || state.videoEl !== el) return;
+      var now = performance.now();
+      stats.display_callbacks++;
+      if (stats.display_callbacks === 1) stats.first_display_ms = Math.round(now - start);
+      stats.display_gap_ms = Math.max(stats.display_gap_ms, Math.round(now - lastDisplay));
+      lastDisplay = now;
+      el.requestVideoFrameCallback(frame);
+    }
+    window.setTimeout(function () {
+      touchProbe = null;
+      el.removeEventListener('seeking', onSeek);
+      var droppedEnd = droppedFrames(el);
+      if (droppedStart !== null && droppedEnd !== null && droppedEnd >= droppedStart)
+        stats.browser_dropped = droppedEnd - droppedStart;
+      if (state.videoEl === el && !document.hidden && state.watchActive)
+        videoRecord('touch_cadence', 'info', '触控后 2 秒 · 收到 ' + stats.received +
+          ' 帧 · 提交 ' + stats.fed + ' 帧 · 序号缺失 ' + stats.missing_sequences +
+          ' · 浏览器丢帧 ' + (stats.browser_dropped === null ? '—' : stats.browser_dropped) +
+          ' · 跳转 ' + stats.seeks + ' 次', stats);
+    }, 2000);
+    el.requestVideoFrameCallback(frame);
+  }
+
   function ensurePlayer() {
     var JMuxer = window.JMuxer;
     if (!JMuxer) {
@@ -2054,7 +2123,7 @@
     var el = ensureVideoElement();
     if (!el) return false;
     var sessionVideo = state.session && state.session.video ? state.session.video : {};
-    var configuredFps = Number(sessionVideo.max_fps);
+    var configuredFps = Number((sessionVideo.encoder && sessionVideo.encoder.max_fps) || sessionVideo.max_fps);
     var fps = isFinite(configuredFps) && configuredFps > 0
       ? Math.max(1, Math.min(120, Math.round(configuredFps)))
       : 24;
@@ -2105,6 +2174,9 @@
       return false;
     }
     if (state.controlOwnership) bindScrcpyInput(state.deviceId);
+    try {
+      state.jmuxer.useServerCadence = window.sessionStorage.getItem('sg.serverCadence') === '1';
+    } catch (e) { /* Storage may be disabled. Keep the default timing. */ }
     return true;
   }
 
@@ -2353,10 +2425,15 @@
         ? minutes : fallback;
     };
     var settings = {
+      viewer_focus_enabled: boolValue(value('viewer_focus_enabled', false), false),
+      viewer_focus_grace_seconds: Number(value('viewer_focus_grace_seconds', 30)),
+      viewer_focus_timeout_seconds: Number(value('viewer_focus_timeout_seconds', 300)),
+      viewer_focus_reset_seconds: Number(value('viewer_focus_reset_seconds', 10)),
       viewer_idle_minutes: Number(value('viewer_idle_minutes', 0)),
       control_idle_minutes: Number(value('control_idle_minutes', 0)),
       viewer_warning_seconds: Number(value('viewer_warning_seconds', 60)),
       viewer_grid_idle_enabled: boolValue(value('viewer_grid_idle_enabled', true), true),
+      viewer_control_renew_enabled: boolValue(value('viewer_control_renew_enabled', true), true),
       disconnect_seconds: Number(value('disconnect_seconds', 15)),
       unwatched_seconds: Number(value('unwatched_seconds', 30)),
       viewer_hidden_stop_enabled: boolValue(value('viewer_hidden_stop_enabled', VIEWER_STOP_DEFAULTS.viewer_hidden_stop_enabled), true),
@@ -2631,6 +2708,8 @@
           resetRawV2State(false);
           destroyPlayer();
           if (wasVisible) emitVideoLifecycle('scrcpygate:videodrop');
+        } else if (msg.type === 'viewer_limit') {
+          window.ViewerPolicy.limit('single', msg.limit_seconds);
         } else if (msg.type === 'viewer_policy') {
           window.ViewerPolicy.limit('single', msg.limit_seconds);
           adoptViewerStopSettings(msg.policy);
@@ -2697,6 +2776,7 @@
       try {
         var packet = parseRawV2Packet(bytes);
         if (!acceptRawV2Packet(packet)) return;
+        if (touchProbe) touchProbe(packet);
         noteVideoBytes(packet.payload.byteLength);
         // 原始层：每个 Raw v2 包的包头（序号/类型/长度/代数/帧间隔），不含像素数据。
         // 派生事件只记「异常」，这里把每一帧的元数据都留下，便于对齐服务端日志与
@@ -2720,8 +2800,8 @@
         // 此时继续喂 P 帧会让解码器找不到参考帧而输出黑/绿屏；重建后的新解码器
         // 更是必须从关键帧开始。命中时保持当前画面不变，并按需向服务端要一个新
         // 关键帧（服务端会立刻让设备补一个 IDR，通常几十毫秒）。
-        if (state.rawV2KeyframeSeen && !packet.keyframe) {
-          var expectedSequence = (state.rawV2LastFedSequence + 1) >>> 0;
+        if (state.rawV2KeyframeSeen && !state.rawV2AwaitingKeyframe && !packet.keyframe) {
+          var expectedSequence = ((state.rawV2LastFedSequence + 1) >>> 0) || 1;
           if (state.rawV2LastFedSequenceSeen && packet.sequence !== expectedSequence) {
             state.rawV2AwaitingKeyframe = true;
             videoRecord('gap', 'warn', '画面跳号，丢弃到下一关键帧', {
@@ -2751,14 +2831,16 @@
           }
           emitVideoLifecycle('scrcpygate:videokeyframe');
         }
-        state.rawV2LastFedSequence = packet.sequence;
-        state.rawV2LastFedSequenceSeen = true;
         try {
           if (packet.keyframe) scheduleVideoFrameReveal(state.videoEl);
           if (sharedRawV2 && sharedRawV2.feedAccessUnit) sharedRawV2.feedAccessUnit(state.jmuxer, state.videoEl, packet);
           else state.jmuxer.feed({ video: packet.payload, duration: 0, isLastVideoFrameComplete: true });
+          state.rawV2LastFedSequence = packet.sequence;
+          state.rawV2LastFedSequenceSeen = true;
+          if (touchProbe) touchProbe.stats.fed++;
           state.jmuxerFeedCount = (state.jmuxerFeedCount || 0) + 1;
         } catch (e) {
+          requestFreshKeyframe('feed_failed');
           rawRecord('player', 'feed_failed', { error: String((e && e.message) || e), sequence: packet.sequence });
         }
       } catch (e) {
@@ -4026,8 +4108,14 @@
         // Give a pending move a chance before the next important event, but
         // never delay the key, text, touch-down, or touch-up packet itself.
         flushPendingControlMove();
+        // A backpressured move must never be replayed after UP or a new DOWN.
+        if (bytes && bytes[0] === 2) state.pendingControlMove = null;
+        if (!state.controlOwnership || state.controlSocket !== socket) return false;
         try {
           socket.send(data);
+          if (bytes && bytes[0] === 2 && bytes[1] === 0) {
+            try { recordTouchCadence(); } catch (ignored) {}
+          }
           return true;
         } catch (e) {
           setControlOwnership(false);
@@ -4801,7 +4889,7 @@
     }
     var uqKeys = ['default_preset', 'default_preset_id', 'video_default_preset', 'enabled_presets', 'bandwidth_preset', 'bandwidth_profile', 'bandwidth_profile_id', 'max_size_limit'];
     uqKeys.forEach(function (k) { if (body[k] !== undefined) adminUpdates[k] = body[k]; });
-    ['viewer_idle_minutes', 'control_idle_minutes', 'viewer_warning_seconds', 'viewer_grid_idle_enabled', 'disconnect_seconds', 'unwatched_seconds', 'viewer_hidden_stop_enabled', 'viewer_hidden_stop_minutes', 'viewer_blur_stop_enabled', 'viewer_blur_stop_minutes', 'viewer_stop_settings_synced'].forEach(function (k) {
+    ['viewer_focus_enabled', 'viewer_focus_grace_seconds', 'viewer_focus_timeout_seconds', 'viewer_focus_reset_seconds', 'viewer_idle_minutes', 'control_idle_minutes', 'viewer_warning_seconds', 'viewer_grid_idle_enabled', 'viewer_control_renew_enabled', 'disconnect_seconds', 'unwatched_seconds', 'viewer_hidden_stop_enabled', 'viewer_hidden_stop_minutes', 'viewer_blur_stop_enabled', 'viewer_blur_stop_minutes', 'viewer_stop_settings_synced'].forEach(function (k) {
       if (body[k] !== undefined) adminUpdates[k] = body[k];
     });
     if (body.viewerHiddenStopEnabled !== undefined) adminUpdates.viewer_hidden_stop_enabled = body.viewerHiddenStopEnabled;

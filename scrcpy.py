@@ -419,7 +419,7 @@ class Scrcpy:
         if self.encoder_name:
             server_cmd += f" video_encoder={self.encoder_name}"
         if self.stream_mode == "raw":
-            server_cmd += " send_device_meta=false send_frame_meta=false send_codec_meta=false"
+            server_cmd += " send_device_meta=false send_frame_meta=true send_codec_meta=false"
         if self.max_size > 0:
             server_cmd += f" max_size={self.max_size}"
         if self.max_fps > 0:

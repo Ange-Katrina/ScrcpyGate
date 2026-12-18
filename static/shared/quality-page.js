@@ -42,7 +42,8 @@
       function clone(o) { return JSON.parse(JSON.stringify(o)); }
 
       var baseline = defaultParams();
-      var policyFields = ['viewer_idle_minutes','control_idle_minutes','viewer_warning_seconds','viewer_grid_idle_enabled','disconnect_seconds','unwatched_seconds'];
+      var focusFields = ['viewer_focus_enabled', 'viewer_focus_grace_seconds', 'viewer_focus_timeout_seconds', 'viewer_focus_reset_seconds'];
+      var policyFields = focusFields.concat(['viewer_idle_minutes','control_idle_minutes','viewer_warning_seconds','viewer_grid_idle_enabled','viewer_control_renew_enabled','disconnect_seconds','unwatched_seconds']);
       var current = defaultParams();
        var selectedPresetId = null;
       // 卡片上"选中预览"的预设：只影响高亮与徽标，不改表单、不进待保存变更。
@@ -667,7 +668,19 @@
           if(input.type==='checkbox') input.checked=current[key];
           else input.value=current[key];
         });
+        syncFocusRows();
         syncEmergencyReadonly();
+      }
+
+      function syncFocusRows() {
+        var enabled = !!current.viewer_focus_enabled;
+        focusFields.slice(1).forEach(function (key) {
+          $('row-'+key).hidden = !enabled;
+        });
+        ['viewer_idle_minutes','viewer_grid_idle_enabled','viewer-hidden-stop','viewer-blur-stop',
+          'session-limit','viewer_control_renew_enabled'].forEach(function (key) {
+          $('row-'+key).hidden = enabled;
+        });
       }
 
       function syncModeCards() {
@@ -962,6 +975,7 @@
         policyFields.forEach(function (key) {
           $(key).addEventListener('input', function () {
             current[key]=this.type==='checkbox'?this.checked:this.valueAsNumber;
+            if (key==='viewer_focus_enabled') syncFocusRows();
             onManualEdit();
           });
         });
