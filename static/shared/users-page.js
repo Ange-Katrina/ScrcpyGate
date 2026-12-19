@@ -263,9 +263,9 @@
         return '<article class="user-row user-card" role="listitem" data-id="' + esc(u.id) + '">' +
           '<button class="user-card-main" type="button" data-act="details" aria-haspopup="dialog">' +
           '<span class="user-cell"><span class="user-avatar">' + esc(avatarLetter(u.name)) + '</span><span class="user-card-identity"><strong class="user-name">' + esc(u.username) + '</strong></span></span>' +
-          '<span class="user-card-badges"><span class="role-chip ' + (u.role === 'admin' ? 'admin' : 'user') + '">' + (u.role === 'admin' ? '管理员' : '普通用户') + '</span><span class="status-chip ' + esc(u.status) + '"><span class="mini-dot"></span>' + esc(statusLabel(u.status)) + '</span>' + remainingChip(u) + '</span>' +
+          '</button><span class="user-card-info"><span class="user-card-badges"><span class="role-chip ' + (u.role === 'admin' ? 'admin' : 'user') + '">' + (u.role === 'admin' ? '管理员' : '普通用户') + '</span><span class="status-chip ' + esc(u.status) + '"><span class="mini-dot"></span>' + esc(statusLabel(u.status)) + '</span>' + remainingChip(u) + '</span>' +
           '<span class="user-resources"><span><i data-lucide="smartphone"></i>设备</span><strong>' + esc(resources[0]) + '</strong><span><i data-lucide="bot"></i>ALAS</span><strong>' + esc(resources[1]) + '</strong></span>' +
-          '</button><button class="user-edit-icon" type="button" data-act="edit" aria-haspopup="dialog" aria-label="编辑用户与权限" title="编辑用户与权限"><i data-lucide="pencil"></i></button></article>';
+          '</span><button class="user-edit-icon" type="button" data-act="edit" aria-haspopup="dialog" aria-label="编辑用户与权限" title="编辑用户与权限"><i data-lucide="pencil"></i></button></article>';
       }
       var detailUserId = null;
       function openUserDetails(u) {
@@ -297,7 +297,7 @@
           '<section class="user-detail-block"><h4>设备与配置</h4><dl class="user-detail-associations">' +
             '<div><dt>设备权限</dt><dd>' + devices + '</dd></div>' +
             '<div><dt>ALAS 配置</dt><dd>' + configs + '</dd></div></dl></section>' +
-          '<details class="user-detail-section"><summary>最近投屏记录<i data-lucide="chevron-down" aria-hidden="true"></i></summary><div class="user-detail-history">' + watchHistoryHtml(u, false) + '</div></details>' +
+          '<details class="user-detail-section"><summary>最近投屏记录<i data-lucide="chevron-down" aria-hidden="true"></i></summary><div class="user-detail-history">' + watchHistoryHtml(u) + '</div></details>' +
           '<details class="user-detail-section" data-login-history><summary>登录记录<i data-lucide="chevron-down" aria-hidden="true"></i></summary><div class="user-detail-history" data-login-history-list role="status">展开后加载最近登录记录</div></details>' +
           '<p class="activity-scope-note">时间按浏览器本地时区显示；多端观看与重连分别计入投屏次数。</p>';
         var remove = document.getElementById('user-details-delete');
@@ -914,10 +914,6 @@
       function openEditModal(u) {
         editTarget = u;
         initializePermissions(u);
-        var editForm = document.getElementById('edit-form');
-        ['perm-devices', 'perm-configs'].forEach(function (id) {
-          editForm.insertBefore(document.getElementById(id).closest('.perm-section'), document.getElementById('edit-alas-details'));
-        });
         renderPermDevices();
         renderPermConfigs();
         document.getElementById('edit-username').textContent = u.username;
@@ -952,7 +948,7 @@
         var u = editTarget;
         if (!u) return;
         if (document.getElementById('edit-save').disabled) return;
-        if (perm.batch) exitBatch(true);
+        if (perm.batchSnapshot) exitBatch(true);
         var r = document.getElementById('edit-role').value;
         var e = expiryValue('edit-expiry');
         var permanent = expiryIsPermanent('edit-expiry');
@@ -986,13 +982,18 @@
         }
         if (permissionError) { ok = false; var details = document.getElementById('edit-alas-details'); if (details) details.open = true; }
         if (!ok) { showToast('保存失败，请检查表单填写', 'error'); return; }
+        if (u.enabled !== false && !enabled) {
+          var warning = document.documentElement.lang.startsWith('en') ? 'Disable account ' + u.username + '?' : '确认停用账户「' + u.username + '」？';
+          if (!window.confirm(warning)) return;
+        }
+        var grants = r !== 'admin' && u.role !== 'admin' ? permissionSnapshot() : null;
         var btn = document.getElementById('edit-save'); btn.disabled = true;
         window.ScrcpyGateApi.configured('users.update', { params: { id: u.id }, method: 'PUT', body: { role: r, qq: qq, expiry: e, enabled: enabled, alasVisible: document.getElementById('edit-alas-visible').checked } }).then(function (updated) {
-          var permissionWrite = r !== 'admin' && u.role !== 'admin' && perm.changes.length ? writePermissions(u) : Promise.resolve();
+          var permissionWrite = grants && grants.changed ? writePermissions(u, grants) : Promise.resolve();
           return permissionWrite.then(function (permissions) {
-            var current = r !== 'admin' && u.role !== 'admin' ? Object.assign({}, u, {
-              deviceIds: Array.from(perm.deviceIds), configIds: Array.from(perm.configIds),
-              configs: u.configs.filter(function (config) { return perm.configIds.has(config.id); })
+            var current = grants ? Object.assign({}, u, {
+              deviceIds: grants.devicePermissions.map(function (entry) { return entry.deviceId; }), configIds: grants.configIds,
+              configs: u.configs.filter(function (config) { return grants.configIds.includes(config.id); })
             }) : u;
             return saveEditedAlasRelation(current, alasRelation).then(function (relation) {
               var warning = permissions && (permissions.push_cleanup || permissions.push_setup);
@@ -1066,12 +1067,10 @@
         window.ScrcpyGateApi.configured('users.reset-password', { params: { id: target && target.id }, method: 'POST', body: { password: p, current_password: current, forcePasswordChange: force } }).then(function () { closeModal('modal-reset-password'); showToast('密码已重置', 'success'); }).catch(function (error) { showToast(apiError(error), 'error'); }).finally(function () { btn.disabled = false; });
       }
 
-      /* ---------- Permission dialog ---------- */
-      var perm = { user: null, deviceIds: null, controlIds: null, configIds: null, devSnapshot: null, controlSnapshot: null, cfgSnapshot: null, changes: [], batch: false, batchSnapshot: null };
+      /* ---------- Permissions in the user editor ---------- */
+      var perm = {};
       function initializePermissions(u) {
-        perm.user = u;
-        perm.changes = [];
-        perm.batch = false;
+        perm.batchSnapshot = null;
         if (u.role === 'admin') {
           perm.deviceIds = null; perm.controlIds = null; perm.configIds = null;
           perm.devSnapshot = null; perm.controlSnapshot = null; perm.cfgSnapshot = null;
@@ -1084,65 +1083,24 @@
           perm.cfgSnapshot = new Set(u.configIds || []);
         }
       }
-      function openPermModal(u) {
-        initializePermissions(u);
-        renderPerm();
-        window.ScrcpyGateUi.modal.open('modal-permissions', {
-          initialFocus: '#perm-close', onEscape: cancelPerm
-        });
-        var body = document.getElementById('perm-body');
-        if (body) { body.scrollTop = 0; }
-      }
-      function closePermModal() {
-        window.ScrcpyGateUi.modal.close('modal-permissions');
-      }
-      function renderWatchHistory() {
-        var u = perm.user;
-        var stats = (u && u.watchStats) || {};
-        var count = document.getElementById('watch-session-count');
-        var total = document.getElementById('watch-total');
-        var list = document.getElementById('watch-history-list');
-        if (!count || !total || !list) return;
-        count.textContent = Number(stats.sessionCount || 0);
-        total.textContent = '总时长 ' + formatWatchDuration(stats.totalDurationMs);
-        list.innerHTML = watchHistoryHtml(u);
-        if (window.lucide) lucide.createIcons();
-      }
-      function watchHistoryHtml(u, showDeviceName) {
+      function watchHistoryHtml(u) {
         var history = (u && Array.isArray(u.watchHistory)) ? u.watchHistory : [];
         if (!history.length) return '<div class="watch-empty"><i data-lucide="clock-3"></i><span>暂无观看记录</span></div>';
         return history.map(function (item) {
           var range = formatWatchAt(item.startedAtMs) + ' - ' + (item.active ? '现在' : formatWatchAt(item.endedAtMs));
           return '<div class="watch-history-item">'
-            + '<div class="watch-history-main">' + (showDeviceName === false ? '' : '<strong>' + esc(item.deviceName || '未知设备') + '</strong>') + '<span>' + esc(range) + '</span></div>'
+            + '<div class="watch-history-main"><span>' + esc(range) + '</span></div>'
             + '<div class="watch-history-meta"><b>' + esc(formatWatchDuration(item.durationMs)) + '</b><small>' + esc(watchReasonLabel(item.endReason, item.active)) + '</small></div>'
             + '</div>';
         }).join('');
       }
-      function renderPerm() {
-        var u = perm.user;
-        if (!u) return;
-        document.getElementById('perm-avatar').textContent = avatarLetter(u.name);
-        document.getElementById('perm-name').textContent = u.name;
-        var handle = document.getElementById('perm-handle');
-        handle.textContent = '@' + u.username;
-        handle.hidden = u.name === u.username;
-        var rc = document.getElementById('perm-role');
-        rc.className = 'role-chip ' + (u.role === 'admin' ? 'admin' : 'user');
-        rc.textContent = u.role === 'admin' ? '管理员' : '普通用户';
-        renderPermDevices();
-        renderPermConfigs();
-        renderWatchHistory();
-        renderPermChanges();
-        var saveBtn = document.getElementById('perm-save');
-        if (saveBtn) { saveBtn.classList.toggle('save-ready', perm.changes.length > 0); }
-      }
       function renderPermDevices() {
-        var u = perm.user;
+        var u = editTarget;
         var actions = document.getElementById('perm-device-actions');
         var batchBar = document.getElementById('perm-device-batch');
         var box = document.getElementById('perm-devices');
         var count = document.getElementById('perm-device-count');
+        batchBar.hidden = !perm.batchSnapshot;
         if (u.role === 'admin') {
           if (actions) { actions.innerHTML = ''; }
           if (batchBar) { batchBar.innerHTML = ''; }
@@ -1152,7 +1110,7 @@
           return;
         }
         count.textContent = perm.deviceIds.size;
-        if (perm.batch) {
+        if (perm.batchSnapshot) {
           if (actions) { actions.innerHTML = ''; }
           batchBar.innerHTML = '<span>批量选择已授权设备</span><button class="batch-btn" type="button" id="batch-all">全选</button><button class="batch-btn" type="button" id="batch-invert">反选</button><button class="batch-btn apply" type="button" id="batch-apply">应用批量设置</button><button class="batch-btn" type="button" id="batch-cancel">取消</button>';
         } else {
@@ -1160,18 +1118,18 @@
           batchBar.innerHTML = '';
         }
         var html = '';
-        var ids = Array.from(perm.deviceIds);
+        var ids = Array.from(perm.batchSnapshot || perm.deviceIds);
         if (!ids.length) { html += '<div class="perm-empty">该用户暂未绑定设备</div>'; }
         ids.forEach(function (id) {
           var d = deviceById(id);
           if (!d) return;
           var st = catalogStatusChip(d.status, false, d.connectionLabel);
-          var permissions = perm.batch ? '' : '<div class="perm-item-permissions">'
+          var permissions = perm.batchSnapshot ? '' : '<div class="perm-item-permissions">'
             + '<label class="permission-switch"><span>观看</span><input type="checkbox" class="sg-switch-input" data-perm-view="' + esc(d.id) + '" checked></label>'
             + '<label class="permission-switch dependent"><span>控制</span><input type="checkbox" class="sg-switch-input" data-perm-control="' + esc(d.id) + '"' + (perm.controlIds.has(d.id) ? ' checked' : '') + '></label>'
             + '</div>';
-          var action = perm.batch
-            ? '<input class="perm-item-check" type="checkbox" data-batch-dev="' + esc(d.id) + '"' + (perm.deviceIds.has(d.id) ? ' checked' : '') + '>'
+          var action = perm.batchSnapshot
+            ? '<input class="perm-item-check" type="checkbox" aria-label="' + esc(d.name) + '" data-batch-dev="' + esc(d.id) + '"' + (perm.deviceIds.has(d.id) ? ' checked' : '') + '>'
             : '<button class="perm-item-remove" type="button" data-remove-dev="' + esc(d.id) + '" title="移除设备权限"><i data-lucide="x"></i>移除</button>';
           html += '<div class="perm-item"><span class="perm-item-glyph"><i data-lucide="smartphone"></i></span><div class="perm-item-copy"><span class="perm-item-name">' + esc(d.name) + '</span><span class="perm-item-sub">' + (perm.controlIds.has(d.id) ? '观看与控制' : '仅观看') + '</span></div>' + st + permissions + action + '</div>';
         });
@@ -1179,7 +1137,7 @@
         if (window.lucide) { lucide.createIcons(); }
       }
       function renderPermConfigs() {
-        var u = perm.user;
+        var u = editTarget;
         var actions = document.getElementById('perm-cfg-actions');
         var box = document.getElementById('perm-configs');
         var count = document.getElementById('perm-cfg-count');
@@ -1204,42 +1162,16 @@
         box.innerHTML = html;
         if (window.lucide) { lucide.createIcons(); }
       }
-      function pushChange(op, kind, label) {
-        perm.changes.push({ op: op, kind: kind, label: label });
-        renderPermChanges();
-        var saveBtn = document.getElementById('perm-save');
-        if (saveBtn) { saveBtn.classList.toggle('save-ready', perm.changes.length > 0); }
-      }
-      function renderPermChanges() {
-        var list = document.getElementById('perm-changes');
-        var empty = document.getElementById('perm-changes-empty');
-        if (!list || !empty) return;
-        if (!perm.changes.length) {
-          list.innerHTML = '';
-          empty.style.display = 'block';
-          return;
-        }
-        empty.style.display = 'none';
-        var html = '';
-        perm.changes.forEach(function (ch) {
-          var cls = ch.op === '+' ? 'add' : 'remove';
-          var sym = ch.op === '+' ? '+' : '−';
-          html += '<div class="change-item ' + cls + '"><span class="op">' + sym + '</span><span class="txt">' + esc(ch.label) + '</span><span class="kind">' + (ch.kind === 'device' ? '设备' : '配置') + '</span></div>';
-        });
-        list.innerHTML = html;
-      }
       function removeDevice(id) {
         if (perm.deviceIds.has(id)) {
           perm.deviceIds.delete(id);
           perm.controlIds.delete(id);
-          pushChange('-', 'device', deviceById(id).name);
         }
         renderPermDevices();
       }
       function setDeviceControl(id, enabled) {
         if (!perm.deviceIds.has(id)) return;
         if (enabled) perm.controlIds.add(id); else perm.controlIds.delete(id);
-        pushChange(enabled ? '+' : '-', 'device', deviceById(id).name + ' 控制权限');
         renderPermDevices();
       }
       function removeConfig(id) {
@@ -1250,28 +1182,22 @@
             document.getElementById('edit-alas-device').value = '';
             syncAlasSummary('edit');
           }
-          pushChange('-', 'config', configById(id).name);
         }
         renderPermConfigs();
       }
       function enterBatch() {
-        perm.batch = true;
         perm.batchSnapshot = new Set(perm.deviceIds);
-        renderPerm();
+        renderPermDevices();
       }
       function exitBatch(apply) {
-        if (!perm.batch) return;
+        if (!perm.batchSnapshot) return;
         if (apply) {
-          var prev = perm.batchSnapshot, cur = perm.deviceIds;
-          prev.forEach(function (id) { if (!cur.has(id)) { pushChange('-', 'device', deviceById(id).name); } });
-          cur.forEach(function (id) { if (!prev.has(id)) { pushChange('+', 'device', deviceById(id).name); } });
-          Array.from(perm.controlIds).forEach(function (id) { if (!cur.has(id)) perm.controlIds.delete(id); });
+          perm.controlIds.forEach(function (id) { if (!perm.deviceIds.has(id)) perm.controlIds.delete(id); });
         } else {
-          perm.deviceIds = new Set(perm.batchSnapshot);
+          perm.deviceIds = perm.batchSnapshot;
         }
-        perm.batch = false;
         perm.batchSnapshot = null;
-        renderPerm();
+        renderPermDevices();
       }
       function batchSelectAll() { perm.deviceIds = new Set(perm.batchSnapshot); renderPermDevices(); }
       function batchInvert() {
@@ -1280,13 +1206,16 @@
         perm.deviceIds = next;
         renderPermDevices();
       }
+      function syncPicker(list, buttonId) {
+        function update() { document.getElementById(buttonId).disabled = !list.querySelector('input:checked'); }
+        list.onchange = update;
+        update();
+      }
       function openDevicePicker() {
         var list = document.getElementById('device-pick-list');
         var html = '';
-        var available = 0;
         DEVICE_POOL.forEach(function (d) {
           if (perm.deviceIds.has(d.id)) return;
-          available++;
           var st = catalogStatusChip(d.status, false, d.connectionLabel);
           html += '<label class="pick-item"><input type="checkbox" value="' + esc(d.id) + '" data-pick-dev><span class="perm-item-glyph"><i data-lucide="smartphone"></i></span><span class="perm-item-copy"><span class="perm-item-name">' + esc(d.name) + '</span><span class="perm-item-sub">' + esc(d.model) + '</span></span>' + st + '</label>';
         });
@@ -1294,6 +1223,7 @@
           ? '<div class="perm-empty">所有设备均已添加到该用户</div>'
           : '<div class="perm-empty">系统暂无设备，请先在设备管理中新增设备</div>');
         if (window.lucide) { lucide.createIcons(); }
+        syncPicker(list, 'device-pick-confirm');
         openModal('modal-device-picker');
       }
       function confirmDevicePicker() {
@@ -1304,7 +1234,6 @@
           if (!perm.deviceIds.has(id)) {
             perm.deviceIds.add(id);
             perm.controlIds.delete(id);
-            pushChange('+', 'device', deviceById(id).name);
             added++;
           }
         });
@@ -1314,15 +1243,14 @@
       function openConfigPicker() {
         var list = document.getElementById('config-pick-list');
         var html = '';
-        var available = 0;
         ALAS_POOL.forEach(function (c) {
           if (perm.configIds.has(c.id)) return;
-          available++;
           var st = catalogStatusChip(c.status, true);
           html += '<label class="pick-item"><input type="checkbox" value="' + esc(c.id) + '" data-pick-cfg><span class="perm-item-glyph"><i data-lucide="bot"></i></span><span class="perm-item-copy"><span class="perm-item-name">' + esc(c.name) + '</span><span class="perm-item-sub">ALAS 配置</span></span>' + st + '</label>';
         });
         list.innerHTML = html || '<div class="perm-empty">没有可添加的配置</div>';
         if (window.lucide) { lucide.createIcons(); }
+        syncPicker(list, 'config-pick-confirm');
         openModal('modal-config-picker');
       }
       function confirmConfigPicker() {
@@ -1332,46 +1260,33 @@
         picked.forEach(function (id) {
           if (!perm.configIds.has(id)) {
             perm.configIds.add(id);
-            pushChange('+', 'config', configById(id).name);
             added++;
           }
         });
         if (added) { renderPermConfigs(); }
         closeModal('modal-config-picker');
       }
-      function cancelPerm() {
-        if (perm.user && perm.user.role !== 'admin' && perm.devSnapshot) {
-          perm.deviceIds = new Set(perm.devSnapshot);
-          perm.controlIds = new Set(perm.controlSnapshot);
-          perm.configIds = new Set(perm.cfgSnapshot);
+      function permissionSnapshot() {
+        function changed(selected, original) {
+          return selected.size !== original.size || Array.from(selected).some(function (id) { return !original.has(id); });
         }
-        perm.changes = [];
-        perm.batch = false;
-        perm.batchSnapshot = null;
-        closePermModal();
-      }
-      function writePermissions(u) {
-        return window.ScrcpyGateApi.configured('users.permissions', { params: { id: u.id }, method: 'PUT', body: {
-          devicePermissions: u.role === 'admin' ? null : Array.from(perm.deviceIds).map(function (deviceId) {
+        return {
+          changed: changed(perm.deviceIds, perm.devSnapshot) || changed(perm.controlIds, perm.controlSnapshot) ||
+            changed(perm.configIds, perm.cfgSnapshot),
+          devicePermissions: Array.from(perm.deviceIds).map(function (deviceId) {
             return { deviceId: deviceId, canView: true, canControl: perm.controlIds.has(deviceId) };
           }),
-          configIds: u.role === 'admin' ? null : Array.from(perm.configIds),
-          /* The opening snapshot preserves grants added while this dialog is open. */
-          deviceIdsBaseline: u.role === 'admin' || !perm.devSnapshot ? null : Array.from(perm.devSnapshot),
-          configIdsBaseline: u.role === 'admin' || !perm.cfgSnapshot ? null : Array.from(perm.cfgSnapshot)
-        } });
+          configIds: Array.from(perm.configIds),
+          deviceIdsBaseline: Array.from(perm.devSnapshot),
+          configIdsBaseline: Array.from(perm.cfgSnapshot)
+        };
       }
-      function savePerm() {
-        var u = perm.user;
-        if (!u || !perm.changes.length) return;
-        var btn = document.getElementById('perm-save'); btn.disabled = true;
-        writePermissions(u).then(function (result) { closePermModal(); return loadUsers().then(function () { return result; }); }).then(function (result) {
-          var pushSetup = result && result.push_setup;
-          var cleanup = result && result.push_cleanup;
-          var warning = (pushSetup && (pushSetup.status === 'error' || pushSetup.reason === 'manual_config_preserved')) ||
-            (cleanup && (cleanup.status === 'error' || cleanup.reason === 'manual_config_preserved'));
-          showToast(warning ? '权限已保存，ALAS 推送未自动写入' : '权限变更已保存', warning ? 'info' : 'success');
-        }).catch(function (error) { showToast(apiError(error), 'error'); }).finally(function () { btn.disabled = false; });
+      function writePermissions(u, grants) {
+        // Preserve grants added elsewhere while the editor was open.
+        return window.ScrcpyGateApi.configured('users.permissions', { params: { id: u.id }, method: 'PUT', body: {
+          devicePermissions: grants.devicePermissions, configIds: grants.configIds,
+          deviceIdsBaseline: grants.deviceIdsBaseline, configIdsBaseline: grants.configIdsBaseline
+        } });
       }
 
       /* ---------- 事件绑定 ---------- */
@@ -1413,9 +1328,6 @@
       document.getElementById('reset-save').addEventListener('click', submitReset);
       document.getElementById('device-pick-confirm').addEventListener('click', confirmDevicePicker);
       document.getElementById('config-pick-confirm').addEventListener('click', confirmConfigPicker);
-      document.getElementById('perm-save').addEventListener('click', savePerm);
-      document.getElementById('perm-cancel').addEventListener('click', cancelPerm);
-      document.getElementById('perm-close').addEventListener('click', cancelPerm);
 
       ['add-form', 'edit-form', 'reset-form'].forEach(function (id) {
         var f = document.getElementById(id);
@@ -1438,8 +1350,7 @@
       document.querySelectorAll('.modal-mask').forEach(function (m) {
         m.addEventListener('click', function (e) {
           if (e.target !== m) return;
-          if (m.id === 'modal-permissions') cancelPerm();
-          else closeModal(m.id);
+          closeModal(m.id);
         });
       });
 
@@ -1500,9 +1411,6 @@
         var act = btn ? btn.getAttribute('data-act') : 'details';
         if (act === 'details') { openUserDetails(u); }
         else if (act === 'edit') { openEditModal(u); }
-        else if (act === 'reset') { openResetModal(u); }
-        else if (act === 'perm') { openEditModal(u); }
-        else if (act === 'del') { openDeleteModal(u); }
       });
       document.getElementById('edit-form').addEventListener('click', function (e) {
         var rd = e.target.closest('[data-remove-dev]');
@@ -1527,7 +1435,10 @@
           if (item) { item.classList.toggle('checked', t.checked); }
         }
         if (t.matches('[data-batch-dev]')) {
-          if (t.checked) { perm.deviceIds.add(t.value); } else { perm.deviceIds.delete(t.value); }
+          var deviceId = t.getAttribute('data-batch-dev');
+          if (!perm.batchSnapshot || !perm.batchSnapshot.has(deviceId)) return;
+          if (t.checked) perm.deviceIds.add(deviceId); else perm.deviceIds.delete(deviceId);
+          document.getElementById('perm-device-count').textContent = perm.deviceIds.size;
         }
         if (t.matches('[data-perm-view]') && !t.checked) {
           removeDevice(t.getAttribute('data-perm-view'));

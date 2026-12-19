@@ -1008,6 +1008,7 @@ html, body { margin:0; height:100%; }
     .dev-fact { min-height:86px; padding:16px; background:var(--admin-surface); }
     .dev-fact span { display:block; margin-bottom:9px; color:var(--admin-faint); font-size:11px; }
     .dev-fact strong { display:block; font-size:14px; font-weight:650; color:var(--admin-text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; line-height:1.35; }
+    #devFactRate { white-space:normal; text-wrap:balance; overflow-wrap:anywhere; }
     .dev-fact strong.ok { color:var(--admin-success); }
     .dev-fact strong.warn { color:var(--trend-warn); }
     .dev-fact strong.err { color:var(--btn-cut); }

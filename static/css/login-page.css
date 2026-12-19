@@ -581,3 +581,6 @@ body:has(.login-card) { background: var(--carbon-mid); }
   .login-pow-button { padding:12px; gap:8px; min-height:54px; }
   .login-lock-countdown { font-size:16px; }
 }
+
+#login-form .login-field-group { grid-template-columns:minmax(0,1fr); min-width:0; }
+#login-form .login-field, #login-form .login-field input { min-width:0; }

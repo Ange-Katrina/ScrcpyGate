@@ -745,7 +745,9 @@
      <p class="sec-hint" id="geo-database-note"></p>
      <div id="geo-database-inventory" class="geo-inventory" aria-label="已安装地区库" data-i18n-skip></div>
      <p id="geo-delete-status" class="guard-status" role="status"></p>
-     <section class="geo-import-section" aria-labelledby="geo-import-title">
+     <details class="sec-disclosure" data-start-closed>
+                  <summary>手动上传地区库<i data-lucide="chevron-down"></i></summary>
+                  <section class="geo-import-section" aria-labelledby="geo-import-title">
       <h4 id="geo-import-title">手动上传地区库</h4>
       <p class="sec-hint" id="geo-upload-help">服务器无法下载时，可从 GitHub 或 MaxMind 下载后上传。支持 .mmdb（最大 256 MiB）或官方 .tar.gz（最大 128 MiB）；无需配置下载凭据。</p>
       <form id="geo-upload-form" class="geo-upload-form">
@@ -756,7 +758,10 @@
       <p class="sec-hint">先检查类型、构建时间、大小和 SHA-256；相同内容不重复替换。更新前保留一份旧库备份，失败时继续使用原库。</p>
       <p class="guard-status" id="geo-upload-status" role="status" aria-live="polite" data-i18n-skip></p>
      </section>
-     <div class="geo-settings-grid is-github" id="geo-settings-grid">
+     </details>
+                <details class="sec-disclosure" data-start-closed>
+                  <summary>下载选项与更新周期<i data-lucide="chevron-down"></i></summary>
+                  <div class="geo-settings-grid is-github" id="geo-settings-grid">
       <section class="geo-settings-section" id="geo-credentials-section" aria-labelledby="geo-credentials-title" hidden>
        <div class="geo-credentials-heading"><h4 id="geo-credentials-title">下载凭据</h4><span id="geo-credentials-presence" role="status">读取中…</span></div>
        <form class="geo-credentials-form" id="geo-credentials-form" autocomplete="off" novalidate>
@@ -815,7 +820,8 @@
        <p class="sec-hint" id="geo-schedule-hint">自动检查间隔可设为 1–168 小时，保存后立即生效。</p>
       </section>
      </div>
-     <section class="geo-update-section" aria-labelledby="geo-update-title">
+     </details>
+                <section class="geo-update-section" aria-labelledby="geo-update-title">
       <div class="geo-update-toolbar"><h4 id="geo-update-title">更新状态</h4><button class="guard-btn primary" id="geo-check" type="button" disabled aria-describedby="geo-check-hint">立即检查更新</button></div>
       <p class="sec-hint" id="geo-check-hint" role="status" aria-live="polite" data-i18n-skip></p>
       <div class="geo-progress" hidden="" id="geo-progress">
@@ -839,7 +845,7 @@
       <p class="sec-hint">仅保留本次任务最近 120 条记录；重启服务或更改下载配置后清空。不显示密钥或代理地址。</p>
      </section>
      </section>
-     <details class="geo-help sec-disclosure">
+     <details class="geo-help sec-disclosure" data-start-closed>
       <summary>更新规则与帮助<i data-lucide="chevron-down"></i></summary>
       <p class="sec-hint">成功检查且配置未变时，间隔 10 分钟；失败重试或修改配置后，距上次尝试满 30 秒即可重试。每天最多尝试 30 次。</p>
       <p class="sec-hint">凭据保存在私有数据卷，保留数据重装会保留配置。下载权限状态仅代表最近检查结果，不是网页登录状态，无法查询 Key 到期日。</p>
@@ -964,7 +970,8 @@
        </div>
       </div>
      </div>
-    <p class="login-policy" id="guard-policy" aria-live="polite"></p>
+    <a class="settings-crosslink" href="/quality?group=sessions#runtime"><i data-lucide="clock"></i>登录与会话时限<i data-lucide="arrow-up-right"></i></a>
+              <p class="login-policy" id="guard-policy" aria-live="polite"></p>
     <details class="sec-disclosure sec-advanced" data-start-closed>
      <summary>
       高级验证设置

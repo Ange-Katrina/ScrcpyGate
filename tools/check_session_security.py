@@ -15,6 +15,10 @@ from app.services.domain_helpers import clear_session_cookie, set_session_cookie
 from app.storage_core import session_token_hash
 
 
+# Preserve Winsock and the Python user site without inheriting operator settings.
+CHILD_ENV = {k: os.environ[k] for k in ("SYSTEMROOT", "APPDATA") if os.name == "nt" and k in os.environ}
+
+
 class SessionSecurity(unittest.IsolatedAsyncioTestCase):
     def test_https_cookie(self):
         with patch.dict(os.environ, PUBLIC_BASE_URL="https://example.test", SESSION_COOKIE_SECURE="false"):
@@ -69,7 +73,7 @@ assert db.get_session(fresh)['csrf_token'] != d['csrf_token']
 assert db.get_session(fresh)['absolute_expires_at'] == d['absolute_expires_at']
 db.upsert_user('viewer', None, 'user', enabled=False)
 assert not db.get_session(fresh)
-"""], env={"WEB_SCRCPY_DATA_DIR": directory, "INITIAL_ADMIN_PASSWORD": secrets.token_urlsafe(24)}, check=True)
+"""], env={**CHILD_ENV, "WEB_SCRCPY_DATA_DIR": directory, "INITIAL_ADMIN_PASSWORD": secrets.token_urlsafe(24)}, check=True)
 
     def test_guard_worker_restart(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -85,4 +89,4 @@ assert guard._LOGIN_GUARD_PERSIST_THREAD is None
 guard.enable_login_guard_persistence()
 assert 'ip:127.0.0.1' in guard._LOGIN_LOCKOUTS
 guard.stop_login_guard_persistence()
-"""], env={"WEB_SCRCPY_DATA_DIR": directory, "INITIAL_ADMIN_PASSWORD": secrets.token_urlsafe(24)}, check=True)
+"""], env={**CHILD_ENV, "WEB_SCRCPY_DATA_DIR": directory, "INITIAL_ADMIN_PASSWORD": secrets.token_urlsafe(24)}, check=True)

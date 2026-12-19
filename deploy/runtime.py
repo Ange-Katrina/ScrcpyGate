@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import hashlib
 import http.client
 import ipaddress
@@ -299,6 +298,9 @@ def detect(args):
 
 @contextmanager
 def exclusive(args):
+    # Only the Linux deployment command needs the POSIX directory lock.
+    import fcntl
+
     if not args.root:
         raise ValueError("请指定可信 ALAS 目录")
     fd = os.open(args.root, os.O_RDONLY | os.O_DIRECTORY)

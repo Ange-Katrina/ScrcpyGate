@@ -35,6 +35,7 @@
     videoSocket: null,
     rtcViewer: null,
     rtcActive: false,
+    rtcFallback: false,
     rtcStats: null,
     rtcEpoch: null,
     controlSocket: null,
@@ -305,15 +306,6 @@
     var proto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
     return proto + window.location.host;
   }
-  function b64encode(bytes) {
-    var bin = '';
-    var chunk = 0x8000;
-    for (var i = 0; i < bytes.length; i += chunk) {
-      bin += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + chunk, bytes.length)));
-    }
-    return window.btoa(bin);
-  }
-
   function apiRequest(path, opts) {
     opts = opts || {};
     var startedAt = Date.now();
@@ -2728,6 +2720,8 @@
           destroyPlayer();
           resetVideoRateMeter();
           state.rtcActive = true;
+          state.rtcFallback = false;
+          emitVideoLifecycle('scrcpygate:videoroute');
           var el = ensureVideoElement(element);
           if (!el) throw new Error('surface missing');
           state.videoSurfaceReady = true;
@@ -2750,17 +2744,19 @@
         },
         fallback: function (reason, active) {
           stopRTC();
+          state.rtcFallback = true;
+          emitVideoLifecycle('scrcpygate:videoroute');
           videoRecord('rtc', 'warn', 'WebRTC 回退到原播放器', { reason: reason });
           if (active) {
             resetRawV2State(false);
             scheduleFirstFrameWatchdog();
-            send({type:'rtc_fallback'});
-          } else send({type:'rtc_fallback', keep_playing:true});
+          }
+          send({type:'rtc_fallback'});
         }
       });
       state.rtcViewer = viewer;
       viewer.start();
-    } catch (_) { stopRTC(); send({type:'rtc_fallback', keep_playing:true}); }
+    } catch (_) { stopRTC(); send({type:'rtc_fallback'}); }
   }
 
   function openVideoSocket(deviceId, viewerToken) {
@@ -2800,6 +2796,7 @@
       ws._openedAt = Date.now();
       window.ViewerPolicy.sync();
       if (state.videoSocket !== ws) return;
+      state.rtcFallback = false;
       emitVideoLifecycle('scrcpygate:videoopen');
     };
     ws.onmessage = function (event) {
@@ -4349,14 +4346,6 @@
     return openControlSocket(deviceId, currentUsername()).then(function (ws) {
       if (ws) startControlKeepalive();
       return !!ws;
-    });
-  }
-
-  function controlAcquireHttp(deviceId) {
-    return apiPost('/api/devices/' + encodeURIComponent(deviceId) + '/control/acquire', {}).then(function (r) {
-      if (r && r.ok) { setControlOwnership(true); adoptHttpControlOwnership(deviceId); }
-      else setControlOwnership(false);
-      return { session: Object.assign({}, state.session || {}, { id: deviceId, controller: r && r.ok ? 'self' : (r && r.owner ? 'other' : 'free') }) };
     });
   }
 

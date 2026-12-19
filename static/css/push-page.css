@@ -96,3 +96,8 @@
 .push-alas-form button {justify-self:end}
 @container push-page (max-width:790px){.push-page .push-layout{grid-template-columns:minmax(0,1fr)}}
 @container push-page (max-width:460px){.push-page .push-grid{grid-template-columns:1fr}.push-page .push-section{padding:15px}.push-choices span{font-size:12px}.push-choices svg{display:none}.push-page button,.push-choices span{min-height:44px}#push-method{width:100%}}
+
+@container push-page (max-width:500px) {
+  .push-actions { flex-direction:column; align-items:stretch; }
+  .push-actions #push-save, .push-alas-form #push-alas-save { width:100%; }
+}

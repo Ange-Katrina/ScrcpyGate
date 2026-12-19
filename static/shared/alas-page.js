@@ -266,6 +266,7 @@
          if (!selectedUserId && USERS.length) { selectedUserId = USERS[0].id; }
          if (!selectedCfgId && CONFIGS.length) { selectedCfgId = CONFIGS[0].id; }
          setExternalLink($('alasOpenPageBtn'), alasExternalUrl);
+        $('alasOpenPageBtn').hidden = !alasExternalUrl || (serviceKnown && !serviceEnabled);
          $('alasCfgOpenAlas').href = '#';
          renderAll();
        }
@@ -593,7 +594,14 @@
           return;
         }
         if (syncState === 'empty') {
-          list.innerHTML = '<div class="alas-sync-state">' + icon('folder-open') + '<div>Runtime 配置目录为空</div><small>点击右上角刷新目录重试</small></div>';
+          var needsSetup = serviceKnown && !serviceEnabled;
+          if (needsSetup || connChipState().cls !== 'online') {
+            list.innerHTML = '<div class="alas-sync-state">' + icon('plug') + '<div>' + esc(tr(needsSetup ? 'ALAS 服务未启用' : 'ALAS 服务未连接'))
+              + '</div><button type="button" class="btn-ghost" id="alas-empty-connect">' + esc(tr('连接设置')) + '</button></div>';
+            $('alas-empty-connect').onclick = function () { $('alasConnBtn').click(); };
+          } else {
+            list.innerHTML = '<div class="alas-sync-state">' + icon('folder-open') + '<div>Runtime 配置目录为空</div><small>点击右上角刷新目录重试</small></div>';
+          }
           refreshIcons();
           return;
         }

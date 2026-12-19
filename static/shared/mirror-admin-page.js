@@ -476,7 +476,7 @@
       + '<p class="wb-editor-hint" id="wb-editor-hint"></p><section class="wb-zone" data-zone="level1">'
       + '<ul class="wb-zone-list" id="wb-editor-list" role="tabpanel" data-zone-list="level1" aria-describedby="wb-editor-hint"></ul>'
       + '</section></div><footer class="wb-layout-foot"><span>' + escapeText(tr('改动随「保存」一起生效'))
-      + '</span><button class="wb-btn primary" type="button" data-layout-close>' + escapeText(tr('完成'))
+      + '</span><button class="wb-btn primary" type="button" data-layout-close>' + escapeText(tr('返回并保留草稿'))
       + '</button></footer></div></div>';
   }
   function openModal() {
@@ -595,7 +595,10 @@
   }
   function syncSaveState() {
     var pending = dirty();
-    if (saveBtn) saveBtn.disabled = state.busy || !pending;
+    if (saveBtn) {
+        saveBtn.disabled = state.busy || !pending;
+        saveBtn.closest('.wb-foot').classList.toggle('has-draft', pending);
+      }
     if (resetBtn) resetBtn.disabled = state.busy || !state.items.length;
     var undo = document.getElementById('workbench-undo');
     if (undo) undo.disabled = state.busy || !pending;

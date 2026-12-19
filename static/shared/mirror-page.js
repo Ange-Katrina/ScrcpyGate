@@ -136,7 +136,17 @@ document.addEventListener('DOMContentLoaded',function(){
       // 停止投屏才收起。以前 measuredMbps<=0 就把整格去掉，结果读数在低位时
       // 一会出现一会消失，状态条宽度跟着跳。
       var rateShown=false;
+      function renderVideoRoute(){
+        var route=document.getElementById('mirror-video-route');
+        var state=window.ScrcpyGateV2 && window.ScrcpyGateV2.state;
+        if(!route)return;
+        route.hidden=watchState!=='playing'||!state||!(state.rtcActive||state.rawV2Transport);
+        route.textContent=route.hidden?'':state.rtcActive?'WebRTC':state.rtcFallback?tr('WebSocket · 已回退'):'WebSocket';
+        route.title=route.hidden?'':state.rtcActive?'WebRTC':state.rawV2Transport;
+      }
+      document.addEventListener('scrcpygate:videoroute',renderVideoRoute);
       function renderQualityMeta(){
+        renderVideoRoute();
         var el=document.getElementById('mirror-quality-meta');
         if(!el) return;
         var hasBase=!!qualityMetaBase&&qualityMetaBase!=='—';
@@ -251,6 +261,7 @@ document.addEventListener('DOMContentLoaded',function(){
       var popKeyboard=document.getElementById('cb-pop-keyboard');
       var popAutoControl=document.getElementById('cb-pop-auto-control');
       var watchAutoControlBtn=document.getElementById('watch-auto-control');
+      var fullscreenAutoControlBtn=document.getElementById('fullscreen-auto-control');
       var ctrlDock=document.getElementById('ctrl-dock');
       var fullscreenDockToggle=document.getElementById('fullscreen-dock-toggle');
       var occupiedChip=document.getElementById('cb-occupied');
@@ -350,16 +361,17 @@ document.addEventListener('DOMContentLoaded',function(){
         if(mirrorDeviceTools) return mirrorDeviceTools.normalizeStatus(d);
         d=d||{};
         var raw=String(d.status||d.state||d.health||'').trim().toLowerCase();
+        if(d.enabled===false||raw==='disabled') return 'disabled';
         if(!raw&&typeof d.online==='boolean') return d.online?'online':'offline';
         if(['online','healthy','connected','running','ready','ok'].indexOf(raw)>=0) return 'online';
-        if(['offline','disconnected','unreachable','error','failed','check-fail','disabled'].indexOf(raw)>=0) return 'offline';
+        if(['offline','disconnected','unreachable','error','failed','check-fail'].indexOf(raw)>=0) return 'offline';
         return 'unknown';
       }
       function mirrorStatusText(d){ return tr(d && d.connectionLabel || (d && d.online===true ? '在线' : (d && d.online===false ? '离线' : '未检查'))); }
       function normalizeMirrorDevice(d){
         if(mirrorDeviceTools) return mirrorDeviceTools.normalize(d);
         var status=normalizeMirrorStatus(d);
-        return { id:d.id, name:d.name || d.displayName || d.serial || d.id || '未命名设备', model:d.model || d.product || '—', status:status, connectionLabel:d.connectionLabel, online:status==='online' ? true : (status==='offline' ? false : null), permission:d.permission !== false && d.noPermission !== true, viewers:d.viewerCount == null ? (d.viewers || 0) : d.viewerCount, controller:d.controllerName || d.controller || null, alas:d.alasStatus || d.alas && d.alas.status || '未加载', quality:d.quality || null };
+        return { id:d.id, name:d.name || d.displayName || d.serial || d.id || '未命名设备', model:d.model || d.product || '—', status:status, connectionLabel:status==='disabled'?'已停用':d.connectionLabel, online:status==='online' ? true : (status==='offline'||status==='disabled' ? false : null), permission:d.permission !== false && d.noPermission !== true, viewers:d.viewerCount == null ? (d.viewers || 0) : d.viewerCount, controller:d.controllerName || d.controller || null, alas:d.alasStatus || d.alas && d.alas.status || '未加载', quality:d.quality || null };
       }
       function deviceListSignature(items, loadError){
         if(mirrorDeviceTools) return mirrorDeviceTools.signature(items,loadError);
@@ -571,7 +583,7 @@ document.addEventListener('DOMContentLoaded',function(){
           syncAdminOnly();
           return;
         }
-        list.innerHTML=deviceItems.map(function(d){ var state=d.online===true?'online':(d.online===false?'offline':'unknown'); var meta=d.permission && d.canControl!==false ? (d.controller ? '有控制权限' : '可获取控制') : '仅观看'; return '<div class="device-card' + (selectedDevice && selectedDevice.id===d.id ? ' selected' : '') + '" role="button" aria-pressed="'+String(!!selectedDevice && selectedDevice.id===d.id)+'" tabindex="0" data-device-id="'+escHtml(d.id)+'"><span class="dev-icon" aria-hidden="true"><i data-lucide="smartphone"></i></span><span class="dev-name">'+escHtml(d.name)+'</span><span class="dev-status '+state+'">'+escHtml(mirrorStatusText(d))+'</span><span class="dev-meta">'+escHtml(meta)+'</span></div>'; }).join('');
+        list.innerHTML=deviceItems.map(function(d){ var state=d.status==='disabled'?'disabled':d.online===true?'online':(d.online===false?'offline':'unknown'); var meta=d.online!==true ? tr('暂不可用') : d.permission && d.canControl!==false ? (d.controller ? '有控制权限' : '可获取控制') : '仅观看'; return '<div class="device-card' + (selectedDevice && selectedDevice.id===d.id ? ' selected' : '') + '" role="button" aria-pressed="'+String(!!selectedDevice && selectedDevice.id===d.id)+'" tabindex="0" data-device-id="'+escHtml(d.id)+'"><span class="dev-icon" aria-hidden="true"><i data-lucide="smartphone"></i></span><span class="dev-name">'+escHtml(d.name)+'</span><span class="dev-status '+state+'">'+escHtml(mirrorStatusText(d))+'</span><span class="dev-meta">'+escHtml(meta)+'</span></div>'; }).join('');
         list.querySelectorAll('[data-device-id]').forEach(function(card){
           function choose(){
             chooseSidebarDevice(card.getAttribute('data-device-id'));
@@ -631,7 +643,10 @@ document.addEventListener('DOMContentLoaded',function(){
         var offlineTitle=document.querySelector('[data-cstate="offline"] h2');
         if(offlineTitle) offlineTitle.textContent=d.online===false ? mirrorStatusText(d) : tr('设备离线');
         var offlineHint=document.querySelector('[data-cstate="offline"] p');
-        if(offlineHint) offlineHint.textContent=tr('请检查设备连接及 ADB 授权状态');
+        var disabled=d.status==='disabled';
+        if(offlineHint) offlineHint.textContent=disabled ? tr(mirrorIsAdmin()?'可在设备管理中重新启用，或选择其他设备。':'请选择其他设备，或联系管理员启用。') : tr('请检查设备连接及 ADB 授权状态');
+        document.getElementById('offline-retry').hidden=disabled;
+        document.getElementById('offline-manage').hidden=!disabled||!mirrorIsAdmin();
         var ddot=document.getElementById('mirror-device-dot');
         if(ddot){ ddot.classList.remove('off','err','unknown'); if(d.online===false) ddot.classList.add('off'); else if(d.online==null) ddot.classList.add('unknown'); }
         document.getElementById('start-watch').disabled=d.online!==true || !d.permission;
@@ -813,7 +828,7 @@ document.addEventListener('DOMContentLoaded',function(){
         if(keyboardState) keyboardState.textContent=tr(keyboardOn?'已开启':'备用');
         // 「文本输入」与键盘同类：发送文本同样需要控制权。
         if(popText) popText.disabled=!controlMenuAllowed || moreActionBusy;
-        var ctext=self?'我 · 控制中':(controlState==='other'?(controlOwner?(controlOwner+' 控制中'):'其他用户占用中'):(controlState==='free'?'空闲（可获取）':'未加载'));
+        var ctext=selectedDevice && selectedDevice.online!==true && !self ? tr('暂不可用') : self?'我 · 控制中':(controlState==='other'?(controlOwner?(controlOwner+' 控制中'):'其他用户占用中'):(controlState==='free'?'空闲（可获取）':'未加载'));
         // 控制权胶囊（用户要求恢复，老项目里就有）：必须显示**谁**在控制，
         // 只写"其他用户占用中"没法判断是不是自己被别的端顶掉了。
         if(ctrlState){
@@ -878,6 +893,7 @@ document.addEventListener('DOMContentLoaded',function(){
       }
       function startWatchFlow(){
         if(!selectedDevice) { showToast('请先选择设备'); return; }
+        if(selectedDevice.status==='disabled')return;
         // 新会话从正向开始，随后由自动摆正按设备方向调整（手动旋转基准一并解冻）。
         videoBox.classList.remove('rotated','rotated-180');
         manualRotationOffset=0;
@@ -1241,7 +1257,17 @@ document.addEventListener('DOMContentLoaded',function(){
       document.getElementById('cancel-watch2').addEventListener('click',cancelCurrentWatch);
       document.getElementById('resume-retry').addEventListener('click',startWatchFlow);
       document.getElementById('offline-retry').addEventListener('click',startWatchFlow);
-      document.getElementById('offline-pick').addEventListener('click',function(){ showToast('请从左侧设备列表选择其他设备'); });
+      document.getElementById('offline-pick').addEventListener('click',function(){
+        // Let the outside-click handler finish before opening the mobile drawer.
+        requestAnimationFrame(function(){
+          var closed=drawerMode.matches ? !document.body.classList.contains('sg-mobile-nav') : sidebar.classList.contains('is-collapsed');
+          if(closed) expandSidebar.click();
+          requestAnimationFrame(function(){
+            var item=deviceList.querySelector('[data-device-id]:not(.selected)') || deviceList.querySelector('[data-device-id]');
+            if(item)item.focus();
+          });
+        });
+      });
       document.getElementById('noperm-apply').addEventListener('click',function(){
         if(!selectedDevice){ showToast('请先选择设备'); return; }
         configuredCall(['permissions.request','devices.permission.request'],{method:'POST',body:{deviceId:selectedDevice.id,permission:'watch'}}).then(function(){ showToast('权限申请已提交'); }).catch(function(error){ showToast(apiErrorText(error)); });
@@ -2264,6 +2290,11 @@ document.addEventListener('DOMContentLoaded',function(){
         return true;
       }
       function renderAutoControlToggle(){
+        if(fullscreenAutoControlBtn){
+          fullscreenAutoControlBtn.classList.toggle('is-on',fullscreenAutoControl);
+          fullscreenAutoControlBtn.setAttribute('aria-checked',String(fullscreenAutoControl));
+          fullscreenAutoControlBtn.disabled=!workbenchFeatureEnabled('auto_control');
+        }
         if(!popAutoControl) return;
         var label=fullscreenAutoControl?'全屏后默认获取控制（已开启）':'全屏后默认获取控制（已关闭）';
         setDockTogglePressed(popAutoControl,fullscreenAutoControl);
@@ -2666,15 +2697,6 @@ document.addEventListener('DOMContentLoaded',function(){
         if(moved){ if(wasHandle) saveDockHandle(); else saveDockAnchor(); }
         noteDockActivity();
       }
-      function nudgeDockAnchor(dx,dy){
-        var m=dockMetrics();
-        if(!m.vw||!m.vh) return;
-        dockAnchor.fx=clampNumber(dockAnchor.fx+dx/m.vw,0,1);
-        dockAnchor.fy=clampNumber(dockAnchor.fy+dy/m.vh,0,1);
-        applyDockAnchor();
-        saveDockAnchor();
-        noteDockActivity();
-      }
       function nudgeDockHandle(dx,dy){
         var m=dockMetrics();
         if(!m.vw||!m.vh) return;
@@ -2934,14 +2956,17 @@ document.addEventListener('DOMContentLoaded',function(){
       }
       if(keyboardBtn) keyboardBtn.addEventListener('click',function(){ toggleKeyboard('direct'); });
       if(popKeyboard) popKeyboard.addEventListener('click',function(){ toggleKeyboard('menu'); });
-      if(popAutoControl) popAutoControl.addEventListener('click',function(){
+      function toggleFullscreenControl(){
+        if(!workbenchFeatureEnabled('auto_control'))return;
         fullscreenAutoControl=!fullscreenAutoControl;
         try{ localStorage.setItem(FULLSCREEN_AUTO_CONTROL_KEY,fullscreenAutoControl?'1':'0'); }catch(e){}
         renderAutoControlToggle();
         showToast(fullscreenAutoControl?'全屏后默认获取控制已开启':'全屏后默认获取控制已关闭');
         fullscreenControlAttempt=-1;
         if(fullscreenAutoControl) autoAcquireControlOnFullscreen();
-      });
+      }
+      if(popAutoControl) popAutoControl.addEventListener('click',toggleFullscreenControl);
+      if(fullscreenAutoControlBtn) fullscreenAutoControlBtn.addEventListener('click',toggleFullscreenControl);
       if(watchAutoControlBtn) watchAutoControlBtn.addEventListener('click',function(){
         watchAutoControl=!watchAutoControl;
         try{ localStorage.setItem(WATCH_AUTO_CONTROL_KEY,watchAutoControl?'1':'0'); }catch(e){}
@@ -3458,7 +3483,7 @@ document.addEventListener('DOMContentLoaded',function(){
         status_viewers:['mirror-viewers-label','mirror-viewers-block'],
         status_control:['mirror-control-label','ctrl-state'],
         status_alas:['mirror-alas-label','mirror-alas-dot','mirror-alas-status'],
-        status_quality:['mirror-quality-label','mirror-quality-name','mirror-fps','mirror-quality-meta'],
+        status_quality:['mirror-quality-label','mirror-quality-name','mirror-fps','mirror-quality-meta','mirror-video-route'],
         notifications:['notify-btn','notify-pop']
       };
       // 画面上的「开始观看」不属于控制栏，仍随 watch 开关一起隐藏。
@@ -3470,7 +3495,7 @@ document.addEventListener('DOMContentLoaded',function(){
         ['pill-viewers',['mirror-viewers-label','mirror-viewers-block']],
         ['pill-control',['mirror-control-label','ctrl-state']],
         ['mirror-alas-status-block',['mirror-alas-label','mirror-alas-dot','mirror-alas-status']],
-        ['pill-quality',['mirror-quality-label','mirror-quality-name','mirror-fps','mirror-quality-meta']]
+        ['pill-quality',['mirror-quality-label','mirror-quality-name','mirror-fps','mirror-quality-meta','mirror-video-route']]
       ];
       var workbenchFeatures={};
       function workbenchFeatureEnabled(id){ return workbenchFeatures[id]!==false; }
@@ -4187,10 +4212,6 @@ document.addEventListener('DOMContentLoaded',function(){
         var s=recordState();
         if(s&&s.session&&!s.is_initiator) return true;
         return !!(gridRecord.session&&!gridRecord.session.stopped);
-      }
-      function recordMyClientId(){
-        var s=recordState();
-        return String((s&&s.client_id)||gridRecord.clientId||'');
       }
       function recordInviteClientId(){
         var s=recordState();
@@ -5007,6 +5028,7 @@ document.addEventListener('DOMContentLoaded',function(){
         }
         if(!workbenchFeatureEnabled('text_input')) textSendClose();
         renderWatchAutoControlToggle();
+        renderAutoControlToggle();
         if(!workbenchFeatureEnabled('fullscreen')&&fullscreenActive) exitFullscreen();
         // 「全屏打开控制栏时画面上移」开关可能刚被改过：立刻按新值收/放位移。
         syncFullscreenDockLift();

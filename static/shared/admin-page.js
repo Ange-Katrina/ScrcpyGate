@@ -496,10 +496,11 @@
     }
     function dashDeviceStatus(d) {
       d = d || {};
-      if (typeof d.online === 'boolean') return d.online ? 'online' : 'offline';
       var raw = String(d.status || d.state || d.health || '').trim().toLowerCase();
+      if (d.enabled === false || raw === 'disabled') return 'disabled';
+      if (typeof d.online === 'boolean') return d.online ? 'online' : 'offline';
       if (['online', 'healthy', 'connected', 'running', 'ready', 'ok'].indexOf(raw) >= 0) return 'online';
-      if (['offline', 'disconnected', 'unreachable', 'error', 'failed', 'disabled'].indexOf(raw) >= 0) return 'offline';
+      if (['offline', 'disconnected', 'unreachable', 'error', 'failed'].indexOf(raw) >= 0) return 'offline';
       return 'unknown';
     }
     function dashAlasState(d) {
@@ -533,7 +534,7 @@
       if (isFinite(latency)) metaParts.push(latency + ' ms');
       var meta = metaParts.length ? metaParts.join(' · ') : (d.model || d.product || '—');
       var tags = '';
-      if (d.enabled === false) tags += '<span class="device-tag off">' + dashLocal('已停用', 'Disabled') + '</span>';
+
       if (d.viewOnly === true || d.can_control === false) tags += '<span class="device-tag view">' + dashLocal('仅观看', 'View only') + '</span>';
       var viewers = dashViewerLabel(d.viewers == null ? d.viewerCount : d.viewers);
       var controller = dashControllerLabel(d.controller || d.controllerName, d.role, d.username || d.user);
@@ -542,13 +543,14 @@
       var alasCls = alasTone === 'ok' ? 'alas-ok' : (alasTone === 'error' ? 'alas-err' : (alasTone === 'unbound' ? 'alas-unbound' : 'alas-none'));
       var tone = streaming ? 'mirroring' : online ? 'idle' : deviceState;
       var label = streaming ? dashLocal('投屏中', 'Casting') : online ? dashLocal('空闲', 'Idle')
-        : d.connectionLabel ? (window.ScrcpyGateI18n ? window.ScrcpyGateI18n.t(d.connectionLabel) : d.connectionLabel)
+        : deviceState === 'disabled' ? dashLocal('已停用', 'Disabled')
+            : d.connectionLabel ? (window.ScrcpyGateI18n ? window.ScrcpyGateI18n.t(d.connectionLabel) : d.connectionLabel)
         : deviceState === 'offline' ? dashLocal('离线', 'Offline') : dashLocal('未检查', 'Not checked');
       var status = '<span class="status-chip ' + tone + '"><span class="mini-dot" aria-hidden="true"></span>' + escDash(label) + '</span>';
       /* backport: frontend repo — the offline tab reads data-offline */
       // 非在线设备把 ADB 给出的原因放进状态列，否则离线只剩一个红点、看不出为什么。
       var reason = '';
-      if (!online) {
+      if (!online && deviceState !== 'disabled') {
         var rawDetail = deviceState === 'offline'
           ? (d.lastError || d.last_error || d.adbDetail || d.adb_detail)
           : (d.adbDetail || d.adb_detail || d.lastError || d.last_error);
@@ -559,7 +561,7 @@
          任务书 NAV 要求「进入该设备对应的现有独立设备/投屏页面，不进入宫格列表」。
          设备管理页仍可从左侧导航进入，URL 仍带 public_id（/api/devices 只暴露 public id）。 */
       var deviceLink = '/mirror?device=' + encodeURIComponent(String(d.public_id || d.publicId || d.id || ''));
-      return '<tr class="device-row" data-device-id="' + escDash(String(d.id || '')) + '" data-online="' + (online ? '1' : (deviceState === 'offline' ? '0' : 'unknown')) + '" data-offline="' + (deviceState === 'offline' ? '1' : '0') + '" data-unknown="' + (deviceState === 'unknown' ? '1' : '0') + '" data-mirroring="' + (streaming ? '1' : '0') + '" data-alas-err="' + (alasTone === 'error' ? '1' : '0') + '">' +
+      return '<tr class="device-row" data-device-id="' + escDash(String(d.id || '')) + '" data-online="' + (online ? '1' : (deviceState === 'offline' ? '0' : 'unknown')) + '" data-disabled="' + (deviceState === 'disabled' ? '1' : '0') + '" data-offline="' + (deviceState === 'offline' ? '1' : '0') + '" data-unknown="' + (deviceState === 'unknown' ? '1' : '0') + '" data-mirroring="' + (streaming ? '1' : '0') + '" data-alas-err="' + (alasTone === 'error' ? '1' : '0') + '">' +
         '<td><div class="device-cell"><span class="device-glyph">' + icon('smartphone') + '</span><div style="min-width:0"><div class="device-name-row"><div class="device-name">' + escDash(name) + '</div>' + tags + '</div><div class="device-model" title="' + escDash(meta) + '">' + escDash(meta) + '</div></div></div></td>' +
         '<td><div class="device-status">' + status + reason + '</div></td><td class="tabular-nums">' + escDash(viewers) + '</td><td>' + escDash(controller) + '</td>' +
         '<td><span class="status-chip ' + alasCls + '"><span class="mini-dot" aria-hidden="true"></span>' + escDash(alas) + '</span></td>' +
@@ -855,11 +857,11 @@
       var body = document.getElementById('dash-devices-tbody'); if (!body) return;
       items = Array.isArray(items) ? items : [];
       body.innerHTML = items.length ? items.map(dashDeviceRow).join('') : '<tr><td colspan="7"><div class="table-empty">' + icon('smartphone') + '<span>' + dashLocal('暂无设备数据', 'No device data') + '</span></div></td></tr>';
-      var counts = { all: items.length, online: 0, offline: 0, checking: 0, unknown: 0, mirroring: 0, 'alas-err': 0 };
-      items.forEach(function (d) { var state = dashDeviceStatus(d); if (state === 'online') counts.online++; else if (state === 'offline') counts.offline++; else if (d.status === 'connecting') counts.checking++; else counts.unknown++; if (state === 'online' && (d.streaming || d.mirroring)) counts.mirroring++; if (dashAlasToneForDevice(d) === 'error') counts['alas-err']++; });
+      var counts = { all: items.length, online: 0, offline: 0, disabled: 0, checking: 0, unknown: 0, mirroring: 0, 'alas-err': 0 };
+      items.forEach(function (d) { var state = dashDeviceStatus(d); if (state === 'online') counts.online++; else if (state === 'offline') counts.offline++; else if (state === 'disabled') counts.disabled++; else if (d.status === 'connecting') counts.checking++; else counts.unknown++; if (state === 'online' && (d.streaming || d.mirroring)) counts.mirroring++; if (dashAlasToneForDevice(d) === 'error') counts['alas-err']++; });
       Object.keys(counts).forEach(function (key) { var el = document.querySelector('[data-count-filter="' + key + '"]'); if (el) el.textContent = counts[key]; });
       setDash('dash-devices-count', dashLocal('共 ', '') + dashFormatCount(items.length) + dashLocal(' 台', ' devices'));
-      setDash('dash-devices-value', dashFormatCount(counts.online) + ' / ' + dashFormatCount(counts.all)); setDash('dash-devices-unit', dashLocal('在线', 'online')); setDash('dash-devices-note', dashFormatCount(counts.offline) + dashLocal(' 台离线或不可用', ' offline or unavailable') + (counts.checking ? ' · ' + dashFormatCount(counts.checking) + dashLocal(' 台检查中', ' checking') : '') + (counts.unknown ? ' · ' + dashFormatCount(counts.unknown) + dashLocal(' 台未检查', ' not checked') : '') + dashLocal(' · 数据来自设备服务', ' · Source: device service'));
+      setDash('dash-devices-value', dashFormatCount(counts.online) + ' / ' + dashFormatCount(counts.all)); setDash('dash-devices-unit', dashLocal('在线', 'online')); setDash('dash-devices-note', dashFormatCount(counts.offline) + dashLocal(' 台离线或不可用', ' offline or unavailable') + (counts.disabled ? ' · ' + dashFormatCount(counts.disabled) + dashLocal(' 台停用', ' disabled') : '') + (counts.checking ? ' · ' + dashFormatCount(counts.checking) + dashLocal(' 台检查中', ' checking') : '') + (counts.unknown ? ' · ' + dashFormatCount(counts.unknown) + dashLocal(' 台未检查', ' not checked') : '') + dashLocal(' · 数据来自设备服务', ' · Source: device service'));
     }
     function renderDashSessions(items) {
       var body = document.getElementById('dash-sessions-tbody'); if (!body) return;

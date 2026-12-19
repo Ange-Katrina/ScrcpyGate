@@ -815,10 +815,6 @@ class MirrorSession:
         # account, so it must not consume an explicit start reservation.
         return False
 
-    def consume_viewer_reservation(self, token: str, username: str) -> bool:
-        with self._clients_lock:
-            return self._consume_viewer_reservation_locked(token, username)
-
     def _single_client_reset_allowed_locked(self) -> bool:
         self._purge_viewer_reservations_locked()
         return len(self.clients) == 1 and not self._viewer_reservations
@@ -2067,14 +2063,6 @@ class MirrorSession:
         with self._clients_lock:
             self._purge_viewer_reservations_locked()
             return bool(self._viewer_reservations) or any(key != departing for key in self.clients)
-
-    def has_client(self, client_id: str) -> bool:
-        with self._clients_lock:
-            return client_id in self.clients
-
-    def has_clients(self) -> bool:
-        with self._clients_lock:
-            return bool(self.clients)
 
     def send_control(self, payload: bytes) -> bool:
         return self._send_control_to(self.scrcpy, payload)

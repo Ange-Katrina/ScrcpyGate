@@ -82,7 +82,38 @@ class SignalingChecks(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.client.rtc_active)
         self.assertEqual((await self.client.get_frame()).payload['type'], 'rtc_fallback')
         self.session.prime_client.assert_not_called()
-        self.bridge.detach.assert_awaited_once()
+        await self.send('rtc_fallback')
+        await self.state.release_rtc(self.client)
+        self.bridge.detach.assert_awaited_once_with('one')
+
+    async def test_full_notice_queue_releases_peer_once(self):
+        self.client.queue = asyncio.Queue(maxsize=1)
+        self.client.push_notice({'type': 'busy'})
+        await self.send('rtc_offer')
+        await self.state.negotiation
+        self.assertIsNone(self.state.bridge)
+        self.assertEqual((await self.client.get_frame()).payload['type'], 'busy')
+        await self.state.release_rtc(self.client)
+        self.bridge.detach.assert_awaited_once_with('one')
+
+    async def test_duplicate_ready_does_not_replace_negotiation(self):
+        await self.send('rtc_offer')
+        await self.state.negotiation
+        self.assertFalse(self.state.bind_rtc(self.client, self.session, {'rtc_epoch': 8}))
+        await self.send('rtc_playing')
+        self.assertTrue(self.client.rtc_active)
+        await self.state.release_rtc(self.client)
+        self.bridge.detach.assert_awaited_once_with('one')
+
+    async def test_incomplete_helper_answer_is_rejected(self):
+        bridge = RTCBridge([], None, None)
+
+        def send(message, waiter):
+            waiter.set_result({'type': 'answer', 'peer': message['peer']})
+
+        bridge.host = SimpleNamespace(send=send)
+        with self.assertRaises(ConnectionError):
+            await bridge.answer('one', 'offer')
 
     def test_reset_survives_frame_clear_and_is_superseded(self):
         self.client.push_stream_reset(8)

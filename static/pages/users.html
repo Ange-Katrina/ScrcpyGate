@@ -198,7 +198,7 @@
           <div class="field-error" id="er-add-expiry"></div>
         </div>
         <label class="field-check"><input type="checkbox" id="add-force">强制下次登录修改密码</label>
-        <label class="permission-switch account-state-switch"><span>显示 ALAS</span><input type="checkbox" id="add-alas-visible" checked><span class="permission-track"></span><strong id="add-alas-visible-label">显示</strong></label>
+        <label class="permission-switch account-state-switch"><span>显示 ALAS</span><input class="sg-switch-input" type="checkbox" role="switch" id="add-alas-visible" checked><strong id="add-alas-visible-label">显示</strong></label>
         <section class="add-permissions" aria-labelledby="add-permissions-title">
           <div class="add-permissions-head">
             <div><h4 id="add-permissions-title">初始权限</h4><p>可以留空，创建后仍可在权限管理中补充。</p></div>
@@ -256,8 +256,23 @@
           <p class="expiry-delta" id="edit-expiry-delta" role="status" aria-live="polite"></p>
           <div class="field-error" id="er-edit-expiry"></div>
         </div>
-        <label class="permission-switch account-state-switch"><span>账户状态</span><input type="checkbox" id="edit-enabled"><span class="permission-track"></span><strong id="edit-enabled-label">已启用</strong></label>
-        <label class="permission-switch account-state-switch"><span>显示 ALAS</span><input type="checkbox" id="edit-alas-visible"><span class="permission-track"></span><strong id="edit-alas-visible-label">显示</strong></label>
+        <label class="permission-switch account-state-switch"><span>账户状态</span><input class="sg-switch-input" type="checkbox" role="switch" id="edit-enabled"><strong id="edit-enabled-label">已启用</strong></label>
+        <label class="permission-switch account-state-switch"><span>显示 ALAS</span><input class="sg-switch-input" type="checkbox" role="switch" id="edit-alas-visible"><strong id="edit-alas-visible-label">显示</strong></label>
+        <section class="perm-section">
+          <div class="perm-section-head">
+            <h4 class="perm-section-title"><i data-lucide="smartphone"></i>已绑定设备<span class="perm-count" id="perm-device-count">0</span></h4>
+            <div class="perm-section-actions" id="perm-device-actions"></div>
+          </div>
+          <div id="perm-device-batch" class="batch-bar" hidden></div>
+          <div class="perm-list" id="perm-devices"></div>
+        </section>
+        <section class="perm-section">
+          <div class="perm-section-head">
+            <h4 class="perm-section-title"><i data-lucide="bot"></i>ALAS 配置权限<span class="perm-count" id="perm-cfg-count">0</span></h4>
+            <div class="perm-section-actions" id="perm-cfg-actions"></div>
+          </div>
+          <div class="perm-list" id="perm-configs"></div>
+        </section>
         <details class="add-alas-details" id="edit-alas-details">
           <summary><span><i data-lucide="bot"></i>ALAS 关联</span><small id="edit-alas-summary">未关联</small><i data-lucide="chevron-down"></i></summary>
           <div class="add-alas-fields">
@@ -345,65 +360,5 @@
     </div>
   </div>
 
-  <div class="modal-mask permission-modal-mask" id="modal-permissions" role="dialog" aria-modal="true" aria-labelledby="perm-title" aria-hidden="true" inert>
-    <div class="modal-card modal-card-wide permission-modal-card">
-      <div class="modal-head">
-        <h3 class="modal-title" id="perm-title">权限管理</h3>
-        <button class="modal-close" type="button" id="perm-close" aria-label="关闭"><i data-lucide="x"></i></button>
-      </div>
-      <div class="modal-body" id="perm-body">
-        <div class="perm-user-head">
-          <span class="perm-avatar" id="perm-avatar">?</span>
-          <div class="perm-user-copy">
-            <b id="perm-name">—</b>
-            <span id="perm-handle">@—</span>
-            <span class="role-chip user" id="perm-role">普通用户</span>
-          </div>
-        </div>
-        <section class="perm-section">
-          <div class="perm-section-head">
-            <h4 class="perm-section-title"><i data-lucide="smartphone"></i>已绑定设备<span class="perm-count" id="perm-device-count">0</span></h4>
-            <div class="perm-section-actions" id="perm-device-actions"></div>
-          </div>
-          <div id="perm-device-batch"></div>
-          <div class="perm-list" id="perm-devices"></div>
-        </section>
-        <section class="perm-section">
-          <div class="perm-section-head">
-            <h4 class="perm-section-title"><i data-lucide="bot"></i>ALAS 配置权限<span class="perm-count" id="perm-cfg-count">0</span></h4>
-            <div class="perm-section-actions" id="perm-cfg-actions"></div>
-          </div>
-          <div class="perm-list" id="perm-configs"></div>
-        </section>
-        <section class="perm-section watch-history-section">
-          <div class="perm-section-head">
-            <h4 class="perm-section-title"><i data-lucide="clock-3"></i>观看记录<span class="perm-count" id="watch-session-count">0</span></h4>
-            <span class="watch-total" id="watch-total">总时长 0 秒</span>
-          </div>
-          <div class="watch-history-list" id="watch-history-list"></div>
-        </section>
-        <section class="perm-section">
-          <div class="change-box">
-            <div class="change-head">权限变更摘要</div>
-            <div class="change-list" id="perm-changes"></div>
-            <div class="change-empty" id="perm-changes-empty">暂无待保存的变更</div>
-          </div>
-        </section>
-      </div>
-      <div class="modal-foot permission-modal-foot">
-        <span class="perm-foot-note">变更在点击「保存」后生效</span>
-        <div class="perm-foot-actions">
-          <button class="btn-ghost" type="button" id="perm-cancel">取消</button>
-          <button class="btn-primary-lg" type="button" id="perm-save"><i data-lucide="check"></i>保存</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
   <div class="toast-root" id="toast-root" aria-live="polite"></div>
-
-
-
-
-
 </body></html>

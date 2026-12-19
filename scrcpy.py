@@ -240,12 +240,10 @@ def _configure_connected_socket(sock: socket.socket, *, receive_buffer: int = 0,
 class Scrcpy:
     def __init__(self):
         self.video_socket = None
-        self.audio_socket = None
         self.control_socket = None
 
         self.android_thread = None
         self.video_thread = None
-        self.audio_thread = None
         self.control_thread = None
         self.android_process = None
         self.rtc = None
@@ -525,24 +523,6 @@ class Scrcpy:
         if not self.stop:
             self._notify_stream_exit(exit_reason)
 
-    def receive_audio_data(self):
-        log.info("SCRCPY_AUDIO_RECV_START target=%s", self._adb_target)
-        try:
-            self.audio_socket.recv(1)
-            while not self.stop:
-                try:
-                    data = self.audio_socket.recv(1024)
-                    if not data:
-                        break
-                except (OSError, ConnectionError, socket.error) as e:
-                    if not self.stop:
-                        log.warning("SCRCPY_AUDIO_SOCKET_ERROR target=%s error=%s", self._adb_target, e)
-                    break
-        except (OSError, ConnectionError, socket.error) as e:
-            if not self.stop:
-                log.warning("SCRCPY_AUDIO_SOCKET_INIT_ERROR target=%s error=%s", self._adb_target, e)
-        log.info("SCRCPY_AUDIO_RECV_STOP target=%s", self._adb_target)
-
     def handle_control_conn(self):
         log.info("SCRCPY_CONTROL_RECV_START target=%s", self._adb_target)
         try:
@@ -693,7 +673,6 @@ class Scrcpy:
         # Close socket connections safely.
         sockets_to_close = [
             ('video_socket', self.video_socket),
-            ('audio_socket', self.audio_socket),
             ('control_socket', self.control_socket)
         ]
         
@@ -715,7 +694,6 @@ class Scrcpy:
         # Wait for worker threads to finish.
         threads_to_join = [
             ('video_thread', self.video_thread),
-            ('audio_thread', self.audio_thread),
             ('control_thread', self.control_thread)
         ]
         

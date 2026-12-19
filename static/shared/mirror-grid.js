@@ -784,13 +784,6 @@
       }
     }
 
-    function closeSocket(tile) {
-      if (!tile.ws) return;
-      var socket = tile.ws;
-      tile.ws = null;
-      try { socket.close(); } catch (error) {}
-    }
-
     function stopTile(tile, keepError) {
       tile.requestEpoch = (tile.requestEpoch || 0) + 1;
       clearRetry(tile);

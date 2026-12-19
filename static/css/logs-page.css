@@ -1170,3 +1170,15 @@ html, body { margin:0; height:100%; }
 #runtime-range { font-size:12px; }
 .page-logs .is-hidden { display:none!important; }
 @media(max-width:560px) { .page-logs .log-tabs .view-tab { padding:0 6px; font-size:12px; } }
+
+#audit-overview { margin-bottom:14px; }
+#audit-overview > summary { font-size:13px; color:var(--admin-muted); padding:8px 0; }
+#log-retention-panel > summary { flex-wrap:wrap; }
+#log-retention-state { white-space:normal; overflow-wrap:anywhere; }
+@media (max-width:767px) {
+  #logs-panel > .panel-header .panel-tools { gap:7px; }
+  #logs-panel .panel-subtitle { display:none; }
+  #logs-panel .refresh-meta { flex-basis:100%; }
+  #logs-panel .tool-btn { padding-inline:10px; }
+  #audit-overview { margin-bottom:8px; }
+}

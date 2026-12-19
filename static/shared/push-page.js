@@ -34,6 +34,12 @@
   function el(id) { return document.getElementById(id); }
   function channel() { return form.querySelector('[name=channel]:checked').value; }
   var template = el('push-template'), saved = {}, dirty = false, ready = false, busy = false;
+  var alasDirty = false, savedAlasName = '', savedAlasField = '';
+  window.addEventListener('beforeunload', function(event){
+    if(!dirty && !alasDirty) return;
+    event.preventDefault();
+    event.returnValue = '';
+  });
   var defaults = { user_id: '{qq}', title: '{title}', content: '{message}', event: '{event}' };
   var qqInput = el('push-test-qq');
   qqInput.placeholder = t('测试收件 QQ', 'Test QQ number');
@@ -112,7 +118,18 @@
       t('填写 OneBot HTTP 服务地址，自动追加 /send_msg。','Enter the OneBot HTTP base URL. /send_msg is appended automatically.');
     updateTest();
   }
-  var drafts = {}, activeChannel;
+  var drafts = {}, activeChannel, savedFields;
+  function formValues() {
+    return Array.from(form.querySelectorAll('input,select,textarea'),function(input){
+      return input.type==='checkbox'||input.type==='radio' ? input.checked : input.value;
+    });
+  }
+  function channelHasEdits() {
+    return formValues().some(function(value,index){return value!==savedFields[index];}) ||
+      Object.keys(drafts).some(function(key){
+        return key!==activeChannel && Object.values(drafts[key]).some(Boolean);
+      });
+  }
   function apply(data) {
     drafts = {};
     activeChannel = data.provider || 'custom';
@@ -139,6 +156,7 @@
       el('variables').appendChild(button);
     });
     ready = true;
+    savedFields = formValues();
     dirty = false;
     sync();
   }
@@ -147,7 +165,6 @@
   }
   function message(text,tone) { result('push-status',text,tone); }
   function changed(e) {
-    dirty = true;
     if (e.target.name === 'channel') {
       var previous = drafts[activeChannel] = {}, next = drafts[channel()] || {};
       ['push-url','push-token','push-headers','push-clear-token','push-clear-headers'].forEach(function(id){
@@ -157,7 +174,8 @@
       });
       activeChannel = channel();
     }
-    message(t('有未保存的更改','Unsaved changes'));
+    dirty = channelHasEdits();
+    message(dirty ? t('有未保存的更改','Unsaved changes') : '');
     sync();
   }
   form.addEventListener('input',changed);
@@ -232,8 +250,16 @@
       .finally(function(){refreshButton.disabled=false;});
   };
   var source=el('push-alas-source'), field=el('push-alas-field'), saveAlas=el('push-alas-save');
-  function syncAlas(){field.parentElement.hidden=!source.value;}
-  source.onchange=syncAlas;
+  function syncAlas(){
+    field.parentElement.hidden=!source.value;
+    alasDirty=source.value!==savedAlasName || field.value.trim()!==savedAlasField;
+    saveAlas.disabled=source.disabled || !alasDirty;
+  }
+  function changeAlas(){
+    syncAlas();
+    result('alas-result',alasDirty?t('ALAS 模板尚未保存','Unsaved ALAS template'):'');
+  }
+  source.onchange=field.oninput=changeAlas;
   source.disabled=field.disabled=saveAlas.disabled=true;
   syncAlas();
   Promise.all([api.configured('push.alasTemplate'),api.configured('push.alasConfigs')]).then(function(values){
@@ -242,7 +268,8 @@
     if (current && !names.includes(current)) names.unshift(current);
     names.forEach(function(name){source.add(new Option(name,name));});
     source.value=current;
-    field.value=values[0].recipient_field || 'data.user_id';
+    field.value=savedAlasField=values[0].recipient_field || 'data.user_id';
+    savedAlasName=current;
     source.disabled=field.disabled=saveAlas.disabled=false;
     syncAlas();
     if (!names.length) result('alas-result',t('暂无配置，请先在 ALAS 管理中添加。','Add a profile in ALAS first.'));
@@ -252,9 +279,12 @@
     if (saveAlas.disabled) return;
     source.disabled=field.disabled=saveAlas.disabled=true;
     api.configured('push.alasTemplate.save',{body:{config_name:source.value,recipient_field:field.value.trim()}})
-      .then(function(){result('alas-result',t('ALAS 模板已保存。','ALAS template saved.'),'success');})
+      .then(function(){
+      savedAlasName=source.value;
+      savedAlasField=field.value.trim();
+      result('alas-result',t('ALAS 模板已保存。','ALAS template saved.'),'success');})
       .catch(function(err){result('alas-result',errorText(err),'error');})
-      .finally(function(){source.disabled=field.disabled=saveAlas.disabled=false;});
+      .finally(function(){source.disabled=field.disabled=false;syncAlas();});
   };
   lockForm(true);
   api.configured('push.config').then(function(data){apply(data);lockForm(false);message('');})

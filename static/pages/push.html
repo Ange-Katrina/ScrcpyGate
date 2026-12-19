@@ -84,7 +84,7 @@
                 <div class="push-events"><label class="event-row"><i data-lucide="wifi-off"></i><span><b data-en="Device offline">设备离线</b><small data-en="Admins and users with viewing access">通知管理员和有查看权限的用户</small></span><input role="switch" type="checkbox" name="event" value="device_offline"></label>
 <label class="event-row"><i data-lucide="calendar-clock"></i><span><b data-en="Account expiring">账户即将到期</b><small data-en="Remind users before expiry">到期前提醒用户续期</small></span><input role="switch" type="checkbox" name="event" value="account_expiring"></label>
 <label class="event-row"><i data-lucide="calendar-x"></i><span><b data-en="Account expired">账户已到期</b><small data-en="Notify users after expiry">账户到期后通知用户</small></span><input role="switch" type="checkbox" name="event" value="account_expired"></label></div>
-                <div class="push-actions"><div class="push-status" id="push-status" role="status" aria-live="polite" data-en="Loading…">正在读取配置…</div><button id="push-save" type="submit" disabled><span data-en="Save settings">保存设置</span></button></div>
+                <div class="push-actions"><div class="push-status" id="push-status" role="status" aria-live="polite" data-en="Loading…">正在读取配置…</div><button id="push-save" type="submit" disabled><span data-en="Save channel and alerts">保存渠道与自动推送</span></button></div>
               </section>
             </form>
             <div class="push-side">
@@ -100,7 +100,7 @@
             <form id="push-alas-form" class="push-alas-form">
               <label class="push-field"><span data-en="Template configuration">模板配置</span><select id="push-alas-source"><option value="" data-en="Disabled">不自动配置</option></select></label>
               <label class="push-field"><span data-en="Recipient field">收件人字段</span><input id="push-alas-field" type="text" autocomplete="off" value="data.user_id" placeholder="data.user_id"><small data-en="Path in the template's OnePushConfig YAML. Only this value is replaced with the account QQ number.">仅替换 OnePushConfig 中的收件 QQ。</small></label>
-              <button id="push-alas-save" type="submit"><i data-lucide="save"></i><span data-en="Save template">保存模板</span></button>
+              <button id="push-alas-save" type="submit"><i data-lucide="save"></i><span data-en="Save ALAS template">保存 ALAS 模板</span></button>
             <div class="push-status" id="alas-result" role="status"></div></form>
             <p class="push-alas-note" data-en="Existing manual settings and running ALAS configurations are preserved. Users without QQ receive no push configuration.">跳过运行中、已手动配置或未填写 QQ 的账户。</p>
           </section>

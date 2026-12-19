@@ -10,13 +10,17 @@ from app.config import secret_value
 from unittest.mock import patch
 
 
+# Preserve Winsock and the Python user site without inheriting operator settings.
+CHILD_ENV = {k: os.environ[k] for k in ("SYSTEMROOT", "APPDATA") if os.name == "nt" and k in os.environ}
+
+
 class DeploymentTests(unittest.TestCase):
     def check_config(self, **env):
         with tempfile.TemporaryDirectory() as directory:
             result = subprocess.run(
                 [sys.executable, "-m", "app.deployment", "check"],
-                env={"WEB_SCRCPY_DATA_DIR": directory, **env},
-                text=True, capture_output=True, check=False,
+                env={**CHILD_ENV, "PYTHONIOENCODING": "utf-8", "WEB_SCRCPY_DATA_DIR": directory, **env},
+                encoding="utf-8", capture_output=True, check=False,
             )
             self.assertEqual(list(Path(directory).iterdir()), [])
             return result
@@ -78,5 +82,5 @@ rt.install({'SESSION_IDLE_HOURS': 72, 'SESSION_MAX_DAYS': 1})
 short = storage.create_session('admin')
 assert short['expires_at'] - short['created_at'] == 86400
 assert storage.renew_session(short['sid'])['expires_at'] == short['absolute_expires_at']
-"""], check=True, env={"WEB_SCRCPY_DATA_DIR": directory, "REMEMBER_ADMIN_DAYS": "2",
+"""], check=True, env={**CHILD_ENV, "WEB_SCRCPY_DATA_DIR": directory, "REMEMBER_ADMIN_DAYS": "2",
                        "REMEMBER_USER_DAYS": "9", "SESSION_IDLE_HOURS": "3"})

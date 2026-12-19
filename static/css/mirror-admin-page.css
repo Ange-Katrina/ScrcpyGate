@@ -329,3 +329,12 @@
   .wb-layout-head h2 { font-size:16px; }
   .wb-preview-modes .sg-seg { padding:0 8px; }
 }
+
+#workbench-layout .wb-row { scroll-margin-bottom:100px; }
+.page-mirror-admin .wb-foot:not(.has-draft) { position:static; }
+@media(max-width:767px) {
+  #workbench-roletabs .sg-segments { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); width:100%; }
+  #workbench-roletabs small { display:none; }
+  .page-mirror-admin .wb-foot { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  #workbench-save { grid-column:1/-1; }
+}

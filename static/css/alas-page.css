@@ -1225,3 +1225,10 @@ html, body { margin:0; height:100%; }
 #alasSetup .setup-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-top:20px; }
 #alasSetup button:disabled { opacity:.55; cursor:wait; }
 @media (max-width:480px) { #alasSetup { padding:18px; } }
+
+#alasOpenPageBtn[hidden], #alasCfgOpenAlas[aria-disabled=true], #alasCfgDetail:has(#alasCfgDetailChips:empty) { display:none; }
+#alas-empty-connect { margin-top:8px; }
+@media(max-width:640px) {
+  .page-alas .alas-tabs { gap:2px; padding-inline:4px; }
+  .page-alas .alas-tabs .alas-tab { padding-inline:5px; white-space:normal; }
+}

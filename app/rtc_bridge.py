@@ -178,9 +178,10 @@ class RTCBridge:
             if not waiter.done() or waiter.cancelled():
                 waiter.cancel()
                 await asyncio.to_thread(self.host.discard, msg["id"])
-        if reply.get("type") != "answer" or reply.get("peer") != peer:
+        answer = reply.get("sdp")
+        if reply.get("type") != "answer" or reply.get("peer") != peer or not isinstance(answer, str) or not answer:
             raise ConnectionError("RTC offer rejected")
-        return reply["sdp"]
+        return answer
 
     async def detach(self, peer):
         if self.host is not None and not self._stopped.is_set():

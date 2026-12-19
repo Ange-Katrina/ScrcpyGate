@@ -628,8 +628,8 @@
         $('devStatusOnline').textContent = s.online + ' / ' + s.total + ' 台';
         $('devStatusStreaming').textContent = s.streaming + ' 台设备';
         $('devStatusViewers').textContent = s.viewers + ' 个客户端';
-        var attention = s.offline + s.disabled + s.checkFail;
-        $('devStatusAttention').textContent = attention + ' 台需处理' + (s.connecting ? ' · ' + s.connecting + ' ' + tr('检查中') : '') + (s.unknown ? ' · ' + s.unknown + ' 台未检查' : '');
+        var attention = s.offline + s.checkFail;
+        $('devStatusAttention').textContent = attention + ' 台需处理' + (s.disabled ? ' · ' + s.disabled + ' ' + tr('已停用') : '') + (s.connecting ? ' · ' + s.connecting + ' ' + tr('检查中') : '') + (s.unknown ? ' · ' + s.unknown + ' 台未检查' : '');
         $('devStatusAttentionWrap').classList.toggle('warning', attention > 0);
         $('devStatusSync').textContent = lastSyncText === '从未' ? '从未' : '今天 ' + lastSyncText;
       }
@@ -695,6 +695,10 @@
         el.textContent = val;
         el.className = cls || '';
       }
+      function formatCodecMbps(bps) {
+        if (bps > 0 && bps < 100000) return '<0.1';
+        return String(Math.round(bps / 100000) / 10);
+      }
       function renderDetail() {
         var d = selectedId ? devById(selectedId) : null;
         if (!d) {
@@ -735,7 +739,7 @@
         fact('devFactCodec', codec ? codec.name + kind : '—');
         $('devFactCodec').title = codec ? codec.name + kind : '';
         var modes = codec ? [codec.cbr && 'CBR', codec.vbr && 'VBR'].filter(Boolean) : [];
-        fact('devFactRate', codec ? [codec.min / 1000000 + '–' + codec.max / 1000000 + ' Mbps'].concat(modes).join(' · ') : '—');
+        fact('devFactRate', codec ? [formatCodecMbps(codec.min) + '–' + formatCodecMbps(codec.max) + ' Mbps'].concat(modes).join(' · ') : '—');
         $('devFactRate').title = codec ? Object.keys(codec.sizes).filter(function(k){ return codec.sizes[k]; }).join(' · ') : '';
         fact('devFactAdb', d.adb || '未配置');
         fact('devFactHeartbeat', d.heartbeat || '—');
@@ -746,10 +750,10 @@
         toggleBtn.disabled = false;
         if (isDisabled) {
           toggleBtn.innerHTML = icon('power') + '<span>启用设备</span>';
-          toggleBtn.classList.add('danger');
+          toggleBtn.classList.remove('danger');
         } else {
           toggleBtn.innerHTML = icon('power') + '<span>停用设备</span>';
-          toggleBtn.classList.remove('danger');
+          toggleBtn.classList.add('danger');
         }
         $('devEditBtn').disabled = false;
         $('devDeleteBtn').disabled = false;

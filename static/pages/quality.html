@@ -86,7 +86,7 @@
         <div class="admin-content workspace-refined page-quality">
           <div class="page-heading">
             <h1>画质与传输</h1>
-            <p>画质档位、传输链路与自动停止策略</p>
+            <p>画质、连接与会话策略</p>
           </div>
 
           <div class="quality-segments sg-segments" role="tablist" aria-label="画质与传输分区">
@@ -96,7 +96,8 @@
             <button class="quality-seg sg-seg" type="button" role="tab" id="seg-runtime" data-seg="runtime" aria-selected="false" aria-controls="seg-panel-runtime" tabindex="-1"><i data-lucide="settings-2"></i><span>运行设置</span></button>
           </div>
 
-            <div class="quality-overview" role="status" aria-live="polite">
+            <div id="quality-draft-note" role="status" hidden></div>
+        <div class="quality-overview" role="status" aria-live="polite">
               <div class="active-config">
                 <div class="active-config-label"><i data-lucide="check-circle"></i>默认画质预设</div>
                 <div class="active-config-value" id="active-config-text">正在加载</div>
@@ -608,12 +609,23 @@
           <section id="seg-panel-runtime" data-seg-panel="runtime" role="tabpanel" aria-labelledby="seg-runtime" hidden>
             <form id="runtime-form">
               <div class="panel runtime-bar">
-                <select class="q-input" id="runtime-scope" aria-label="配置范围"><option value="">全局设置</option></select>
+                <label class="runtime-scope-label" for="runtime-scope"><i data-lucide="layers"></i>配置范围</label>
+                  <select class="q-input" id="runtime-scope" aria-label="配置范围"><option value="">全局设置</option></select>
                 <span role="status" id="runtime-message"></span>
                 <button class="q-btn" type="button" id="runtime-refresh">重新加载</button>
                 <button class="q-btn q-btn-primary" type="submit" id="runtime-save" disabled>保存运行设置</button>
               </div>
-              <fieldset id="runtime-inputs" disabled><div id="runtime-fields"></div></fieldset>
+              <fieldset id="runtime-inputs" disabled>
+                  <div class="runtime-layout">
+                    <div id="runtime-nav" class="panel">
+                      <label class="runtime-search"><i data-lucide="search"></i><input type="search" id="runtime-search" autocomplete="off" aria-label="查找设置" placeholder="查找设置"></label>
+                      <select id="runtime-group" class="q-input" aria-label="设置分组"></select>
+                      <div id="runtime-groups" role="group" aria-label="设置分组"></div>
+                    </div>
+                    <div id="runtime-fields"></div>
+                  </div>
+                  <div id="runtime-diagnostics"></div>
+                </fieldset>
             </form>
           </section>
 
@@ -626,14 +638,14 @@
               </div>
             </div>
             <div class="quality-actions">
-              <details class="admin-disclosure change-box">
-                <summary class="change-head"><i data-lucide="list-checks"></i>待保存变更摘要<span class="change-scope" id="change-scope" hidden></span><span class="change-count" id="change-count">0</span></summary>
+              <details class="admin-disclosure change-box" data-start-closed>
+                <summary class="change-head"><i data-lucide="list-checks"></i>待保存变更<span class="change-scope" id="change-scope" hidden></span><span class="change-count" id="change-count">0</span></summary>
                 <div class="change-list" id="change-list" hidden></div>
                 <div class="change-empty" id="change-empty">暂无未保存的变更</div>
               </details>
               <div class="quality-actions-btns">
                 <button class="q-btn" id="btn-reset" type="button"><i data-lucide="rotate-ccw"></i>重置为默认设置</button>
-                <button class="q-btn q-btn-primary" id="btn-save" type="button"><i data-lucide="check"></i>保存设置</button>
+                <button class="q-btn q-btn-primary" id="btn-save" type="button"><i data-lucide="check"></i>保存画质和策略</button>
               </div>
             </div>
           </div>

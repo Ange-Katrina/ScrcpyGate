@@ -5,7 +5,6 @@ import struct
 
 PACKET_FLAG_CONFIG = 1 << 63
 PACKET_FLAG_KEY_FRAME = 1 << 62
-PACKET_PTS_MASK = PACKET_FLAG_KEY_FRAME - 1
 ANNEX_B_PREFIXES = (b"\x00\x00\x00\x01", b"\x00\x00\x01")
 log = logging.getLogger("webscrcpy.scrcpy_demuxer")
 

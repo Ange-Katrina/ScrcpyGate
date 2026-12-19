@@ -259,7 +259,7 @@ class _VideoStreamState:
 
     def bind_rtc(self, client, session, payload):
         bridge = getattr(getattr(session, "scrcpy", None), "rtc", None)
-        if client.terminated or not client.rtc_requested or not isinstance(bridge, RTCBridge):
+        if self.bridge is not None or client.terminated or not client.rtc_requested or not isinstance(bridge, RTCBridge):
             return False
         generation = session._current_video_generation()
         if payload.get("rtc_epoch", generation) != generation:
@@ -278,7 +278,7 @@ class _VideoStreamState:
         task, self.negotiation = self.negotiation, None
         sent, self.offered = self.offered, False
         try:
-            if task is not None:
+            if task is not None and task is not asyncio.current_task():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
         finally:
@@ -289,16 +289,16 @@ class _VideoStreamState:
         bridge = self.bridge
         try:
             answer = await bridge.answer(client.id, sdp)
-        except (OSError, ValueError, asyncio.TimeoutError):
+        except (OSError, ValueError):
             if self.bridge is bridge and not client.terminated:
                 client.push_notice({"type": "rtc_fallback", "rtc_epoch": self.epoch})
-                await bridge.detach(client.id)
+                await self.release_rtc(client)
             return
         if self.bridge is not bridge or bridge is not getattr(session.scrcpy, "rtc", None) or client.terminated:
             return
         self.answered = client.push_notice({"type": "rtc_answer", "rtc_epoch": self.epoch, "sdp": answer})
         if not self.answered:
-            await bridge.detach(client.id)
+            await self.release_rtc(client)
 
     async def signal(self, msg, client, session):
         if self.bridge is None or client.terminated or msg.get("rtc_epoch") != self.epoch:

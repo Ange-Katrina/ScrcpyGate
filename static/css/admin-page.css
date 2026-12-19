@@ -831,3 +831,13 @@ html, body { margin:0; height:100%; }
     }
 
     @media (prefers-reduced-motion:reduce){ *,*::before,*::after { transition:none!important; animation:none!important; } }
+
+@media (min-width:768px) {
+  .device-table { min-width:760px; }
+  .device-table :is(th,td) { padding-inline:8px; }
+  .device-table :is(th,td):last-child:not([colspan]) {
+    position:sticky; right:0; z-index:1; background:var(--admin-surface); box-shadow:-1px 0 var(--admin-line);
+  }
+  .device-table th:last-child { background:var(--admin-field); }
+}
+.status-chip.disabled { background:var(--admin-field); color:var(--admin-muted); }

@@ -1,4 +1,6 @@
 """Regression checks for explicit ALAS onboarding."""
+from contextlib import nullcontext
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,7 +37,9 @@ class SetupTests(unittest.TestCase):
     def test_each_step_requires_a_distinct_action(self):
         with tempfile.TemporaryDirectory() as folder:
             args = SimpleNamespace(root=Path(folder))
-            with patch.object(runtime, "detect", return_value={"state": "available"}), \
+            lock = patch.object(runtime, "exclusive") if os.name == "nt" else nullcontext()
+            with lock, \
+                    patch.object(runtime, "detect", return_value={"state": "available"}), \
                     patch.object(runtime, "prepare") as prepare, patch.object(runtime, "start") as start, \
                     patch.object(runtime, "read_config") as token:
                 self.assertEqual(runtime.perform(args, "link")["state"], "interrupted")
