@@ -22,6 +22,7 @@ ROOT_FILES = (
     "VERSION",
     "adb_manager.py",
     "compose.host.yaml",
+    "compose.rtc.yaml",
     "compose.build.yaml",
     "compose.yaml",
     "config.example.yaml",
@@ -30,6 +31,14 @@ ROOT_FILES = (
     "docker-entrypoint.sh",
     "requirements.txt",
     "scrcpy-server",
+    "scrcpy-server-v5.1",
+    "rtc/README.md",
+    "rtc/go.mod",
+    "rtc/go.sum",
+    "rtc/main.go",
+    "rtc/device.go",
+    "rtc/bridge.go",
+    "rtc/media.go",
     "scrcpy.py",
 )
 ROOT_DIRECTORIES = ("app", "static", "adb/linux")

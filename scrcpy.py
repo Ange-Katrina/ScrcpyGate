@@ -3,8 +3,10 @@ from threading import Lock, Thread
 import logging
 import subprocess
 import socket
+import struct
 import time
 from adb_manager import ADBManager
+from app.rtc_bridge import RTCBridge
 from app.config import env_bool as _read_env_bool
 from app.config import env_float as _read_env_float
 from app.config import env_int as _read_env_int
@@ -14,7 +16,12 @@ from app import runtime_settings as rt
 
 log = logging.getLogger("webscrcpy.scrcpy")
 
-SCRCPY_SERVER_PATH = "scrcpy-server"
+SCRCPY_SERVER_VERSION = _read_env_str("SCRCPY_SERVER_VERSION", "3.1", empty_is_default=True)
+if SCRCPY_SERVER_VERSION not in ("3.1", "5.1"):
+    raise ValueError("Unsupported SCRCPY_SERVER_VERSION")
+SCRCPY_SERVER_PATH = "scrcpy-server-v5.1" if SCRCPY_SERVER_VERSION == "5.1" else "scrcpy-server"
+# Opt in one exact ADB target only. Never interpolate this value into a shell command.
+SCRCPY_RK_SHORT_GOP_TARGET = _read_env_str("SCRCPY_RK_SHORT_GOP_TARGET", "")
 DEVICE_SERVER_PATH = "/data/local/tmp/scrcpy-server.jar"
 BASE_PORT = 6666  # Base local forward port; avoid conflict with 5555.
 SCRCPY_I_FRAME_INTERVAL = max(
@@ -100,6 +107,14 @@ SOCKET_KEEPALIVE_COUNT = max(
 _FORWARD_SETUP_LOCK = Lock()
 _RESERVED_FORWARD_PORTS: set[int] = set()
 _ORPHAN_FORWARD_PORTS: dict[int, tuple[str, str]] = {}
+
+
+def _control_wire(data, version):
+    # Browser scroll units are normalized for 3.1. 5.1 multiplies both axes by 16.
+    if version != "5.1" or len(data) != 21 or data[0] != 3:
+        return data
+    x, y = struct.unpack_from(">hh", data, 13)
+    return bytes(data[:13]) + struct.pack(">hh", round(x / 16), round(y / 16)) + bytes(data[17:])
 
 
 def _forward_command(adb_path, target, *args):
@@ -233,12 +248,14 @@ class Scrcpy:
         self.audio_thread = None
         self.control_thread = None
         self.android_process = None
+        self.rtc = None
         
         self.adb_manager = ADBManager()
         self.adb_path = self.adb_manager.adb_path
         self.device_id = None
         self.device_address = None
         self.frame_interval = SCRCPY_I_FRAME_INTERVAL
+        self.short_gop_active = False
         self.low_latency = SCRCPY_LOW_LATENCY_ENCODER_HINTS
         self.server_log_level = rt.get("SCRCPY_SERVER_LOG_LEVEL", SCRCPY_SERVER_LOG_LEVEL)
         self.encoder_name = ""
@@ -303,7 +320,7 @@ class Scrcpy:
         cmd = [self.adb_path]
         if self._adb_target:
             cmd.extend(['-s', self._adb_target])
-        cmd.extend(["push", SCRCPY_SERVER_PATH, DEVICE_SERVER_PATH])
+        cmd.extend(["push", SCRCPY_SERVER_PATH, self.rtc.jar if self.rtc else DEVICE_SERVER_PATH])
         
         try:
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=ADB_COMMAND_TIMEOUT)
@@ -331,7 +348,7 @@ class Scrcpy:
             self.adb_path,
             self._adb_target,
             f"tcp:{reserved_port}",
-            "localabstract:scrcpy",
+            "localabstract:scrcpy_" + self.rtc.scid if self.rtc else "localabstract:scrcpy",
         )
 
         try:
@@ -403,23 +420,40 @@ class Scrcpy:
 
     def _build_server_command(self):
         codec_options = f"i-frame-interval={self.frame_interval}"
+        # Rockchip counts the GOP against scrcpy's nominal 60 fps even at a
+        # 30 fps cap. Keep the tested override away from grid and fallback encoders.
+        self.short_gop_active = bool(
+            SCRCPY_RK_SHORT_GOP_TARGET
+            and SCRCPY_SERVER_VERSION == "5.1"
+            and self.encoder_name == "OMX.rk.video_encoder.avc"
+            and self.stream_mode == "raw"
+            and self.max_fps == 30
+            and self.frame_interval == 1
+            and self._adb_target == SCRCPY_RK_SHORT_GOP_TARGET
+        )
+        if self.short_gop_active:
+            codec_options = "i-frame-interval:float=0.5,frame-rate=30"
         if self.bitrate_mode in _BITRATE_MODES:
             codec_options += f",bitrate-mode={_BITRATE_MODES[self.bitrate_mode]}"
         if self.low_latency:
             codec_options += ",priority=0,latency=1"
         server_cmd = (
             f"CLASSPATH={DEVICE_SERVER_PATH} app_process / "
-            f"com.genymobile.scrcpy.Server 3.1 "
+            f"com.genymobile.scrcpy.Server {SCRCPY_SERVER_VERSION} "
             f"tunnel_forward=true log_level={self.server_log_level} "
             f"video_bit_rate={self.video_bit_rate} "
             f"video_codec=h264 "
             f"video_codec_options={codec_options} "
             f"audio=false"
         )
+        if getattr(self, "rtc", None):
+            server_cmd = server_cmd.replace(DEVICE_SERVER_PATH, self.rtc.jar, 1)
+            server_cmd += f" scid={self.rtc.scid} power_on=false clipboard_autosync=false cleanup=false"
         if self.encoder_name:
             server_cmd += f" video_encoder={self.encoder_name}"
         if self.stream_mode == "raw":
-            server_cmd += " send_device_meta=false send_frame_meta=true send_codec_meta=false"
+            server_cmd += " send_device_meta=false send_frame_meta=true"
+            server_cmd += " send_stream_meta=false" if SCRCPY_SERVER_VERSION == "5.1" else " send_codec_meta=false"
         if self.max_size > 0:
             server_cmd += f" max_size={self.max_size}"
         if self.max_fps > 0:
@@ -572,6 +606,18 @@ class Scrcpy:
             return False
         log.info("SCRCPY_DEVICE_READY target=%s state=%s", self._adb_target, state)
 
+        self.rtc = RTCBridge.select(self.adb_path, self._adb_target, SCRCPY_SERVER_VERSION, self.stream_mode)
+        if self.rtc:
+            step_started_at = time.monotonic()
+            try:
+                self.rtc.prepare()
+            except Exception as exc:
+                log.warning("RTC_UPSTREAM_FALLBACK reason=%s", type(exc).__name__)
+                self.rtc.stop()
+                self.rtc = None
+            finally:
+                self._emit_timing("rtc_prepare", step_started_at)
+
         # ADB can install the forward while transferring the server. Both must
         # finish before launch or cleanup, including when one operation fails.
         def push():
@@ -592,6 +638,8 @@ class Scrcpy:
                 if not transfer.result():
                     raise RuntimeError(self.last_error or "failed to push scrcpy server")
             if self.stop:
+                if self.rtc:
+                    self.rtc.stop()
                 self.cleanup_adb_forward()
                 return False
             self._android_server_started_at = time.monotonic()
@@ -603,11 +651,14 @@ class Scrcpy:
             # profiles.
             step_started_at = time.monotonic()
             try:
-                self.video_socket = self._connect_forward_socket(
-                    receive_buffer=1024 * 1024,
-                    tcp_nodelay=True,
-                    expect_dummy=True,
-                )
+                if self.rtc:
+                    # The device agent consumes scrcpy's first socket and dummy byte.
+                    # Only after that handshake can ADB open the control socket.
+                    self.video_socket = self.rtc.connect_video()
+                else:
+                    self.video_socket = self._connect_forward_socket(
+                        receive_buffer=1024 * 1024, tcp_nodelay=True, expect_dummy=True,
+                    )
             finally:
                 self._emit_timing("video_socket", step_started_at)
             log.info("SCRCPY_VIDEO_SOCKET_CONNECTED target=%s port=%s", self._adb_target, self.local_port)
@@ -656,6 +707,10 @@ class Scrcpy:
                     sock.close()
                 except (OSError, socket.error):
                     pass
+
+        if self.rtc:
+            self.rtc.stop()
+            self.rtc = None
 
         # Wait for worker threads to finish.
         threads_to_join = [
@@ -724,7 +779,7 @@ class Scrcpy:
                 # reader keeps its existing blocking behavior.
                 if callable(set_timeout):
                     set_timeout(SCRCPY_CONTROL_SEND_TIMEOUT_SECONDS)
-                sock.sendall(data)
+                sock.sendall(_control_wire(data, SCRCPY_SERVER_VERSION))
                 return True
             except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, socket.timeout, TimeoutError) as e:
                 log.warning("SCRCPY_CONTROL_SEND_LOST target=%s error=%s", self._adb_target, e)

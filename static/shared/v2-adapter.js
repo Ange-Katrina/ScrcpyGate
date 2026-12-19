@@ -33,6 +33,10 @@
     videoSocketDevice: '',  // 视频通道当前绑定的设备公共 id(换设备时据此重置控制)
     viewerToken: null,
     videoSocket: null,
+    rtcViewer: null,
+    rtcActive: false,
+    rtcStats: null,
+    rtcEpoch: null,
     controlSocket: null,
     controlSocketDevice: '',// 控制通道当前绑定的设备公共 id(绝不复用其它设备的控制通道)
     controlOwnership: false,
@@ -977,6 +981,7 @@
       displayName: d.display_name || d.name,
       enabled: d.enabled !== false,
       ...deviceConnection(d),
+      rtcAvailable: d.rtc_available === true,
       adb: adb,
       codec: (admin && admin.codec) || d.codec || null,
       address: adb,
@@ -1804,11 +1809,11 @@
 
   if (window.addEventListener) window.addEventListener('resize', updateVideoRotationLayout);
 
-  function ensureVideoElement() {
+  function ensureVideoElement(presentedElement) {
     var surface = videoSurface();
     if (!surface) return null;
     if (state.videoEl && state.videoEl.parentNode) return state.videoEl;
-    var el = document.createElement('video');
+    var el = presentedElement || document.createElement('video');
     el.id = 'sg-raw-v2-video';
     el.tabIndex = 0;
     el.setAttribute('autoplay', '');
@@ -1859,19 +1864,74 @@
       window.clearInterval(state.videoLatencyTimer);
       state.videoLatencyTimer = null;
     }
+    if (state.releaseVideoRate) state.releaseVideoRate();
     state.videoLatencyLastSeekAt = 0;
     state.videoLatencyRecovering = false;
   }
 
   function startVideoLatencyGuard() {
     if (state.videoLatencyTimer) return;
+    // Keep headroom for the encoder's 100 ms static repeats. Only change
+    // the rate we own, and give it back immediately on a stall or teardown.
+    var video = state.videoEl;
+    var owned = 0;
+    var low = 0, high = 0, reserveUntil = 0;
+    function setRate(rate) {
+      if (!video) return;
+      try {
+        if (owned && video.playbackRate !== owned) owned = 0;
+        if (!owned && video.playbackRate !== 1) return;
+        if (video.playbackRate !== rate) video.playbackRate = rate;
+        owned = rate === 1 ? 0 : rate;
+      } catch (e) { owned = 0; }
+    }
+    function resetRate() {
+      low = high = 0;
+      if (owned) setRate(1);
+    }
+    function onWaiting() {
+      if (state.videoFrameReady) reserveUntil = Date.now() + 3000;
+      resetRate();
+    }
+    if (video && video.addEventListener) {
+      video.addEventListener('waiting', onWaiting);
+      video.addEventListener('seeking', resetRate);
+      video.addEventListener('pause', resetRate);
+    }
+    state.releaseVideoRate = function () {
+      resetRate();
+      if (video && video.removeEventListener) {
+        video.removeEventListener('waiting', onWaiting);
+        video.removeEventListener('seeking', resetRate);
+        video.removeEventListener('pause', resetRate);
+      }
+      state.releaseVideoRate = null;
+    };
+    function adjustRate(el, lag, tuning) {
+      var player = state.jmuxer;
+      if (!player || !player.sgShortGop || !state.videoFrameReady || el.paused || el.seeking ||
+          el.readyState < 3 || state.rawV2AwaitingKeyframe || lag >= tuning.seekThresholdSeconds) {
+        resetRate();
+        return;
+      }
+      var smooth = player.sgSmoothPlayback;
+      var extra = smooth && Date.now() < reserveUntil ? 0.025 : 0;
+      var floor = smooth ? 0.130 + extra : 0.110;
+      var ceiling = smooth ? 0.185 + extra : 0.160;
+      low = smooth && lag < 0.105 + extra ? low + 1 : 0;
+      high = lag >= ceiling ? high + 1 : 0;
+      if (owned && el.playbackRate !== owned) owned = 0;
+      if ((owned > 1 && lag <= floor) || (owned && owned < 1 && lag >= floor)) resetRate();
+      else if (!owned && high >= 2) setRate(smooth ? 1.08 : 1.10);
+      else if (!owned && low >= 2) setRate(0.94);
+    }
     state.videoLatencyTimer = window.setInterval(function () {
       var el = state.videoEl;
-      if (!el || !el.buffered || !el.buffered.length || el.seeking) return;
+      if (!el || el !== video || !el.buffered || !el.buffered.length || el.seeking) return resetRate();
       var end;
-      try { end = el.buffered.end(el.buffered.length - 1); } catch (e) { return; }
+      try { end = el.buffered.end(el.buffered.length - 1); } catch (e) { return resetRate(); }
       var current = Number(el.currentTime);
-      if (!isFinite(end) || !isFinite(current)) return;
+      if (!isFinite(end) || !isFinite(current)) return resetRate();
       // JMuxer also checks once per second. Use an upper/lower hysteresis pair
       // so normal append jitter does not cause repeated seeks and waiting /
       // playing event churn on otherwise healthy streams.
@@ -1879,6 +1939,7 @@
       var now = (window.performance && typeof window.performance.now === 'function')
         ? window.performance.now() : Date.now();
       var lag = end - current;
+      adjustRate(el, lag, tuning);
       if (state.videoLatencyRecovering && lag <= tuning.recoverySeconds) {
         state.videoLatencyRecovering = false;
         return;
@@ -1999,6 +2060,11 @@
       state.videoFrameRevealTimer = null;
     }
     state.videoFrameReady = true;
+    if (state.jmuxer && state.jmuxer.sgFirstIdrAt) {
+      videoRecord('startup_ready', 'info', '首帧已就绪', {
+        keyframe_to_ready_ms: Math.round(performance.now() - state.jmuxer.sgFirstIdrAt)
+      });
+    }
     state.videoPlaying = true;
     state.firstFrameRecoveryCount = 0;
     clearFirstFrameWatchdog();
@@ -2128,7 +2194,7 @@
       ? Math.max(1, Math.min(120, Math.round(configuredFps)))
       : 24;
     try {
-      state.jmuxer = new JMuxer({
+      var player = state.jmuxer = new JMuxer({
         node: el,
         mode: 'video',
         flushingTime: 0,
@@ -2143,7 +2209,16 @@
         readFpsFromTrack: true,
         debug: false,
         onReady: function () {
-          if (state.videoEl !== el) return;
+          if (state.videoEl !== el || state.jmuxer !== player) return;
+          try {
+            if (sharedRawV2 && sharedRawV2.flushStartup && !sharedRawV2.flushStartup(player, el)) {
+              state.rawV2AwaitingKeyframe = true;
+              requestFreshKeyframe('startup_gap');
+            }
+          } catch (error) {
+            schedulePlayerRecovery();
+            return;
+          }
           state.videoSurfaceReady = true;
           startVideoLatencyGuard();
           if (state.controlOwnership) bindScrcpyInput(state.deviceId);
@@ -2174,9 +2249,13 @@
       return false;
     }
     if (state.controlOwnership) bindScrcpyInput(state.deviceId);
+    state.jmuxer.sgShortGop = !!(sessionVideo.encoder && sessionVideo.encoder.short_gop);
+    state.jmuxer.useServerCadence = true;
     try {
-      state.jmuxer.useServerCadence = window.sessionStorage.getItem('sg.serverCadence') === '1';
+      state.jmuxer.useServerCadence = window.sessionStorage.getItem('sg.serverCadence') !== '0';
     } catch (e) { /* Storage may be disabled. Keep the default timing. */ }
+    state.jmuxer.sgSmoothPlayback = state.jmuxer.sgShortGop && state.jmuxer.useServerCadence &&
+      sessionVideo.profile !== 'low_latency';
     return true;
   }
 
@@ -2326,6 +2405,7 @@
   }
 
   function schedulePlayerRecovery() {
+    if (state.rtcActive) return;
     var wasVisible = state.videoFrameReady || state.videoPlaying;
     state.videoSurfaceReady = false;
     if (wasVisible) emitVideoLifecycle('scrcpygate:videodrop');
@@ -2619,6 +2699,70 @@
     }
   }
 
+  function stopRTC() {
+    var receiver = state.rtcViewer;
+    state.rtcViewer = null;
+    state.rtcStats = null;
+    state.rtcEpoch = null;
+    if (receiver) receiver.close();
+    if (state.rtcActive) {
+      state.rtcActive = false;
+      destroyPlayer();
+      resetVideoRateMeter();
+    }
+  }
+
+  function startRTC(ws, epoch) {
+    if (!window.ScrcpyGateRTC || state.rtcViewer) return;
+    function current() { return state.watchActive && state.videoSocket === ws && ws.readyState === 1; }
+    state.rtcEpoch = epoch;
+    function send(data) { if (current()) ws.send(JSON.stringify(Object.assign({rtc_epoch: epoch}, data))); }
+    try {
+      var viewer = window.ScrcpyGateRTC.create({
+        deviceId: state.deviceId,
+        current: function () { return current() && state.rtcViewer === viewer; },
+        send: send,
+        present: function (element) {
+          if (state.playerRecoveryTimer) window.clearTimeout(state.playerRecoveryTimer);
+          state.playerRecoveryTimer = null;
+          destroyPlayer();
+          resetVideoRateMeter();
+          state.rtcActive = true;
+          var el = ensureVideoElement(element);
+          if (!el) throw new Error('surface missing');
+          state.videoSurfaceReady = true;
+          state.rawV2KeyframeSeen = true;
+          state.rawV2AwaitingKeyframe = false;
+          emitVideoSize(el.videoWidth, el.videoHeight, true);
+          emitVideoLifecycle('scrcpygate:videokeyframe');
+          markVideoFrameReady(el);
+          if (state.controlOwnership) bindScrcpyInput(state.deviceId);
+          syncScrcpyInputGeometry();
+          videoRecord('rtc', 'info', 'WebRTC 首帧已显示');
+        },
+        rate: function (mbps, fps, report) {
+          state.videoRateMbps = Math.round(mbps * 10) / 10;
+          state.videoFps = Math.round(fps);
+          state.rtcStats = {decoded: report.framesDecoded, dropped: report.framesDropped,
+            packetsLost: report.packetsLost, freezes: report.freezeCount};
+          emitVideoRate(mbps);
+          emitVideoFps(state.videoFps);
+        },
+        fallback: function (reason, active) {
+          stopRTC();
+          videoRecord('rtc', 'warn', 'WebRTC 回退到原播放器', { reason: reason });
+          if (active) {
+            resetRawV2State(false);
+            scheduleFirstFrameWatchdog();
+            send({type:'rtc_fallback'});
+          } else send({type:'rtc_fallback', keep_playing:true});
+        }
+      });
+      state.rtcViewer = viewer;
+      viewer.start();
+    } catch (_) { stopRTC(); send({type:'rtc_fallback', keep_playing:true}); }
+  }
+
   function openVideoSocket(deviceId, viewerToken) {
     // 以视频通道实际绑定的设备为准判断"换设备":状态里的 deviceId 可能已被
     // sessions.create 提前改写,不能作为唯一依据。
@@ -2639,6 +2783,7 @@
     if (!state.watchActive) return;
     var query = '';
     var queryParts = [];
+    if (window.ScrcpyGateRTC && window.ScrcpyGateRTC.supported()) queryParts.push('rtc=1');
     if (state.viewerToken) queryParts.push('viewer_token=' + encodeURIComponent(state.viewerToken));
     // 带上稳定的浏览器设备标识：服务端据此判断「是不是同一台设备」，投屏记录里的 id
     // 因此不会每次进出都变（连接级 client_id 每次握手都会变）。
@@ -2666,6 +2811,18 @@
           return;
         }
         // 原始层：控制面消息原文（派生事件只保留结论，原文才能看到被摘要掉的字段）。
+        // SDP contains ephemeral ICE credentials. Keep it out of diagnostic exports.
+        if (msg.type === 'rtc_ready') {
+          if (msg.rtc && state.rawV2Transport === 'raw-v2') startRTC(ws, msg.rtc_epoch);
+          return;
+        }
+        if (msg.type === 'rtc_answer' || msg.type === 'rtc_fallback') {
+          if (state.rtcViewer && state.rtcEpoch === msg.rtc_epoch) {
+            if (msg.type === 'rtc_answer') state.rtcViewer.answer(msg.sdp);
+            else state.rtcViewer.fallback('server_fallback');
+          }
+          return;
+        }
         rawRecord('ws-in', String(msg.type || 'unknown'), msg);
         if (msg.type === 'hello') {
           if (msg.policy) adoptViewerStopSettings(msg.policy);
@@ -2676,6 +2833,8 @@
           state.rawV2Transport = String(msg.video_transport || '');
           state.rawV2PacketUnit = String(msg.video_packet_unit || '');
           state.rawV2ProtocolVersion = Number(msg.video_protocol_version) || 0;
+          if (msg.rtc && state.rawV2Transport === 'raw-v2') startRTC(ws, msg.rtc_epoch);
+          else if (window.ScrcpyGateRTC) window.ScrcpyGateRTC.discard();
           if (msg.session) state.session = Object.assign({}, msg.session, { client_id: msg.client_id || '' });
           emitViewerUpdate(state.session, deviceId);
           // 画面（含中断后的重连）一旦握手成功，就核对一次控制权是否还在自己手上。
@@ -2685,6 +2844,9 @@
           attachMirrorRecord();
           if (msg.session && msg.session.video) {
             var v = msg.session.video;
+            // Open the local MSE source while the encoder prepares its IDR.
+            // The packet handler retries creation and owns the reveal gate.
+            if (v.encoder && v.encoder.short_gop && state.rawV2Transport === 'raw-v2' && !state.jmuxer) ensurePlayer();
             if (v && v.max_size) {
               var canvas = videoCanvas();
               if (canvas) {
@@ -2696,6 +2858,7 @@
           }
         } else if (msg.type === 'stream_reset') {
           var wasVisible = state.videoFrameReady || state.videoPlaying;
+          stopRTC();
           videoRecord('reset', 'warn', '服务端重置画面流', {
             generation: msg.generation,
             was_visible: wasVisible
@@ -2757,6 +2920,7 @@
         }
         return;
       }
+      if (state.rtcActive) return;
       var bytes = new Uint8Array(event.data);
       if (state.rawV2Transport === 'legacy-annexb') {
         noteVideoBytes(bytes.byteLength, legacyStartsFrame(bytes));
@@ -2832,7 +2996,27 @@
           emitVideoLifecycle('scrcpygate:videokeyframe');
         }
         try {
-          if (packet.keyframe) scheduleVideoFrameReveal(state.videoEl);
+          if (packet.keyframe) {
+            scheduleVideoFrameReveal(state.videoEl);
+            // One local progress check per player. Avoid resetting the shared stream.
+            if (!state.videoFrameReady && !state.jmuxer.sgFirstIdrAt) {
+              var initialPlayer = state.jmuxer;
+              var initialVideo = state.videoEl;
+              initialPlayer.sgFirstIdrAt = performance.now();
+              window.setTimeout(function () {
+                if (state.jmuxer !== initialPlayer || state.videoEl !== initialVideo || !state.watchActive ||
+                    state.videoFrameReady || document.hidden) return;
+                if (initialVideo.readyState >= 2) { markVideoFrameReady(initialVideo); return; }
+                videoRecord('startup_wait', 'warn', '关键帧到达后仍在等待首帧', {
+                  mse_open: !!initialPlayer.mseReady, ready_state: initialVideo.readyState,
+                  buffered_ranges: initialVideo.buffered.length, feed_count: state.jmuxerFeedCount || 0
+                });
+                if (initialPlayer.mseReady && initialVideo.buffered.length === 0 &&
+                    typeof initialPlayer.releaseBuffer === 'function') initialPlayer.releaseBuffer();
+                if (initialVideo.paused) initialVideo.play().catch(function () {});
+              }, 750);
+            }
+          }
           if (sharedRawV2 && sharedRawV2.feedAccessUnit) sharedRawV2.feedAccessUnit(state.jmuxer, state.videoEl, packet);
           else state.jmuxer.feed({ video: packet.payload, duration: 0, isLastVideoFrameComplete: true });
           state.rawV2LastFedSequence = packet.sequence;
@@ -2859,6 +3043,7 @@
       // installed. Its event must not reset the new stream or schedule a
       // second reconnect.
       if (state.videoSocket !== ws) return;
+      stopRTC();
       clearFirstFrameWatchdog();
       state.videoSocket = null;
       resetVideoRateMeter();
@@ -2922,6 +3107,7 @@
   }
 
   function closeVideoSocket(destroy) {
+    stopRTC();
     cancelVideoReconnect();
     clearFirstFrameWatchdog();
     resetVideoRateMeter();
@@ -4513,6 +4699,7 @@
   var watchBindingGeneration = 0;
   function resetWatchBinding() {
     watchBindingGeneration++;
+    if (window.ScrcpyGateRTC) window.ScrcpyGateRTC.discard();
     state.viewerStopTerminal = true;
     closeVideoSocket(true);
     closeControlSocket();
@@ -4613,7 +4800,11 @@
     var previousDevice = state.videoSocketDevice || state.deviceId || '';
     if (previousDevice && (!state.videoSocket || String(previousDevice) !== String(deviceId))) resetWatchBinding();
     var generation = ++watchBindingGeneration;
-    return startViewer(deviceId, {}).then(function (payload) {
+    var request = startViewer(deviceId, {});
+    if (window.ScrcpyGateRTC && (state.publicDevices || []).some(function (d) {
+      return d.rtcAvailable && String(d.id) === String(deviceId);
+    })) window.ScrcpyGateRTC.prepare(deviceId);
+    return request.then(function (payload) {
       if (generation !== watchBindingGeneration) {
         releaseStaleViewer(deviceId, payload);
         return { ok: false, stale: true };
@@ -4639,6 +4830,9 @@
       state.deviceId = deviceId;
       openVideoSocket(deviceId, payload.viewer_token || '');
       return { ok: true, session: adapted, viewer_token: payload.viewer_token };
+    }).catch(function (err) {
+      if (generation === watchBindingGeneration && window.ScrcpyGateRTC) window.ScrcpyGateRTC.discard();
+      throw err;
     });
   }
 

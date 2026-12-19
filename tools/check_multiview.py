@@ -1,9 +1,11 @@
 """Shared-stream joins, backpressure, and departures without Android hardware."""
 import asyncio
 import struct
+import time
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
+from scrcpy import SCRCPY_SERVER_VERSION
 from app import mirror_websocket as ws
 from app.mirror_manager import MirrorManager
 from app.mirror_runtime import ClientSession, MirrorSession, _raw_v2_sequence, unpack_raw_v2_packet
@@ -41,7 +43,8 @@ class MultiViewerChecks(unittest.IsolatedAsyncioTestCase):
         config = b"\x00\x00\x01\x67\x42\x00\x1f\x00\x00\x01\x68\xce"
         key = b"\x00\x00\x01\x65\x88\x84"
         delta = b"\x00\x00\x01\x41\x9a\x20"
-        stream = packet(config, 1 << 63) + packet(key, 1 << 62)
+        config_bit = 62 if SCRCPY_SERVER_VERSION == "5.1" else 63
+        stream = packet(config, 1 << config_bit) + packet(key, 1 << (config_bit - 1))
         for byte in stream:
             self.session.publish_video(bytes([byte]))
         await asyncio.sleep(0)
@@ -95,6 +98,37 @@ class MultiViewerChecks(unittest.IsolatedAsyncioTestCase):
             self.session.remove_client(second.id)
             self.session.schedule_video_reset.assert_not_called()
 
+    async def test_short_gop_join_preserves_live_encoder_and_recovery(self):
+        self.session.encoder = {"short_gop": True}
+        gen = self.session._current_video_generation()
+        self.session.prime_client(self.first, reason="client_join")
+        self.session.schedule_video_reset.assert_not_called()
+        self.session._check_keyframe_progress(self.first.id, gen - 1)
+        self.session.schedule_video_reset.assert_not_called()
+        self.session._check_keyframe_progress(self.first.id, gen)
+        self.session.schedule_video_reset.assert_called_once_with("client_join")
+        self.session.schedule_video_reset.reset_mock()
+        self.publish(True)
+        self.session._check_keyframe_progress(self.first.id, gen)
+        self.session.prime_client(self.first, reason="client_join")
+        self.session.schedule_video_reset.assert_not_called()
+        self.assertEqual(await self.sequences(self.first), [1])
+        self.session.prime_client(self.first, reason="player_reset")
+        self.session.schedule_video_reset.assert_called_once_with("player_reset")
+        self.session.schedule_video_reset.reset_mock()
+        self.session._last_published_frame_at = 0
+        self.session.prime_client(self.first, reason="client_join")
+        self.session.schedule_video_reset.assert_called_once_with("client_join")
+
+    async def test_late_fallback_cannot_reset_shared_or_departed_client(self):
+        self.session.encoder = {"short_gop": True}
+        gen = self.session._current_video_generation()
+        self.join("second")
+        self.session._check_keyframe_progress(self.first.id, gen)
+        self.session.remove_client(self.first.id)
+        self.session._check_keyframe_progress(self.first.id, gen)
+        self.session.schedule_video_reset.assert_not_called()
+
     async def test_incomplete_chain(self):
         self.publish(True)
         for _ in range(17):
@@ -122,6 +156,63 @@ class MultiViewerChecks(unittest.IsolatedAsyncioTestCase):
         self.publish(True)
         self.assertFalse(slow.needs_keyframe)
         self.session.schedule_video_reset.assert_not_called()
+
+    async def test_burst_recovery_does_not_restart_short_gop_encoder(self):
+        self.session.encoder = {"short_gop": True}
+        self.first.queue_limit = 2
+        self.publish(True)
+        await self.sequences(self.first)
+        with patch.object(self.session.loop, "call_later") as timer:
+            for _ in range(3):
+                self.publish()
+        self.assertTrue(self.first.needs_keyframe)
+        self.session.schedule_video_reset.assert_not_called()
+        timer.assert_called_once()
+        delay, callback, *args = timer.call_args.args
+        self.assertLessEqual(delay, 0.2)
+        self.publish(True)
+        self.publish()
+        self.assertEqual(await self.sequences(self.first), [5, 6])
+        callback(*args)
+        self.session.schedule_video_reset.assert_not_called()
+
+    async def test_stalled_burst_requests_reset_only_for_current_viewer(self):
+        self.session.encoder = {"short_gop": True}
+        self.first.queue_limit = 2
+        with patch.object(self.session.loop, "call_later") as timer:
+            self.publish(True)
+            self.publish()
+            self.publish()
+        timer.assert_called_once()
+        _, callback, *args = timer.call_args.args
+        callback(*args)
+        self.session.schedule_video_reset.assert_called_once_with("queue_overflow")
+        self.session.schedule_video_reset.reset_mock()
+        self.join("second")
+        callback(*args)
+        self.session.remove_client(self.first.id)
+        callback(*args)
+        self.session.schedule_video_reset.assert_not_called()
+
+    async def test_skip_stale_overflow_after_cooldown_but_allow_manual_reset(self):
+        self.session.scrcpy = Mock()
+        self.session._last_video_reset_at = time.monotonic()
+        self.first.needs_keyframe = True
+        with patch("app.mirror_runtime.asyncio.sleep", new=AsyncMock(side_effect=lambda _: self.publish(True))) as wait:
+            self.assertFalse(await self.session.request_video_reset("queue_overflow"))
+            wait.assert_awaited_once()
+        self.session.scrcpy.scrcpy_send_control.assert_not_called()
+        self.session._last_video_reset_at = 0
+        self.session.scrcpy.scrcpy_send_control.return_value = True
+        self.assertTrue(await self.session.request_video_reset("player_reset"))
+        self.session.scrcpy.scrcpy_send_control.assert_called_once()
+
+    async def test_regular_gop_keeps_immediate_reset(self):
+        self.first.queue_limit = 2
+        self.publish(True)
+        self.publish()
+        self.publish()
+        self.session.schedule_video_reset.assert_called_once_with("queue_overflow")
 
     async def test_no_old_frames_after_restart(self):
         self.publish(True)

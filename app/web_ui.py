@@ -275,6 +275,7 @@ EXTRA_SCRIPTS = {
         # 显示状态层（画面方向自动摆正 / 源尺寸与可用空间的换算）必须在页面控制器之前。
         f'<script src="{asset_url("shared/display-control.js")}"></script>',
         RAW_V2_SCRIPT_TAG,
+        f'<script src="{asset_url("shared/rtc-viewer.js")}"></script>',
         VIDEO_TRANSITION_SCRIPT_TAG,
         ADMIN_DASHBOARD_SCRIPT_TAG,
         AUDIT_MAPPING_SCRIPT_TAG,

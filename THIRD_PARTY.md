@@ -126,3 +126,14 @@ license and this attribution when updating or redistributing the sprite.
   read-only directory (`./geoip:/app/data/geoip:ro`) and set
   `GEO_UPDATE_ENABLED=false`; the in-container updater then stays off and only
   reads the file the operator provides.
+
+## Optional scrcpy-server-v5.1
+
+Official [v5.1 Android server](https://github.com/Genymobile/scrcpy/releases/tag/v5.1), Apache-2.0.
+SHA-256 from upstream install_release.sh is 7adb82c9634e015df3b34d7eef44a2a0fde4cd2a5d302a886e438e47f15c1739.
+Set SCRCPY_SERVER_VERSION=5.1 in the service environment to opt in for all devices in that process.
+Unset it or select 3.1 and restart the process to revert. Browser scroll messages retain 3.1 units.
+
+## Optional WebRTC helpers
+
+The optional Go programs under rtc use [Pion WebRTC v4.2.30](https://github.com/pion/webrtc/tree/v4.2.30), [Pion RTP v1.10.6](https://github.com/pion/rtp/tree/v1.10.6) and [Pion RTCP v1.2.21](https://github.com/pion/rtcp/tree/v1.2.21) under the MIT license. See rtc/go.mod and rtc/go.sum for the complete dependency set. The default application image does not include the helper binaries. Redistributors of built helpers should include the applicable Go and dependency copyright notices and license texts.

@@ -67,8 +67,17 @@
   // the last picture when duration is zero. Raw v2 already has whole pictures.
   var aud = new Uint8Array([0, 0, 1, 9, 240]);
   var startupTimers = new WeakMap();
+  var pending = new WeakMap();
+  var startupLimitMs = 350;
 
   function cancelStartup(player) {
+    pending.delete(player);
+    drains.delete(player);
+    clocks.delete(player);
+    cancelRepeat(player);
+  }
+
+  function cancelRepeat(player) {
     if (!startupTimers.has(player)) return;
     clearTimeout(startupTimers.get(player));
     startupTimers.delete(player);
@@ -78,6 +87,19 @@
   // drains MSE twice as fast as frames arrive. Use the server clock so
   // WebSocket bursts don't rewrite the cadence. Never replay idle time.
   var clocks = new WeakMap();
+  // Smooth short delivery bursts without queuing pictures or inventing frames.
+  // Spread the error over subsequent samples. Cap the debt so a pause can
+  // never turn into a long replay when the sender resumes.
+  function smoothDuration(clock, last, gap, nominal) {
+    var average = last.average || nominal;
+    clock.average = Math.round((3 * average + Math.max(10, Math.min(100, gap))) / 4);
+    var target = gap + last.carry;
+    var duration = Math.round(clock.average + (target - clock.average) / 4);
+    duration = Math.max(16, Math.min(100, duration));
+    clock.carry = Math.max(-50, Math.min(70, target - duration));
+    return duration;
+  }
+
   function sampleDuration(player, packet) {
     var fallback = player.frameDuration || 0;
     if (!player.useServerCadence) return fallback;
@@ -88,25 +110,81 @@
     if (!last || !last.time || !now || packet.discontinuity ||
         last.generation !== clock.generation || ((last.sequence + 1) >>> 0) !== clock.sequence) return fallback;
     var gap = now - last.time;
+    if (player.sgSmoothPlayback) {
+      if (gap < 0 || gap > 200) return fallback;
+      return smoothDuration(clock, last, gap, fallback);
+    }
     if (gap < 0 || gap > Math.max(150, fallback * 2)) return fallback;
     // Bound individual samples and carry small rounding/batching errors
     // forward, without holding the current frame for the next packet.
-    // Build at most 80 ms of jitter reserve over four frames after idle.
-    // Leave the first response immediate and never accumulate it per GOP.
-    clock.warmup = (last.warmup || 0) + 1;
-    var target = gap + last.carry + (clock.warmup <= 4 ? 20 : 0);
-    var duration = Math.max(5, Math.min(Math.max(85, fallback), target));
+    // Cover 100ms static repeats without adding delay at every restart.
+    var target = gap + last.carry;
+    var duration = Math.max(5, Math.min(Math.max(120, fallback), target));
     clock.carry = Math.max(-25, Math.min(25, target - duration));
     return duration;
   }
 
+  function flushStartup(player, video) {
+    var queue = pending.get(player);
+    if (!queue || !player.mseReady) return true;
+    pending.delete(player);
+    if (!queue.frames.length || performance.now() - queue.start > startupLimitMs) return false;
+    for (var i = 0; i < queue.frames.length; i++) {
+      feedAccessUnit(player, video, queue.frames[i]);
+    }
+    return true;
+  }
+
+  // The init segment may still own the SourceBuffer when the last sample
+  // arrives, regardless of which came first: sourceopen or the keyframe.
+  var drains = new WeakMap();
+  function drainAfterAppend(player) {
+    var source = player.mediaSource;
+    var buffer = source && source.sourceBuffers && source.sourceBuffers[0];
+    var controller = player.bufferControllers && player.bufferControllers.video;
+    if (controller && controller.queue && !controller.queue.length) return;
+    if (!buffer || !buffer.updating || drains.has(player) || typeof player.releaseBuffer !== 'function') return;
+    function drain() {
+      if (drains.get(player) !== drain) return;
+      drains.delete(player);
+      if (player.mediaSource === source && player.mseReady && source.readyState === 'open') {
+        player.releaseBuffer();
+      }
+    }
+    drains.set(player, drain);
+    buffer.addEventListener('updateend', drain, { once: true });
+  }
+
   function feedAccessUnit(player, video, packet) {
-    cancelStartup(player);
+    cancelRepeat(player);
+    // JMuxer only creates SourceBuffers when the first complete picture
+    // arrives after sourceopen. Keep one bounded, decodable chain per player.
+    if (player.mseReady === false) {
+      var queue = pending.get(player);
+      var now = performance.now();
+      if (!queue || packet.keyframe) {
+        queue = { frames: [], bytes: 0, start: now };
+        pending.set(player, queue);
+      }
+      var prev = queue.frames[queue.frames.length - 1];
+      queue.bytes += packet.payload.byteLength;
+      if (queue.bytes > 4194304 || queue.frames.length >= 24 || now - queue.start > startupLimitMs ||
+          (!packet.keyframe && (!prev || packet.discontinuity || prev.configGeneration !== packet.configGeneration ||
+            ((prev.sequence + 1) >>> 0) !== packet.sequence))) {
+        queue.frames.length = 0;
+        return;
+      }
+      queue.frames.push(packet);
+      return;
+    }
     var bytes = new Uint8Array(packet.payload.byteLength + aud.length);
     bytes.set(packet.payload);
     bytes.set(aud, packet.payload.byteLength);
     var input = { video: bytes, duration: sampleDuration(player, packet), isLastVideoFrameComplete: true };
     player.feed(input);
+    // With flushingTime=0 the vendor retries a busy SourceBuffer only
+    // when another frame arrives. Flush the end of a burst on updateend.
+    if (video && (video.readyState < 2 || player.sgSmoothPlayback)) drainAfterAppend(player);
     if (!packet.keyframe || !video || video.readyState >= 2) return;
     // Some MSE decoders need a second sample even on a static screen.
     // Repeat only an isolated IDR locally, never across a delta or teardown.
@@ -119,6 +197,7 @@
 
   global.ScrcpyGateRawV2 = {
     feedAccessUnit: feedAccessUnit,
+    flushStartup: flushStartup,
     cancelStartup: cancelStartup,
     HEADER_LENGTH: HEADER_LENGTH,
     MAX_PACKET_BYTES: MAX_PACKET_BYTES,

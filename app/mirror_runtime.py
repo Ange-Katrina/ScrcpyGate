@@ -9,7 +9,7 @@ from typing import Any, Awaitable, Callable
 
 from fastapi import WebSocket
 
-from scrcpy import Scrcpy
+from scrcpy import SCRCPY_SERVER_VERSION, Scrcpy
 from .codec_probe import resolve as resolve_encoder, supported_limits
 from . import storage
 from .config import env_float as _read_env_float
@@ -406,9 +406,11 @@ class ClientSession:
     drops: int = 0
     needs_keyframe: bool = True
     last_raw_sequence_delivered: int | None = None
+    rtc_requested: bool = False
+    rtc_active: bool = False
     terminated: bool = False
 
-    def clear_queue(self) -> None:
+    def clear_queue(self, *, keep_reset: bool = True) -> None:
         """Drop queued frames while preserving control-plane signals.
 
         A congested queue is cleared from the producer side while the video
@@ -426,6 +428,9 @@ class ClientSession:
                 break
             if isinstance(queued, (bytes, bytearray, memoryview)):
                 queued_bytes += len(queued)
+            elif isinstance(queued, StreamReset):
+                if keep_reset:
+                    terminal.append(queued)
             elif queued is None or isinstance(queued, (StreamTermination, StreamNotice)):
                 terminal.append(queued)
         self.queue_bytes = max(0, self.queue_bytes - queued_bytes)
@@ -466,11 +471,10 @@ class ClientSession:
         if self.terminated:
             return
         self.terminated = True
-        self.clear_queue()
-        try:
-            self.queue.put_nowait(StreamTermination(code=code, reason=reason))
-        except asyncio.QueueFull:
-            pass
+        self.clear_queue(keep_reset=False)
+        if self.queue.full():
+            self.queue.get_nowait()
+        self.queue.put_nowait(StreamTermination(code=code, reason=reason))
 
     def soft_limit(self) -> int:
         maxsize = self.queue.maxsize or VIDEO_QUEUE_MAXSIZE
@@ -536,13 +540,12 @@ class ClientSession:
     def push_stream_reset(self, generation: int, video: dict[str, Any] | None = None) -> None:
         if self.terminated:
             return
-        self.clear_queue()
+        self.clear_queue(keep_reset=False)
         self.needs_keyframe = True
-        try:
-            self.queue.put_nowait(StreamReset(generation, video))
-        except asyncio.QueueFull:
-            self.clear_queue()
-            self.queue.put_nowait(StreamReset(generation, video))
+        # If only notices remain, a decoder boundary must still fit.
+        if self.queue.full():
+            self.queue.get_nowait()
+        self.queue.put_nowait(StreamReset(generation, video))
 
     def queue_snapshot(self) -> dict[str, int]:
         return {"items": self.queue.qsize(), "bytes": max(0, int(self.queue_bytes)), "drops": self.drops}
@@ -1035,6 +1038,17 @@ class MirrorSession:
                 if not self._generation_is_current(generation):
                     return False
                 self.running = ok
+                if ok and getattr(self.scrcpy, "short_gop_active", False) is True:
+                    encoder["short_gop"] = True
+                    # Only a reserved first viewer has a browser ready to finish
+                    # negotiation. Leave stream_health to the first real frame.
+                    if reservation_token and not force_restart and not adb_monitor.rotation_interval and not self.clients:
+                        self.last_error = ""
+                        self.started_at = time.monotonic()
+                        self.stream_started_at = int(time.time())
+                        self.capture_display_rotation = None
+                        log.info("MIRROR_TRANSPORT_READY device=%s mode=%s", self.device_id, mode)
+                        return True
                 healthy = (
                     await self._wait_for_stream_health(mode, timeout=startup_wait)
                     if ok
@@ -1356,8 +1370,10 @@ class MirrorSession:
         with self._clients_lock:
             clients = list(self.clients.values())
         for client in clients:
-            client.clear_queue()
+            client.clear_queue(keep_reset=False)
             client.needs_keyframe = True
+            if client.queue.full():
+                client.queue.get_nowait()
             client.queue.put_nowait(None)
         log.warning("MIRROR_TRANSPORT_CLOSED device=%s error=%s", self.device_id, self.last_error)
         task = self.loop.create_task(self._finalize_stream_transport_failure(scrcpy, failed_generation))
@@ -1399,10 +1415,13 @@ class MirrorSession:
         if self.video_assembler is not None:
             # The forward dummy byte has already been consumed by Scrcpy.
             self.protocol_demuxer = ScrcpyProtocolDemuxer(
-                max_packet_size=self.video_assembler.max_access_unit_bytes, frames_only=True
+                max_packet_size=self.video_assembler.max_access_unit_bytes, frames_only=True,
+                version=SCRCPY_SERVER_VERSION,
             )
         else:
-            self.protocol_demuxer = ScrcpyProtocolDemuxer() if mode == "protocol" else None
+            self.protocol_demuxer = (
+                ScrcpyProtocolDemuxer(version=SCRCPY_SERVER_VERSION) if mode == "protocol" else None
+            )
         self.sps = b""
         self.pps = b""
         self.config_packet = b""
@@ -1432,6 +1451,7 @@ class MirrorSession:
         self._protocol_invalid_logged = False
         self._protocol_payload_logged = False
         for client in self.clients.values():
+            client.rtc_active = False
             client.push_stream_reset(generation, self._video_payload())
 
     async def _wait_for_stream_health(self, mode: str, timeout: float | None = None) -> bool:
@@ -1821,6 +1841,8 @@ class MirrorSession:
         with self._clients_lock:
             clients = list(self.clients.values())
         for client in clients:
+            if client.rtc_active:
+                continue
             before = client.drops
             dropped = client.push_access_unit(packet, keyframe=keyframe)
             recovered = False
@@ -1836,9 +1858,16 @@ class MirrorSession:
                     client.queue_bytes,
                     recovered,
                 )
-            reset_needed = reset_needed or dropped
+            reset_needed = reset_needed or (dropped and not recovered)
         if reset_needed and self.single_client_reset_allowed():
-            self.schedule_video_reset("queue_overflow")
+            if len(clients) == 1 and (self.encoder or {}).get("short_gop"):
+                # Late ADB packets can arrive in a burst with an IDR already
+                # in flight. Keep forwarding frames and defer only the reset.
+                self.loop.call_later(
+                    0.20, self._check_keyframe_progress, clients[0].id, self._current_video_generation(), "queue_overflow"
+                )
+            else:
+                self.schedule_video_reset("queue_overflow")
 
     def add_client(self, client: ClientSession) -> None:
         with self._clients_lock:
@@ -1883,6 +1912,8 @@ class MirrorSession:
             # keep_boundary: 不要把 _advance_video_generation 放进队列的 StreamReset 冲掉，
             # 客户端要靠它重建解码器（既有测试也盯着这个契约）。
             self.prime_client(client, reason="quality_restart", keep_boundary=True)
+            if client.rtc_requested and getattr(self.scrcpy, "rtc", None):
+                client.push_notice({"type": "rtc_ready", "rtc_epoch": self._current_video_generation()})
 
     def prime_client(
         self,
@@ -1908,9 +1939,31 @@ class MirrorSession:
         elif stream_mode != "legacy" and cached_raw:
             if not client.push_access_unit(cached_raw, keyframe=True):
                 self._replay_raw_tail(client)
+        # Never restart the shared encoder just to negotiate a viewer or switch playback.
+        if reason == "rtc_fallback" or (reason in ("client_join", "quality_restart") and getattr(self.scrcpy, "rtc", None)):
+            return
+        if reset_allowed and reason == "client_join" and (self.encoder or {}).get("short_gop"):
+            # Restarting MediaCodec while its initial IDR is being produced
+            # costs a second capture setup. Keep a bounded fallback for stalls.
+            if not cached_raw and not self._startup_signal.is_set():
+                self.loop.call_later(0.35, self._check_keyframe_progress, client.id, self._current_video_generation())
+                return
+            if (not client.needs_keyframe and self._last_published_frame_at is not None
+                    and time.monotonic() - self._last_published_frame_at < 0.2):
+                return
         log.info("VIDEO_CLIENT_WAIT_FRESH_KEYFRAME device=%s client=%s user=%s reason=%s", self.device_id, client.id, client.username, reason)
         if reset_allowed:
             self.schedule_video_reset(reason)
+
+    def _check_keyframe_progress(self, client_id: str, generation: int, reason: str = "client_join") -> None:
+        if not self.running or not self._generation_is_current(generation):
+            return
+        with self._clients_lock:
+            client = self.clients.get(client_id)
+            if (not client or client.terminated or not client.needs_keyframe
+                    or not self._single_client_reset_allowed_locked()):
+                return
+        self.schedule_video_reset(reason)
 
     def schedule_video_reset(self, reason: str) -> None:
         if not self.running or not self.scrcpy:
@@ -1947,6 +2000,12 @@ class MirrorSession:
                 or not self.single_client_reset_allowed()
             ):
                 return False
+            # A fresh IDR may also arrive during the reset cooldown. Never
+            # cancel explicit browser/player reset requests on this basis.
+            if reason == "queue_overflow" and self.effective_stream_mode != "legacy":
+                with self._clients_lock:
+                    if not any(c.needs_keyframe and not c.terminated for c in self.clients.values()):
+                        return False
             self._last_video_reset_at = time.monotonic()
             scrcpy = self.scrcpy
             try:

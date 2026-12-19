@@ -3,6 +3,7 @@ import sqlite3
 from typing import Any
 
 from . import i18n, storage
+from .rtc_bridge import RTCBridge
 
 # 网络 ADB 地址必须带端口；只有点号而没有冒号的输入通常是漏写了端口
 # （例如把 192.0.2.10:5555 写成 192.0.2.105555），USB 序列号不含点号。
@@ -168,6 +169,9 @@ def device_payload(
         "latency_ms": status.get("latency_ms"),
         "session": session,
     }
+    # A boolean hint for the single-view page. Only the video WS can authorize a peer.
+    if payload["enabled"] and payload["can_view"] and RTCBridge.configured(device.get("address") or real_id):
+        payload["rtc_available"] = True
     if include_address:
         try:
             payload["public_id"] = storage.public_device_id(real_id)

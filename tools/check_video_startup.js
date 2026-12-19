@@ -46,14 +46,14 @@ function timedPacket(sequence, ms) {
   return raw.parse(bytes);
 }
 
-test('15 and 20 fps preserve server time even when delivered in a burst', () => {
-  for (const fps of [15, 20]) {
+test('static and dynamic rates preserve server time even when delivered in a burst', () => {
+  for (const fps of [10, 15, 20, 24, 30, 48]) {
     let elapsed = 0;
     const player = { useServerCadence: true, frameDuration: 33, feed(input) { elapsed += input.duration; } };
     for (let i = 0; i <= fps; i++) {
       raw.feedAccessUnit(player, null, timedPacket(i, Math.round(i * 1000 / fps)));
     }
-    assert.equal(elapsed, 1113);
+    assert.equal(elapsed, 1033);
   }
 });
 
@@ -70,7 +70,7 @@ test('idle, sequence gaps, clock reversal and stream resets restart timing per p
   send(6, 5100);
   send(7, 5160, { discontinuity: true });
   send(8, 5220, { configGeneration: 2 });
-  assert.deepEqual(samples, [33, 33, 33, 70, 33, 33, 33, 33]);
+  assert.deepEqual(samples, [33, 33, 33, 50, 33, 33, 33, 33]);
 });
 
 const vm = require('node:vm');
@@ -96,6 +96,27 @@ test('latency catch-up keeps a continuous stream feeding without player_reset', 
   assert.equal(state.rawV2AwaitingKeyframe, false);
 });
 
+test('short GOP catches sustained lag only, restores normal speed and leaves other players alone', () => {
+  let tick, end = 1.3;
+  const videoEl = { currentTime: 1, readyState: 4, playbackRate: 1,
+    buffered: { length: 1, start: () => 0, end: () => end } };
+  const state = { videoEl, videoLatencyLastSeekAt: 0, videoFrameReady: true, jmuxer: {sgShortGop:false} };
+  const ctx = { state, window: { setInterval(fn) { tick = fn; } },
+    currentLatencyTuning: () => ({ seekThresholdSeconds: 0.5, recoverySeconds: 0.12, seekCooldownMs: 1000 }),
+    videoRecord() {} };
+  vm.runInNewContext(section('function startVideoLatencyGuard()', 'function clearStaleVideoRetireTimer') +
+    'startVideoLatencyGuard();', ctx);
+  tick(); tick(); assert.equal(videoEl.playbackRate, 1);
+  state.jmuxer.sgShortGop = true;
+  tick(); assert.equal(videoEl.playbackRate, 1);
+  tick(); assert.equal(videoEl.playbackRate, 1.1);
+  end = 1.13; tick(); assert.equal(videoEl.playbackRate, 1.1);
+  end = 1.09; tick(); assert.equal(videoEl.playbackRate, 1);
+  end = 1.24; tick(); tick(); videoEl.readyState = 2; tick(); assert.equal(videoEl.playbackRate, 1);
+  videoEl.readyState = 4; videoEl.playbackRate = 0.9; tick(); tick(); assert.equal(videoEl.playbackRate, 0.9);
+  assert.equal(videoEl.currentTime, 1);
+});
+
 test('touch diagnostics separate missing sequences, unsubmitted packets and browser drops', () => {
   let finish, stats, drops = 4;
   const el = Object.assign(new EventTarget(), {
@@ -116,4 +137,104 @@ test('touch diagnostics separate missing sequences, unsubmitted packets and brow
   assert.deepEqual([stats.received, stats.fed, stats.missing_sequences, stats.browser_dropped, stats.seeks],
     [2, 1, 3, 2, 1]);
   assert.equal(ctx.touchProbe, null);
+});
+
+test('sourceopen drains only the latest IDR chain once', () => {
+  const seen = [];
+  const p = { mseReady:false, feed(input){seen.push(input.video[3]);} };
+  const v = {readyState:2};
+  for (const [i, f] of [idr, delta, idr, delta].entries()) raw.feedAccessUnit(p,v,{...f,sequence:i});
+  assert.deepEqual(seen,[]);
+  p.mseReady=true;
+  assert.ok(raw.flushStartup(p,v));
+  raw.flushStartup(p,v);
+  assert.deepEqual(seen,[101,65]);
+});
+test('gaps, generation changes, size limits and teardown discard the chain', () => {
+  for (const extra of [{sequence:3},{configGeneration:2},{payload:new Uint8Array(4194304)},null]) {
+    const p={mseReady:false,feed(){assert.fail('stale frame');}};
+    raw.feedAccessUnit(p,null,{...idr,sequence:1});
+    if (extra) raw.feedAccessUnit(p,null,{...delta,sequence:2,...extra});
+    else raw.cancelStartup(p);
+    p.mseReady=true;
+    assert.equal(raw.flushStartup(p,null),!extra);
+  }
+});
+
+test('already open MSE drains a burst once and ignores teardown', () => {
+  for (const cancel of [false, true]) {
+    const buffer = Object.assign(new EventTarget(), {updating:true});
+    let released = 0;
+    const player = {mseReady:true, mediaSource:{readyState:'open', sourceBuffers:[buffer]},
+      feed(){}, releaseBuffer(){released++;}};
+    for (const packet of [idr,delta,delta]) raw.feedAccessUnit(player, {readyState:1}, packet);
+    if (cancel) raw.cancelStartup(player);
+    buffer.dispatchEvent(new Event('updateend'));
+    assert.equal(released, cancel ? 0 : 1);
+  }
+});
+
+test('steady playback bounds jitter without inventing frames or replaying an idle gap', () => {
+  const durations = [];
+  const p = { useServerCadence: true, sgSmoothPlayback: true, frameDuration: 33,
+    feed(x) { durations.push(x.duration); } };
+  let ms = 0;
+  const send = gap => raw.feedAccessUnit(p, null, timedPacket(durations.length, ms += gap));
+  send(0);
+  for (let i = 0; i < 60; i++) { send(65); send(1); }
+  assert.equal(durations.length, 121);
+  assert.ok(durations.every(x => x >= 16 && x < 65));
+  assert.ok(Math.abs(durations.reduce((sum, x) => sum + x, 0) - 33 - ms) <= 50);
+  send(5000);
+  assert.equal(durations.at(-1), 33);
+  for (let i = 0; i < 30; i++) send(100);
+  assert.equal(durations.at(-1), 100);
+  raw.cancelStartup(p);
+  send(100);
+  assert.equal(durations.at(-1), 33);
+});
+
+test('busy SourceBuffer flushes a pending tail once during playback and ignores teardown', () => {
+  for (const mode of ['active', 'cancel', 'empty', 'disabled']) {
+    const buffer = Object.assign(new EventTarget(), {updating:true});
+    let releases = 0;
+    const player = {mseReady:true, sgSmoothPlayback:mode !== 'disabled',
+      mediaSource:{readyState:'open', sourceBuffers:[buffer]},
+      bufferControllers:{video:{queue:new Uint8Array(mode === 'empty' ? 0 : 42)}},
+      feed(){}, releaseBuffer(){ releases++; }};
+    for (const packet of [idr, delta]) raw.feedAccessUnit(player, {readyState:4}, packet);
+    if (mode === 'cancel') raw.cancelStartup(player);
+    buffer.updating = false;
+    buffer.dispatchEvent(new Event('updateend'));
+    buffer.dispatchEvent(new Event('updateend'));
+    assert.equal(releases, mode === 'active' ? 1 : 0);
+  }
+});
+
+test('adaptive rate restores only its own changes and keeps headroom after waiting', () => {
+  let tick, end = 1.08, now = 10000;
+  const videoEl = Object.assign(new EventTarget(), {currentTime:1, readyState:4, playbackRate:1,
+    buffered:{length:1, start:() => 0, end:() => end}});
+  const state = {videoEl, videoFrameReady:true, videoLatencyLastSeekAt:0,
+    jmuxer:{sgShortGop:true, sgSmoothPlayback:true}};
+  const ctx = {state, Date:{now:() => now}, window:{setInterval(fn){tick = fn; return 1;}, clearInterval(){}},
+    currentLatencyTuning:() => ({seekThresholdSeconds:0.5, recoverySeconds:0.12, seekCooldownMs:1000}),
+    videoRecord(){}};
+  vm.runInNewContext(section('function stopVideoLatencyGuard()', 'function clearStaleVideoRetireTimer') +
+    'startVideoLatencyGuard();', ctx);
+  tick(); assert.equal(videoEl.playbackRate, 1);
+  tick(); assert.equal(videoEl.playbackRate, 0.94);
+  end = 1.14; tick(); assert.equal(videoEl.playbackRate, 1);
+  end = 1.25; tick(); tick(); assert.equal(videoEl.playbackRate, 1.08);
+  videoEl.dispatchEvent(new Event('waiting')); assert.equal(videoEl.playbackRate, 1);
+  end = 1.19; tick(); tick(); assert.equal(videoEl.playbackRate, 1);
+  now += 3100; tick(); tick(); assert.equal(videoEl.playbackRate, 1.08);
+  videoEl.dispatchEvent(new Event('seeking')); assert.equal(videoEl.playbackRate, 1);
+  tick(); tick(); videoEl.playbackRate = 0.85;
+  videoEl.dispatchEvent(new Event('pause')); assert.equal(videoEl.playbackRate, 0.85);
+  videoEl.playbackRate = 1; end = 1.07; tick(); tick();
+  assert.equal(videoEl.playbackRate, 0.94);
+  ctx.stopVideoLatencyGuard(); assert.equal(videoEl.playbackRate, 1);
+  assert.equal(state.releaseVideoRate, null);
+  assert.equal(state.videoLatencyTimer, null);
 });

@@ -628,7 +628,7 @@
       var configuredFps = Number((quality.encoder && quality.encoder.max_fps) || quality.max_fps || quality.fps);
       var fps = isFinite(configuredFps) && configuredFps > 0 ? Math.max(1, Math.min(60, Math.round(configuredFps))) : 24;
       try {
-        tile.jmuxer = new JMuxer({
+        var player = tile.jmuxer = new JMuxer({
           node: tile.video,
           mode: 'video',
           flushingTime: 0,
@@ -638,6 +638,14 @@
           readFpsFromTrack: true,
           debug: false,
           onReady: function () {
+            if (tile.jmuxer !== player) return;
+            try {
+              if (RawV2.flushStartup && !RawV2.flushStartup(player, tile.video)) tile.awaitingKeyframe = true;
+            } catch (error) {
+              destroyPlayer(tile);
+              tile.keyframeSeen = false;
+              return;
+            }
             if (tile.video && typeof tile.video.play === 'function') {
               try { var playResult = tile.video.play(); if (playResult && playResult.catch) playResult.catch(function () {}); } catch (error) {}
             }
@@ -648,6 +656,7 @@
             tile.keyframeSeen = false;
           }
         });
+        player.useServerCadence = true;
       } catch (error) {
         tile.jmuxer = null;
         return false;

@@ -1,0 +1,13 @@
+# Optional override for a source-built Linux application. No network or port changes.
+services:
+  scrcpygate:
+    environment:
+      SG_RTC_BRIDGE: /opt/scrcpygate-rtc/sg-bridge
+      SG_RTC_AGENT: /opt/scrcpygate-rtc/sg-android
+    volumes:
+      - type: bind
+        source: ./build/rtc
+        target: /opt/scrcpygate-rtc
+        read_only: true
+        bind:
+          create_host_path: false
