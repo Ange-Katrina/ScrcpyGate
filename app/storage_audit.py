@@ -192,14 +192,41 @@ def resolve_audit_alert(
     return alert_row_to_dict(updated)
 
 
+def event_category(action: str) -> str:
+    action = action.lower()
+    if action in ("login", "login_success", "logout", "page_index", "page_admin"):
+        return "login"
+    if action in ("login_failed", "login_rate_limited", "authentication", "csrf_validation"):
+        return "authfail"
+    if action.startswith(("user_", "account_", "password")):
+        return "acct"
+    if action.startswith("permission"):
+        return "perm"
+    if action in ("client_join", "disconnect", "player_reset") or action.startswith(
+        ("viewer_watch_", "device", "adb", "control", "mirror", "session")
+    ):
+        return "dev"
+    if action.startswith(("video", "quality")):
+        return "quality"
+    if action.startswith("alas"):
+        return "alas"
+    return "admin"
+
+
 def query_audit_events(
     *,
     before_id: int | None = None,
+    keyword: str = "",
+    category: str = "",
+    with_total: bool = False,
     actor: str = "",
     action: str = "",
     outcome: str = "",
     severity: str = "",
     request_id: str = "",
+    device_id: str = "",
+    source_ip: str = "",
+    target: str = "",
     from_ts: int | None = None,
     to_ts: int | None = None,
     limit: int = 100,
@@ -214,13 +241,24 @@ def query_audit_events(
     if before_id is not None:
         clauses.append("id < ?")
         params.append(sqlite_int(before_id))
-    if actor:
+    if keyword:
+        fields = ("username", "action", "detail", "reason", "target_id", "source_ip", "request_id", "event_id")
+        clauses.append("(" + " OR ".join(f"instr(lower({field}), lower(?)) > 0" for field in fields) + ")")
+        params.extend([keyword] * len(fields))
+    if category:
+        clauses.append("audit_category(action) = ?")
+        params.append(category)
+    if actor == "none":
+        clauses.append("username IN ('', '?', 'anonymous')")
+    elif actor:
         clauses.append("username = ?")
         params.append(sanitize_text(actor, 128))
     if action:
         clauses.append("action = ?")
         params.append(clean_name(action, "event"))
-    if outcome:
+    if outcome == "fail":
+        clauses.append("outcome IN ('failure','error')")
+    elif outcome:
         clauses.append("outcome = ?")
         params.append(clean_name(outcome, "unknown"))
     if severity:
@@ -229,6 +267,18 @@ def query_audit_events(
     if request_id:
         clauses.append("request_id = ?")
         params.append(sanitize_text(request_id, 96))
+    if device_id:
+        device = sanitize_text(device_id, 256)
+        clauses.append("((target_type = 'device' AND target_id = ?) "
+                       "OR (target_type = 'device_viewer' AND substr(target_id, 1, length(?) + 1) = ? || ':') "
+                       "OR json_extract(CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END, '$.device_id') = ?)")
+        params.extend([device, device, device, device])
+    if source_ip:
+        clauses.append("instr(source_ip, ?) > 0")
+        params.append(sanitize_text(source_ip, 64))
+    if target:
+        clauses.append("instr(target_id, ?) > 0")
+        params.append(sanitize_text(target, 256))
     if from_ts is not None:
         clauses.append("ts >= ?")
         params.append(sqlite_int(from_ts))
@@ -236,16 +286,39 @@ def query_audit_events(
         clauses.append("ts <= ?")
         params.append(sqlite_int(to_ts))
     where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-    params.append(page_size + 1)
+    total = None
     with connect() as conn:
+        if category:
+            conn.create_function("audit_category", 1, event_category)
+        if with_total:
+            conn.execute("BEGIN")
+            total = conn.execute(f"SELECT count(*) FROM audit_log{where}", params).fetchone()[0]
+        params.append(page_size + 1)
         rows = conn.execute(f"SELECT * FROM audit_log{where} ORDER BY id DESC LIMIT ?", params).fetchall()
     has_more = len(rows) > page_size
     page = rows[:page_size]
     items = [row_to_dict(row) for row in page]
     return {
         "items": items,
+        "total": total,
         "has_more": has_more,
         "next_before_id": int(page[-1]["id"]) if has_more and page else None,
+    }
+
+
+def audit_facets(*, connect: ConnectionFactory) -> dict:
+    """Keep selectors independent of the current filtered page, including deleted actors."""
+    with connect() as conn:
+        actors = conn.execute(
+            "SELECT username FROM users UNION SELECT DISTINCT username FROM audit_log ORDER BY username LIMIT 500"
+        ).fetchall()
+        devices = conn.execute(
+            "SELECT id, name FROM devices UNION SELECT DISTINCT target_id, target_id FROM audit_log "
+            "WHERE target_type='device' AND target_id NOT IN (SELECT id FROM devices) ORDER BY name LIMIT 500"
+        ).fetchall()
+    return {
+        "actors": [{"id": row["username"], "username": row["username"]} for row in actors],
+        "devices": [{"id": row["id"], "name": row["name"]} for row in devices],
     }
 
 
@@ -309,7 +382,7 @@ def verify_audit_integrity(*, connect: ConnectionFactory, on_error=None) -> dict
                 return {"ok": False, "checked": 0, "error": "state_missing"}
             previous_hash = str(state["anchor_event_hash"] or "")
             checked = 0
-            head_id = 0
+            head_id = int(state["anchor_event_id"] or 0)
             for row in conn.execute("SELECT * FROM audit_log ORDER BY id"):
                 if str(row["prev_hash"] or "") != previous_hash:
                     return {"ok": False, "checked": checked, "error": "chain_link_mismatch", "audit_id": int(row["id"])}

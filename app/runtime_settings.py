@@ -1,0 +1,243 @@
+"""Admin-managed runtime overrides. Only allowlisted fields enter the live snapshot."""
+import hashlib
+import json
+import logging
+import os
+from pathlib import Path
+
+from .config import env_bool, env_int, env_float
+
+from .config_defaults import DEFAULTS
+
+KEY = "runtime_options_v1"
+# group, Chinese label, English label, choices or inclusive numeric bounds
+FIELDS = {
+    "REMEMBER_ENABLED": ("sessions", "允许保持登录", "Allow persistent login", None),
+    "SESSION_IDLE_HOURS": ("sessions", "普通登录空闲时限（小时）", "Idle timeout (hours)", (1, 168)),
+    "SESSION_MAX_DAYS": ("sessions", "普通登录最长时间（天）", "Maximum session (days)", (1, 90)),
+    "REMEMBER_USER_DAYS": ("sessions", "用户保持登录（天）", "User persistence (days)", (1, 365)),
+    "REMEMBER_ADMIN_DAYS": ("sessions", "管理员保持登录（天）", "Admin persistence (days)", (1, 90)),
+    "MAX_SESSIONS_PER_USER": ("sessions", "每人会话上限（0 不限）", "Sessions per user (0 unlimited)", (0, 500)),
+    "site_title": ("login", "站点名称", "Site name", 40),
+    "login_notice": ("login", "登录公告", "Login notice", 240),
+    "show_version": ("login", "显示版本号", "Show version", None),
+    "SCRCPY_BITRATE_MODE": ("encoder", "码率模式", "Bitrate mode", ["auto", "cbr", "vbr"]),
+    "max_mbps": ("encoder", "码率上限 (Mbps)", "Bitrate ceiling (Mbps)", (0.1, 10)),
+    "SCRCPY_I_FRAME_INTERVAL": ("encoder", "关键帧间隔 (秒)", "Keyframe interval (s)", (1, 60)),
+    "SCRCPY_LOW_LATENCY_ENCODER_HINTS": ("encoder", "低延迟提示", "Low latency hints", None),
+    "SCRCPY_CODEC_PROBE": ("adb", "自动检测编码能力", "Probe encoder capabilities", None),
+    "cache_seconds": ("adb", "能力缓存 (秒)", "Capability cache (s)", (60, 604800)),
+    "retry_seconds": ("adb", "探测失败重试间隔 (秒)", "Probe retry interval (s)", (10, 86400)),
+    "probe_timeout": ("adb", "探测执行超时 (秒)", "Probe execution timeout (s)", (1, 30)),
+    "ADB_AUTOCONNECT": ("adb", "自动连接", "Auto-connect", None),
+    "ADB_HEARTBEAT_INTERVAL": ("adb", "心跳间隔 (秒)", "Heartbeat (s)", (3, 3600)),
+    "ADB_CONNECT_TIMEOUT": ("adb", "连接超时 (秒)", "Connection timeout (s)", (2, 60)),
+    "ADB_RECONNECT_BACKOFF": ("adb", "重连退避 (秒)", "Reconnect backoff (s)", (1, 300)),
+    "ADB_HEARTBEAT_CONCURRENCY": ("adb", "并发检测数", "Concurrent checks", (1, 32)),
+    "ADB_ROTATION_RESTART_FALLBACK": ("adb", "转屏重启兼容模式", "Rotation restart fallback", None),
+    "ADB_ROTATION_POLL_INTERVAL": ("adb", "转屏轮询 (秒，0 关闭)", "Rotation poll (s, 0 disables)", (0, 60)),
+    "VIDEO_QUEUE_MAXSIZE": ("transport", "队列容量 (项)", "Queue capacity", (8, 256)),
+    "VIDEO_QUEUE_SOFT_LIMIT": ("transport", "软限制 (项，0 跟随容量)", "Soft limit (0 uses capacity)", (0, 255)),
+    "VIDEO_QUEUE_MAX_BYTES": ("transport", "队列字节上限", "Queue byte limit", (262144, 67108864)),
+    "MAX_VIDEO_CONNECTIONS_PER_USER": ("transport", "每用户视频连接上限", "Video connections per user", (1, 128)),
+    "VIDEO_SEND_TIMEOUT_SECONDS": ("transport", "视频发送超时 (秒)", "Send timeout (s)", (1, 60)),
+    "VIDEO_RESET_COOLDOWN": ("transport", "重置冷却 (秒)", "Reset cooldown (s)", (0.1, 60)),
+    "SCRCPY_STREAM_START_RESPONSE_TIMEOUT": ("transport", "启动等待 (秒)", "Startup wait (s)", (0.25, 30)),
+    "MIRROR_VIEWER_DISCONNECT_GRACE": ("transport", "断线宽限 (秒)", "Disconnect grace (s)", (1, 600)),
+    "LOG_LEVEL": ("logs", "应用日志级别", "Application log level", ["DEBUG", "INFO", "WARNING", "ERROR"]),
+    "SCRCPY_SERVER_LOG_LEVEL": ("logs", "设备端日志级别（下次起流）", "Device log level (next stream)", ["VERBOSE", "DEBUG", "INFO", "WARN", "ERROR"]),
+    "LOG_FILE_ENABLED": ("logs", "写入日志文件", "File logging", None),
+    "LOG_MAX_BYTES": ("logs", "单文件字节上限", "Log file byte limit", (262144, 1073741824)),
+    "LOG_BACKUP_COUNT": ("logs", "日志备份份数", "Rotated files", (1, 50)),
+    "VIEWER_WATCH_RETENTION_DAYS": ("logs", "观看记录保留天数（0 永久）", "Watch history days (0 forever)", (0, 3650)),
+}
+BASE = {**DEFAULTS, "site_title": "ScrcpyGate", "login_notice": "", "show_version": True, "max_mbps": 10.0, "cache_seconds": 86400, "retry_seconds": 300, "probe_timeout": 4}
+COMPOSE_DEFAULTS = {"VIDEO_QUEUE_SOFT_LIMIT": 0, "MAX_VIDEO_CONNECTIONS_PER_USER": 4}
+_inherited = {}
+_sources = {}
+shadowed = []
+_live = {}
+
+
+def _read_yaml(path):
+    import yaml
+
+    class SettingsLoader(yaml.SafeLoader):
+        def compose_node(self, parent, index):
+            if self.check_event(yaml.AliasEvent):
+                raise ValueError("Configuration aliases are unsupported")
+            return super().compose_node(parent, index)
+
+        def construct_mapping(self, node, deep=False):
+            mapping = super().construct_mapping(node, deep)
+            if len(mapping) != len(node.value):
+                raise ValueError("Duplicate configuration key")
+            return mapping
+
+    with Path(path).open("rb") as stream:
+        data = stream.read(65537)
+    if len(data) > 65536:
+        raise ValueError("Runtime configuration exceeds 64 KiB")
+    try:
+        groups = yaml.load(data, Loader=SettingsLoader)
+    except (yaml.YAMLError, RecursionError) as exc:
+        mark = getattr(exc, "problem_mark", None)
+        location = f" at line {mark.line + 1}" if mark else ""
+        raise ValueError("Invalid runtime YAML" + location) from None
+    if not isinstance(groups, dict):
+        raise ValueError("Expected runtime configuration groups")
+    values = {}
+    for group, entries in groups.items():
+        if group not in {field[0] for field in FIELDS.values()} or not isinstance(entries, dict):
+            raise ValueError(f"Invalid configuration group: {group}")
+        for name, value in entries.items():
+            if name not in FIELDS or FIELDS[name][0] != group:
+                raise ValueError(f"Unsupported setting: {group}.{name}")
+            values[name] = value
+    return values
+
+
+def load_defaults():
+    """Read deployment defaults before installing the database snapshot."""
+    global _inherited, _sources
+    path = os.getenv("SCRCPYGATE_CONFIG_FILE", "").strip()
+    configured = _read_yaml(path) if path else {}
+    inherited = dict(COMPOSE_DEFAULTS) if env_bool("SCRCPYGATE_COMPOSE_DEFAULTS") else {}
+    sources = dict.fromkeys(inherited, "compose")
+    inherited.update(configured)
+    sources.update(dict.fromkeys(configured, "yaml"))
+    for name in FIELDS:
+        if name in DEFAULTS and os.getenv(name, "").strip():
+            inherited.pop(name, None)
+            sources[name] = "env"
+    validate(configured, inherited=inherited)
+    for name, source in sources.items():
+        if source == "env" and FIELDS[name][0] == "sessions":
+            inherited[name] = _fallback(name, inherited)
+    _inherited, _sources = inherited, sources
+    shadowed[:] = sorted(k for k in configured if sources[k] == "env")
+
+
+def install_saved(raw):
+    # A YAML limit must never silently discard unrelated saved overrides.
+    install(decode(raw, strict="yaml" in _sources.values()))
+
+
+def get(name, fallback):
+    return _live.get(name, fallback)
+
+
+def _fallback(name, inherited=None):
+    defaults = _inherited if inherited is None else inherited
+    if name in defaults:
+        return defaults[name]
+    default = BASE[name]
+    raw = os.getenv(name) if name in DEFAULTS else None
+    if raw is None or not raw.strip():
+        return default
+    if isinstance(default, bool):
+        return env_bool(name, default)
+    if isinstance(default, str):
+        value = raw.strip().lower() if name == "SCRCPY_BITRATE_MODE" else raw.strip().upper()
+        return value if value in FIELDS[name][3] else default
+    read = env_float if isinstance(default, float) else env_int
+    value = read(name, default)
+    minimum, maximum = FIELDS[name][3]
+    if name in {"LOG_MAX_BYTES", "LOG_BACKUP_COUNT", "VIEWER_WATCH_RETENTION_DAYS", "ADB_HEARTBEAT_CONCURRENCY"}:
+        value = min(maximum, value)
+    return max(minimum, value)
+
+
+def validate(values, device=False, *, inherited=None):
+    if not isinstance(values, dict):
+        raise ValueError("Invalid settings")
+    for name, value in values.items():
+        if name not in FIELDS or (device and FIELDS[name][0] != "encoder"):
+            raise ValueError("Unsupported setting")
+        rule = FIELDS[name][3]
+        if rule is None:
+            valid = type(value) is bool
+        elif isinstance(rule, int):
+            valid = isinstance(value, str) and len(value) <= rule and (name != "site_title" or bool(value.strip()))
+        elif isinstance(rule, list):
+            valid = value in rule
+        else:
+            valid = (type(value) is int or (type(BASE[name]) is float and type(value) is float)) and rule[0] <= value <= rule[1]
+        if not valid:
+            raise ValueError(name)
+    if {"VIDEO_QUEUE_MAXSIZE", "VIDEO_QUEUE_SOFT_LIMIT"} & values.keys():
+        def effective(name):
+            if inherited is not None:
+                return _fallback(name, inherited)
+            return values.get(name, _fallback(name))
+
+        if effective("VIDEO_QUEUE_SOFT_LIMIT") >= effective("VIDEO_QUEUE_MAXSIZE"):
+            raise ValueError("VIDEO_QUEUE_SOFT_LIMIT < VIDEO_QUEUE_MAXSIZE")
+    if "SCRCPY_STREAM_START_RESPONSE_TIMEOUT" in values and values["SCRCPY_STREAM_START_RESPONSE_TIMEOUT"] > health_timeout():
+        raise ValueError("SCRCPY_STREAM_START_RESPONSE_TIMEOUT")
+    return values
+
+
+def health_timeout():
+    from .mirror_runtime import STREAM_HEALTH_TIMEOUT
+    return max(0.25, STREAM_HEALTH_TIMEOUT)
+
+
+def decode(raw, device=False, *, strict=False):
+    try:
+        return validate(json.loads(raw or "{}"), device)
+    except (ValueError, TypeError):
+        if strict:
+            raise ValueError("Saved runtime settings conflict with deployment defaults") from None
+        logging.getLogger(__name__).warning("Invalid saved runtime settings, using defaults")
+        return {}
+
+
+def key(device_id):
+    return KEY + ":" + device_id if device_id else KEY
+
+
+def revision(raw):
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def describe(raw, device_id):
+    values = decode(raw, bool(device_id))
+    fields = []
+    for name, (group, zh, en, rule) in FIELDS.items():
+        if device_id and group != "encoder":
+            continue
+        default = _fallback(name)
+        source = _sources.get(name, "env" if name in DEFAULTS and os.getenv(name, "").strip() else "default")
+        if device_id:
+            default = get(name, default)
+            source = "global"
+        if name == "SCRCPY_STREAM_START_RESPONSE_TIMEOUT":
+            rule = (rule[0], min(rule[1], health_timeout()))
+            default = min(default, health_timeout())
+        fields.append(dict(name=name, group=group, zh=zh, en=en, default=default, source=source,
+                           kind=type(BASE[name]).__name__, rule=rule))
+    from .deployment import diagnostics
+    return dict(fields=fields, values=values, revision=revision(raw),
+                diagnostics=diagnostics() if not device_id else [])
+
+
+def install(values):
+    global _live
+    previous = _live
+    _live = {**_inherited, **values}
+    if any(group == "adb" and previous.get(name) != _live.get(name)
+           for name, (group, *_) in FIELDS.items()):
+        from .adb_monitor import adb_monitor
+        adb_monitor.refresh_settings()
+
+
+def encoder_options(device_id):
+    from . import storage
+    device = decode(storage.get_setting(key(device_id)), True)
+    current = _live
+    options = {n: device.get(n, current.get(n, _fallback(n))) for n, spec in FIELDS.items() if spec[0] == "encoder"}
+    global_limit = current.get("max_mbps", 10)
+    options["limit_source"] = "device" if options["max_mbps"] < global_limit else "global"
+    options["max_mbps"] = min(options["max_mbps"], global_limit)
+    return options

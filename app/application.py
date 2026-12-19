@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from . import security, web_ui
+from .config_defaults import DEFAULTS
 from .logging_config import setup_logging
 from .middleware import LocaleContextMiddleware, SelectiveGZipMiddleware, WebSocketAccessMiddleware, security_middleware
 from .runtime import install_runtime, lifespan
@@ -21,8 +22,8 @@ from .routers import (
     admin_alas,
     admin_audit,
     admin_overview,
+    admin_push,
     admin_settings,
-    admin_update,
     admin_video,
     admin_workbench,
     alas,
@@ -40,7 +41,7 @@ STATIC_ROOT = PROJECT_ROOT / "static"
 
 def create_app() -> FastAPI:
     setup_logging()
-    api_docs_enabled = security.env_bool("ENABLE_API_DOCS", False)
+    api_docs_enabled = security.env_bool("ENABLE_API_DOCS", DEFAULTS["ENABLE_API_DOCS"])
     app = FastAPI(
         title="ScrcpyGate",
         version=get_version(),
@@ -76,6 +77,7 @@ def create_app() -> FastAPI:
     app.include_router(alas.router)
     app.include_router(alas_embed.router)
     app.include_router(admin_overview.router)
+    app.include_router(admin_push.router)
     app.include_router(admin_access.router)
     app.include_router(admin_access_log.router)
     app.include_router(admin_ban.router)
@@ -83,7 +85,6 @@ def create_app() -> FastAPI:
     app.include_router(admin_video.router)
     app.include_router(admin_alas.router)
     app.include_router(admin_settings.router)
-    app.include_router(admin_update.router)
     app.include_router(admin_workbench.router)
     app.include_router(admin_audit.router)
     app.include_router(websockets.router)

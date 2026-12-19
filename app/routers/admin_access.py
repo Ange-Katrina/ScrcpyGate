@@ -7,19 +7,18 @@ import asyncio
 from fastapi import APIRouter, HTTPException, Request
 
 from .. import alas, alas_gateway, i18n, security, storage
-from ..account_access import (
-    SESSION_REVOKED_CLOSE_CODE,
-    SESSION_REVOKED_CLOSE_REASON,
-    account_connections,
-)
+from .. import runtime_settings as rt
+from ..account_access import account_connections
 from ..adb_monitor import adb_monitor
 from ..booleans import InvalidBooleanValue, parse_bool_strict
 from ..devices import address_error, device_name_error, devices_payload
 from ..http_helpers import parse_body, public_error_detail
 from ..mirror_manager import manager
-from ..mirror_runtime import acquire_control_lock
+from ..mirror_runtime import acquire_control_lock, invalidate_control_epoch
 from ..services.alas_service import admin_alas_permissions_payload
+from ..services.alas_push import clear_unbound_configs, sync_user_bindings
 from ..services.audit_service import audit_request
+from ..services.reauth import confirm_password
 from ..services.mirror_service import resolve_device_or_404
 from ..services.notification_service import (
     notify_account_updated,
@@ -84,6 +83,8 @@ async def admin_upsert_user(request: Request):
     password = payload.get("password")
     password = str(password) if password else None
     previous = await asyncio.to_thread(storage.get_user, username)
+    if previous and password:
+        await confirm_password(request, admin, payload.get("current_password"))
     role = str(payload["role"]) if "role" in payload else str(previous["role"]) if previous else "user"
     enabled = (
         _strict_bool(payload, "enabled")
@@ -93,6 +94,7 @@ async def admin_upsert_user(request: Request):
     must_change_password = _strict_bool(payload, "must_change_password") if "must_change_password" in payload else None
     # 用户列表里的「显示 ALAS」：只影响界面显隐，不参与权限判定。
     alas_visible = _strict_bool(payload, "alas_visible") if "alas_visible" in payload else None
+    qq = payload.get("qq") if "qq" in payload else None
     try:
         if "expires_at" in payload:
             await asyncio.to_thread(
@@ -104,6 +106,7 @@ async def admin_upsert_user(request: Request):
                 must_change_password=must_change_password,
                 enabled=enabled if enabled is not None else storage.ENABLED_UNSET,
                 alas_visible=alas_visible if alas_visible is not None else storage.ALAS_VISIBLE_UNSET,
+                qq=qq,
             )
         else:
             await asyncio.to_thread(
@@ -114,10 +117,14 @@ async def admin_upsert_user(request: Request):
                 must_change_password=must_change_password,
                 enabled=enabled if enabled is not None else storage.ENABLED_UNSET,
                 alas_visible=alas_visible if alas_visible is not None else storage.ALAS_VISIBLE_UNSET,
+                qq=qq,
             )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=public_error_detail(exc)) from exc
     updated = await asyncio.to_thread(storage.get_user, username)
+    push_setup = None
+    if previous and updated and previous["qq"] != updated["qq"]:
+        push_setup = await asyncio.to_thread(sync_user_bindings, username)
     gateway_contexts_revoked = alas_gateway.revoke_user_contexts(username)
     should_close_connections = (
         "expires_at" in payload
@@ -177,7 +184,7 @@ async def admin_upsert_user(request: Request):
             "gateway_contexts_revoked": gateway_contexts_revoked,
         },
     )
-    return {"ok": True, "users": await asyncio.to_thread(storage.list_users)}
+    return {"ok": True, "push_setup": push_setup, "users": await asyncio.to_thread(storage.list_users)}
 
 
 @router.delete("/api/admin/users/{username}")
@@ -186,14 +193,27 @@ async def admin_delete_user(username: str, request: Request):
     admin = security.require_admin(request)
     if username == admin["username"]:
         raise HTTPException(status_code=403, detail=i18n.translate("server.error.cannot_delete_current_admin"))
+    await confirm_password(request, admin, (await parse_body(request)).get("current_password"))
+    bound_names = [row["config_name"] for row in await asyncio.to_thread(storage.list_user_alas_bindings, username)]
     try:
         await asyncio.to_thread(storage.delete_user, username)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=public_error_detail(exc)) from exc
     alas_gateway.revoke_user_contexts(username)
     await account_connections.close_user_connections(username)
+    push_cleanup = await asyncio.to_thread(clear_unbound_configs, bound_names)
     audit_request(request, admin, "user_delete", target_type="account", target_id=username)
-    return {"ok": True, "users": await asyncio.to_thread(storage.list_users)}
+    return {"ok": True, "push_cleanup": push_cleanup, "users": await asyncio.to_thread(storage.list_users)}
+
+
+@router.post("/api/admin/users/{username}/password-reminder")
+async def admin_remind_password_change(username: str, request: Request):
+    security.verify_csrf(request)
+    admin = security.require_admin(request)
+    if not await asyncio.to_thread(storage.set_password_reminder, username, True):
+        raise HTTPException(status_code=404, detail=i18n.translate("server.error.user_not_found"))
+    audit_request(request, admin, "password_reminder_set", target_type="account", target_id=username)
+    return {"ok": True}
 
 
 @router.get("/api/admin/devices")
@@ -239,7 +259,7 @@ async def admin_login_sessions(request: Request):
     return {
         "sessions": sessions,
         "total": len(sessions),
-        "max_per_user": storage.MAX_SESSIONS_PER_USER,
+        "max_per_user": rt.get("MAX_SESSIONS_PER_USER", storage.MAX_SESSIONS_PER_USER),
     }
 
 
@@ -251,12 +271,7 @@ async def admin_revoke_login_session(session_id: str, request: Request):
     username = await asyncio.to_thread(storage.revoke_session_by_hash, session_id)
     if username is None:
         raise HTTPException(status_code=404, detail=i18n.translate("server.error.session_not_found"))
-    await account_connections.close_session_connections(
-        username,
-        session_id,
-        code=SESSION_REVOKED_CLOSE_CODE,
-        reason=SESSION_REVOKED_CLOSE_REASON,
-    )
+    await account_connections.close_session_hashes(username, {session_id.strip()})
     audit_request(
         request,
         admin,
@@ -531,9 +546,7 @@ async def admin_set_permission(request: Request):
     if not enabled:
         can_view = False
         can_control = False
-    # 撤销控制权限同样要断开该设备上的既有连接：镜像控制只在握手时校验
-    # can_control，锁层（storage.acquire_lock/renew_lock）只校验账户状态，
-    # 不断开的话被撤销的用户还能继续发输入、继续续租控制锁。
+    # Invalidate cached leases and close connections after a permission downgrade.
     permissions_before = await asyncio.to_thread(storage.list_permissions)
     previous = next(
         (
@@ -548,6 +561,8 @@ async def admin_set_permission(request: Request):
         await asyncio.to_thread(storage.set_permission, username, device_id, can_view, can_control)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=public_error_detail(exc)) from exc
+    if not can_control or not can_view:
+        await asyncio.to_thread(invalidate_control_epoch, device_id)
     gateway_contexts_revoked = alas_gateway.revoke_device_contexts(device_id, username)
     connections_revoked = 0
     target_user = await asyncio.to_thread(storage.get_user, username)
@@ -607,6 +622,9 @@ async def admin_replace_user_permissions(username: str, request: Request):
     alas_assignments = payload.get("alas_assignments", payload.get("alasAssignments"))
     if not isinstance(device_permissions, list) or (alas_submitted and not isinstance(alas_assignments, list)):
         raise HTTPException(status_code=400, detail="permissions must be arrays")
+    previous_alas_names = {
+        str(row["config_name"]) for row in await asyncio.to_thread(storage.list_user_alas_bindings, target)
+    } if alas_submitted else set()
 
     async def resolve_rows(rows, device_keys):
         normalized = []
@@ -633,19 +651,19 @@ async def admin_replace_user_permissions(username: str, request: Request):
             # 与单条绑定接口同一套规范化：否则可以写入 "Alas.json"/".."/"a/b" 这类名字，
             # 之后删除通路 sanitize 后会「报成功却没删」或删掉另一条同名配置。
             for row in normalized_alas:
-                if isinstance(row, dict) and row.get("config_name"):
+                if isinstance(row, dict) and (row.get("config_name") or row.get("configName")):
                     try:
-                        row["config_name"] = alas.sanitize_config_name(row["config_name"])
+                        row["config_name"] = alas.sanitize_config_name(row.get("config_name") or row.get("configName"))
                     except ValueError as exc:
                         raise HTTPException(
                             status_code=400,
                             detail=i18n.translate("server.error.invalid_alas_config_name"),
                         ) from exc
         result = await asyncio.to_thread(storage.replace_user_permissions, target, normalized_devices, normalized_alas)
-    except storage.AlasConfigOwnershipError as exc:
+    except storage.AlasConfigDeviceConflict as exc:
         raise HTTPException(
             status_code=409,
-            detail=i18n.translate("server.error.alas_config_owned", config=exc.config_name, owner=exc.owner),
+            detail=i18n.translate("server.error.alas_config_device_conflict", config=exc.config_name),
         ) from exc
     except ValueError as exc:
         status = 409 if str(exc) == "device_view_permission_required" else 400
@@ -661,13 +679,26 @@ async def admin_replace_user_permissions(username: str, request: Request):
         for row in current_rows
         if str(row.get("username") or "") == target and bool(row.get("can_control"))
     }
-    # 查看或控制任一被撤销都要断开该设备上的既有连接（控制权限只在握手时校验）。
+    gateway_contexts_revoked = alas_gateway.revoke_user_contexts(target)
     revoked_devices = (previous_view_devices - current_view_devices) | (
         previous_control_devices - current_control_devices
     )
     connections_revoked = 0
     for device_id in revoked_devices:
+        await asyncio.to_thread(invalidate_control_epoch, device_id)
         connections_revoked += await account_connections.close_device_connections(target, device_id)
+    push_setup = None
+    push_cleanup = None
+    if alas_submitted:
+        current_alas_names = {
+            str(row["config_name"]) for row in await asyncio.to_thread(storage.list_user_alas_bindings, target)
+        }
+        removed_names = sorted(previous_alas_names - current_alas_names)
+        if removed_names:
+            push_cleanup = await asyncio.to_thread(clear_unbound_configs, removed_names)
+        new_names = sorted(current_alas_names - previous_alas_names)
+        if new_names:
+            push_setup = await asyncio.to_thread(sync_user_bindings, target, new_names)
     target_user = await asyncio.to_thread(storage.get_user, target)
     if target_user and target_user["role"] != "admin" and target != admin["username"]:
         await asyncio.to_thread(
@@ -678,7 +709,6 @@ async def admin_replace_user_permissions(username: str, request: Request):
             detail=f"{len(current_view_devices)} 台设备",
             revoked=bool(revoked_devices),
         )
-    gateway_contexts_revoked = alas_gateway.revoke_user_contexts(target)
     audit_request(
         request,
         admin,
@@ -694,7 +724,10 @@ async def admin_replace_user_permissions(username: str, request: Request):
     )
     permissions = await asyncio.to_thread(storage.list_permissions)
     alas_permissions = await asyncio.to_thread(admin_alas_permissions_payload)
-    return {"ok": True, **result, "permissions": permissions, "alas": alas_permissions}
+    return {
+        "ok": True, **result, "push_setup": push_setup, "push_cleanup": push_cleanup,
+        "permissions": permissions, "alas": alas_permissions,
+    }
 
 
 __all__ = [name for name in globals() if name.startswith("admin_")] + ["router"]

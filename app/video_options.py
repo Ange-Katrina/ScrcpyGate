@@ -82,9 +82,9 @@ DEFAULT_VIDEO_OPTIONS = {
     # mirror_runtime / mirror_websocket 从不读它（自适应码率尚未实现）。实现它或
     # 带迁移删掉它之前，不要把它当成可用的开关，也不要往导出文件里写。
     "adaptive": False,
-    "video_bit_rate": 2400000,
+    "video_bit_rate": 3000000,
     "max_size": 1280,
-    "max_fps": 24,
+    "max_fps": 30,
     "scrcpy_stream_mode": "raw",
 }
 
@@ -102,10 +102,10 @@ EMERGENCY_VIDEO_PROFILE = MappingProxyType(
 EMERGENCY_PROFILE_LABEL = "应急兼容"
 
 VIDEO_PROFILES = {
-    "smooth": {"video_bit_rate": 1000000, "max_size": 854, "max_fps": 24},
-    "balanced": {"video_bit_rate": 2400000, "max_size": 1280, "max_fps": 24},
+    "smooth": {"video_bit_rate": 1000000, "max_size": 854, "max_fps": 20},
+    "balanced": {"video_bit_rate": 3000000, "max_size": 1280, "max_fps": 30},
     "sharp": {"video_bit_rate": 6000000, "max_size": 1920, "max_fps": 30},
-    "low_latency": {"video_bit_rate": 1800000, "max_size": 960, "max_fps": 30},
+    "low_latency": {"video_bit_rate": 2000000, "max_size": 960, "max_fps": 30},
 }
 
 PROFILE_LABEL_KEYS = {
@@ -998,7 +998,7 @@ def normalize_video_options(
 
     options = {
         "profile": profile,
-        "adaptive": bool_value(payload.get("adaptive"), bool_value(base.get("adaptive"), False)),
+        "adaptive": False,
         "video_bit_rate": int_value(payload.get("video_bit_rate"), "video_bit_rate", int(base["video_bit_rate"])),
         "max_size": int_value(payload.get("max_size"), "max_size", int(base["max_size"])),
         "max_fps": int_value(payload.get("max_fps"), "max_fps", int(base["max_fps"])),
@@ -1093,11 +1093,11 @@ def public_video_options(options: dict[str, Any] | None) -> dict[str, Any]:
         data["profile"] = EMERGENCY_PROFILE_ID
         validate_emergency_video_options(data)
         profile = EMERGENCY_PROFILE_ID
-    if profile not in PROFILE_NAMES and not CUSTOM_PROFILE_RE.fullmatch(profile) and profile not in ("custom", "auto"):
+    if profile not in PROFILE_NAMES and not CUSTOM_PROFILE_RE.fullmatch(profile) and profile not in ("custom", "auto", "grid"):
         profile = "custom"
     return {
         "profile": profile,
-        "adaptive": bool_value(data.get("adaptive"), False),
+        "adaptive": False,
         "video_bit_rate": int_value(data.get("video_bit_rate"), "video_bit_rate", DEFAULT_VIDEO_OPTIONS["video_bit_rate"]),
         "max_size": int_value(data.get("max_size"), "max_size", DEFAULT_VIDEO_OPTIONS["max_size"]),
         "max_fps": int_value(data.get("max_fps"), "max_fps", DEFAULT_VIDEO_OPTIONS["max_fps"]),

@@ -12,6 +12,7 @@ from enum import Enum
 from urllib.parse import unquote
 
 from . import alas_policy_budget, alas_policy_json, alas_policy_permissions, alas_visibility
+from .config_defaults import DEFAULTS
 from .alas_policy_permissions import (
     bound_config_query_items,
     config_query_values,
@@ -167,7 +168,7 @@ _bounded_env_int = alas_policy_budget.bounded_env_int
 # oldest allowed entry instead of voiding new ones (see ``_reserve_allowed_slot``).
 ALAS_POLICY_REGISTRY_MAX_ENTRIES = _bounded_env_int(
     "ALAS_POLICY_REGISTRY_MAX_ENTRIES",
-    16_384,
+    DEFAULTS["ALAS_POLICY_REGISTRY_MAX_ENTRIES"],
     64,
     100_000,
 )
@@ -178,9 +179,9 @@ _validate_policy_payload = validate_policy_payload
 
 ALAS_UPSTREAM_RESPONSE_MAX_BYTES = _bounded_env_int(
     "ALAS_UPSTREAM_RESPONSE_MAX_BYTES",
-    16 * 1024 * 1024,
+    DEFAULTS["ALAS_UPSTREAM_RESPONSE_MAX_BYTES"],
     64 * 1024,
-    64 * 1024 * 1024,
+    DEFAULTS["ALAS_UPSTREAM_DECOMPRESSED_MAX_BYTES"],
 )
 # 解压输出独立上限：压缩字节上限无法约束 gzip 炸弹的解压放大。
 ALAS_UPSTREAM_DECOMPRESSED_MAX_BYTES = _bounded_env_int(
@@ -385,7 +386,7 @@ def _body_denied_by_action_permission(value, can_run: bool, can_edit: bool) -> b
     return _message_denied_by_action_permission(value, can_run, can_edit)
 def _compact_text(value: object) -> str:
     """Return a case-folded text token without separators for fuzzy ALAS UI routing checks."""
-    return "".join(char.lower() for char in str(value or "") if char.isalnum())
+    return alas_policy_json.compact_text(value)
 
 
 def _plain_text(value: object) -> str:
@@ -410,12 +411,7 @@ def _is_alas_settings_label(value: object) -> bool:
     tasks = alas_visibility.visibility_rules()["settings_tasks"]
     if not tasks:
         return False
-    label_tokens = {
-        item for item in tasks if "设置" in item or "setting" in item or "設定" in item
-    }
-    if text in label_tokens:
-        return True
-    return "alas" in text and ("设置" in text or "setting" in text or "設定" in text)
+    return ("设置" in text or "setting" in text or "設定" in text) and (text in tasks or "alas" in text)
 
 
 def _is_alas_settings_field(value: object) -> bool:
@@ -517,12 +513,8 @@ def _is_restricted_user_entry_route(value: object) -> bool:
     compact = _compact_text(value)
     if not compact:
         return False
-    if _is_restricted_user_entry_label(value):
-        return True
-    return any(
-        _route_marker_matches_words(value, marker)
-        for marker in alas_visibility.visibility_rules()["route_markers"]
-    )
+    rules = alas_visibility.visibility_rules()
+    return compact in rules["labels"] or alas_policy_json.matches_any_word(value, rules["route_markers"])
 
 
 def _message_targets_restricted_user_entry(value) -> bool:
@@ -676,7 +668,7 @@ def _denied_by_binding_action_permission(binding: dict, method: str, path: str, 
     action_text = str(path or "")
     has_run_action = _text_has_action_marker(action_text, RUN_ACTION_MARKERS) or _query_contains_action(query, RUN_ACTION_MARKERS)
     has_edit_action = _text_has_action_marker(action_text, EDIT_ACTION_MARKERS) or _query_contains_action(query, EDIT_ACTION_MARKERS)
-    if has_run_action and not binding.get("can_run", True):
+    if has_run_action and not binding.get("can_run", False):
         return "run permission denied"
     if has_edit_action and not binding.get("can_edit", False):
         return "edit permission denied"
@@ -799,10 +791,10 @@ def proxy_decision(user: dict, binding: dict | None, path: str, query: dict, met
 
     if body is not None and _body_denied_by_action_permission(
         body,
-        bool(binding.get("can_run", True)),
+        bool(binding.get("can_run", False)),
         bool(binding.get("can_edit", False)),
     ):
-        if not binding.get("can_run", True) and _message_contains_action(body, RUN_ACTION_MARKERS):
+        if not binding.get("can_run", False) and _message_contains_action(body, RUN_ACTION_MARKERS):
             reason = "run permission denied"
         else:
             reason = "edit permission denied"
@@ -817,7 +809,7 @@ def proxy_decision(user: dict, binding: dict | None, path: str, query: dict, met
         allowed=True,
         config_name=config_name,
         filtered=True,
-        can_run=bool(binding.get("can_run", True)),
+        can_run=bool(binding.get("can_run", False)),
         can_edit=bool(binding.get("can_edit", False)),
     )
 # Pure recursive JSON checks are owned by ``alas_policy_json``.  Keep the
@@ -1103,6 +1095,11 @@ def _json_item_directly_targets_other_alas_instance(value, config_name: str) -> 
     buttons = lowered.get("buttons")
     if buttons is None:
         return False
+    # PyWebIO encodes the button value as a numeric index. The native
+    # aside marker retains the actual destination even for translated labels.
+    style = str(lowered.get("style") or "")
+    if "--aside-Home--" in style or ("--aside-" in style and f"--aside-{config_name}--" not in style):
+        return True
     context_values = (
         lowered.get("scope"),
         lowered.get("container"),
@@ -1731,22 +1728,19 @@ def _pywebio_identifier(value: object) -> str:
     return identifier
 
 
+_POLICY_TEXT_KEYS = frozenset(CONFIG_OPTION_KEYS + ACTION_MESSAGE_KEYS + (
+    "menu", "category", "section", "module", "page", "tab",
+))
+
+
 def _policy_texts(value) -> list[str]:
-    keys = set(CONFIG_OPTION_KEYS) | set(ACTION_MESSAGE_KEYS) | {
-        "menu",
-        "category",
-        "section",
-        "module",
-        "page",
-        "tab",
-    }
     texts: list[str] = []
     if isinstance(value, dict):
         for key, item in value.items():
             lowered_key = str(key or "").lower()
             if lowered_key in PYWEBIO_CALLBACK_ID_KEYS or lowered_key == "task_id":
                 continue
-            if lowered_key in keys and not isinstance(item, (dict, list, tuple)):
+            if lowered_key in _POLICY_TEXT_KEYS and not isinstance(item, (dict, list, tuple)):
                 text = str(item or "").strip()
                 if text:
                     texts.append(text)
@@ -1830,11 +1824,11 @@ def _callback_capability(value, config_name: str) -> CallbackCapability:
         or _json_item_targets_other_alas_instance(value, config_name)
         or _pywebio_explicit_config_mismatch(value, config_name)
     )
-    action_text = " ".join(_policy_texts(value))
+    tokens = alas_policy_json.action_tokens(" ".join(_policy_texts(value)))
     return CallbackCapability(
         restricted=restricted,
-        requires_run=_text_has_action_marker(action_text, RUN_ACTION_MARKERS),
-        requires_edit=_text_has_action_marker(action_text, EDIT_ACTION_MARKERS),
+        requires_run=not tokens.isdisjoint(RUN_ACTION_MARKERS),
+        requires_edit=not tokens.isdisjoint(EDIT_ACTION_MARKERS),
     )
 
 
@@ -2147,7 +2141,7 @@ class PyWebIOSessionPolicy:
     ) -> DownstreamObservation:
         if original_payload is not _UNPARSED_WEBSOCKET_PAYLOAD:
             _validate_policy_payload(original_payload)
-        if filtered_payload is not _UNPARSED_WEBSOCKET_PAYLOAD and filtered_payload is not None:
+        if filtered_payload is not original_payload and filtered_payload is not _UNPARSED_WEBSOCKET_PAYLOAD and filtered_payload is not None:
             _validate_policy_payload(filtered_payload)
         if original_payload is _UNPARSED_WEBSOCKET_PAYLOAD:
             original_payload = _parse_websocket_message(original)

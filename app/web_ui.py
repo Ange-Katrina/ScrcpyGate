@@ -39,10 +39,10 @@ _FAVICON_SVG = (
 ENDPOINTS_MAP = {
     # 会话与账户
     "auth.login": {"path": "/api/auth/login", "method": "POST"},
-    "auth.challenge": {"path": "/api/auth/challenge", "method": "GET"},
     "auth.logout": {"path": "/api/auth/logout", "method": "POST"},
     "session.current": {"path": "/api/me", "method": "GET"},
     "account.password": {"path": "/api/account/password", "method": "PUT"},
+    "account.password-reminder.dismiss": {"path": "/api/account/password-reminder/dismiss", "method": "POST"},
     # 登录会话（"谁登录了系统"）：管理员在安全页看全部并可踢出；account.sessions 是用户自助入口。
     "login.sessions": {"path": "/api/admin/login-sessions", "method": "GET"},
     "login.sessions.revoke": {"path": "/api/admin/login-sessions/:sessionId", "method": "DELETE"},
@@ -95,6 +95,7 @@ ENDPOINTS_MAP = {
     "workbench.features.reset": {"path": "/api/admin/workbench/reset", "method": "POST"},
     # ALAS(工作台)
     "alas.configs": {"path": "/api/alas/configs", "method": "GET"},
+    "devices.metrics": {"path": "/api/devices/:deviceId/metrics", "method": "GET"},
     "alas.status": {"path": "/api/alas/status", "method": "GET"},
     "alas.toggle": {"path": "/api/alas/toggle", "method": "POST"},
     "alas.exitGuard": {"path": "/api/alas/exit-guard", "method": "GET"},
@@ -114,6 +115,14 @@ ENDPOINTS_MAP = {
     "users.update": {"path": "/api/admin/users", "method": "PUT"},
     "users.delete": {"path": "/api/admin/users/:id", "method": "DELETE"},
     "users.reset-password": {"path": "/api/admin/users", "method": "PUT"},
+    "users.password-reminder": {"path": "/api/admin/users/:id/password-reminder", "method": "POST"},
+    "push.config": {"path": "/api/admin/push", "method": "GET"},
+    "push.save": {"path": "/api/admin/push", "method": "PUT"},
+    "push.test": {"path": "/api/admin/push/test", "method": "POST"},
+    "push.alasTemplate": {"path": "/api/admin/push/alas-template", "method": "GET"},
+    "push.alasTemplate.save": {"path": "/api/admin/push/alas-template", "method": "PUT"},
+    "push.alasConfigs": {"path": "/api/admin/alas/configs", "method": "GET"},
+    "push.deliveries": {"path": "/api/admin/push/deliveries", "method": "GET"},
     "logs.list": {"path": "/api/admin/runtime-logs", "method": "GET"},
     "logs.audit": {"path": "/api/admin/logs", "method": "GET"},
     # 访问记录（VIS）：匿名/已认证都统计；明细与汇总都只对管理员开放。
@@ -126,6 +135,7 @@ ENDPOINTS_MAP = {
     "ban.lift": {"path": "/api/admin/ip-bans/:ip", "method": "DELETE"},
     "ban.events": {"path": "/api/admin/ip-bans/:ip/events", "method": "GET"},
     "geo.status": {"path": "/api/admin/geo/status", "method": "GET"},
+    "geo.database.delete": {"path": "/api/admin/geo/databases/:edition", "method": "DELETE"},
     "geo.check": {"path": "/api/admin/geo/check", "method": "POST"},
     "geo.simulate": {"path": "/api/admin/geo/simulate", "method": "GET"},
     "geo.preview": {"path": "/api/admin/geo/preview", "method": "POST"},
@@ -134,8 +144,6 @@ ENDPOINTS_MAP = {
     "alerts.list": {"path": "/api/admin/alerts", "method": "GET"},
     "alerts.resolve": {"path": "/api/admin/alerts/:id/resolve", "method": "POST"},
     "admin.dashboard.snapshot": {"path": "/api/admin/dashboard/snapshot", "method": "GET"},
-    # 系统更新检查（只读）：后台只显示「有没有更新」，应用更新在宿主机跑 deploy.sh --update。
-    "system.update": {"path": "/api/admin/update-check", "method": "GET"},
     "logs.export": {"path": "/api/admin/logs/export", "method": "POST"},
     "logs.integrity": {"path": "/api/admin/logs/integrity-check", "method": "POST"},
     "alas.overview": {"path": "/api/admin/alas/permissions", "method": "GET"},
@@ -153,6 +161,7 @@ ENDPOINTS_MAP = {
     "alas.visibility": {"path": "/api/admin/alas/visibility", "method": "GET"},
     "alas.visibility.update": {"path": "/api/admin/alas/visibility", "method": "PUT"},
     "alas.config.status": {"path": "/api/admin/alas", "method": "GET"},
+    "alas.grid.status": {"path": "/api/admin/overview/alas", "method": "GET"},
 }
 
 # 页面 -> (文件名, 是否仅管理员)
@@ -168,6 +177,7 @@ PAGE_ROUTES = {
     "/alas": ("alas.html", True),
     "/security": ("security.html", True),
     "/logs": ("logs.html", True),
+    "/push": ("push.html", True),
 }
 
 _LEGACY_ASSET_RE = re.compile(
@@ -205,6 +215,7 @@ DASHBOARD_STATE_SCRIPT_TAG = f'<script src="{asset_url("shared/dashboard-state.j
 V2_ADAPTER_SCRIPT_TAG = f'<script src="{asset_url("shared/v2-adapter.js")}"></script>'
 # 宫格视图与适配器共用同一份 Raw v2 解析器；必须在适配器之前加载。
 RAW_V2_SCRIPT_TAG = f'<script src="{asset_url("shared/raw-v2.js")}"></script>'
+VIDEO_TRANSITION_SCRIPT_TAG = f'<script src="{asset_url("shared/video-transition.js")}"></script>'
 MIRROR_GRID_SCRIPT_TAG = f'<script src="{asset_url("shared/mirror-grid.js")}"></script>'
 # 登录页验证码：工作量证明求解器（WebCrypto），需在登录页脚本之前加载。
 POW_SOLVER_SCRIPT_TAG = f'<script src="{asset_url("shared/pow-solver.js")}"></script>'
@@ -234,11 +245,11 @@ ADMIN_PAGE_STYLE_TAG = f'<link rel="stylesheet" href="{asset_url("css/admin-page
 ADMIN_SHELL_STYLE_TAG = f'<link rel="stylesheet" href="{asset_url("css/admin-shell.css")}">'
 PAGE_STYLE_TAGS = {
     name: f'<link rel="stylesheet" href="{asset_url(f"css/{name}-page.css")}">'
-    for name in ("alas", "devices", "logs", "mirror", "mirror-admin", "quality", "security", "users", "login")
+    for name in ("alas", "devices", "logs", "mirror", "mirror-admin", "quality", "security", "users", "login", "push")
 }
 PAGE_SCRIPT_TAGS = {
     name: f'<script defer src="{asset_url(f"shared/{name}-page.js")}"></script>'
-    for name in ("alas", "devices", "logs", "mirror", "mirror-admin", "quality", "security", "users", "login")
+    for name in ("alas", "devices", "logs", "mirror", "mirror-admin", "quality", "security", "users", "login", "push")
 }
 ACCESS_STATUS_SCRIPT_TAG = f'<script src="{asset_url("shared/access-status.js")}"></script>'
 COMMON_PAGE_ASSETS = [PAGE_RUNTIME_STYLE_TAG, PAGE_RUNTIME_SCRIPT_TAG, ACCESS_STATUS_SCRIPT_TAG, SWITCH_STYLE_TAG, SEGMENTED_STYLE_TAG]
@@ -250,17 +261,12 @@ BAN_SCRIPT_TAG = f'<script defer src="{asset_url("shared/ban-panel.js")}"></scri
 GEO_SCRIPT_TAG = f'<script defer src="{asset_url("shared/geo-panel.js")}"></script>'
 # 读模型预取清单：这些页面在 <head> 里同步发起读请求，api.js 复用其 Response。
 # 只放「首屏必读、且已确认是 GET」的接口；写接口不能预取。
-PAGE_PREFETCH_URLS = {
-    "alas.html": [
-        "/api/admin/alas/permissions",
-        "/api/admin/alas",
-        "/api/admin/permissions",
-    ],
-}
+PAGE_PREFETCH_URLS = {"alas.html": ["/api/admin/alas/setup"]}
 READ_PREFETCH_SCRIPT_TAG = f'<script src="{asset_url("shared/read-prefetch.js")}"></script>'
 EXTRA_SCRIPTS = {
     "mirror.html": COMMON_PAGE_ASSETS + [
         PAGE_STYLE_TAGS["mirror"],
+        f'<script defer src="{asset_url("shared/workbench-dock.js")}"></script>',
         f'<script src="{asset_url("vendor/jmuxer.min.js")}"></script>',
         f'<script src="{asset_url("shared/input.js")}"></script>',
         f'<script src="{asset_url("shared/mirror-notifications.js")}"></script>',
@@ -269,9 +275,11 @@ EXTRA_SCRIPTS = {
         # 显示状态层（画面方向自动摆正 / 源尺寸与可用空间的换算）必须在页面控制器之前。
         f'<script src="{asset_url("shared/display-control.js")}"></script>',
         RAW_V2_SCRIPT_TAG,
+        VIDEO_TRANSITION_SCRIPT_TAG,
         ADMIN_DASHBOARD_SCRIPT_TAG,
         AUDIT_MAPPING_SCRIPT_TAG,
         DASHBOARD_STATE_SCRIPT_TAG,
+        f'<script src="{asset_url("shared/viewer-policy.js")}"></script>',
         V2_ADAPTER_SCRIPT_TAG,
         MIRROR_GRID_SCRIPT_TAG,
         PAGE_SCRIPT_TAGS["mirror"],
@@ -291,16 +299,23 @@ EXTRA_SCRIPTS = {
     "alas.html": COMMON_PAGE_ASSETS + [PAGE_STYLE_TAGS["alas"], ADMIN_DASHBOARD_SCRIPT_TAG, AUDIT_MAPPING_SCRIPT_TAG, DASHBOARD_STATE_SCRIPT_TAG, V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, PAGE_SCRIPT_TAGS["alas"]],
     "quality.html": COMMON_PAGE_ASSETS + [PAGE_STYLE_TAGS["quality"], ADMIN_DASHBOARD_SCRIPT_TAG, AUDIT_MAPPING_SCRIPT_TAG, DASHBOARD_STATE_SCRIPT_TAG, V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, PAGE_SCRIPT_TAGS["quality"]],
     "security.html": COMMON_PAGE_ASSETS + [ADMIN_SHELL_STYLE_TAG, PAGE_STYLE_TAGS["security"], V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, PAGE_SCRIPT_TAGS["security"], ACCESS_LOG_SCRIPT_TAG, BAN_SCRIPT_TAG, GEO_SCRIPT_TAG, POW_SOLVER_SCRIPT_TAG],
-    "mirror-admin.html": COMMON_PAGE_ASSETS + [ADMIN_SHELL_STYLE_TAG, PAGE_STYLE_TAGS["mirror-admin"], V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, PAGE_SCRIPT_TAGS["mirror-admin"]],
+    "mirror-admin.html": COMMON_PAGE_ASSETS + [ADMIN_SHELL_STYLE_TAG, PAGE_STYLE_TAGS["mirror-admin"], V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, f'<script defer src="{asset_url("shared/workbench-dock.js")}"></script>', PAGE_SCRIPT_TAGS["mirror-admin"]],
     "logs.html": COMMON_PAGE_ASSETS + [PAGE_STYLE_TAGS["logs"], ADMIN_DASHBOARD_SCRIPT_TAG, AUDIT_MAPPING_SCRIPT_TAG, DASHBOARD_STATE_SCRIPT_TAG, V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, PAGE_SCRIPT_TAGS["logs"]],
     "login.html": COMMON_PAGE_ASSETS + [PAGE_STYLE_TAGS["login"], AUDIT_MAPPING_SCRIPT_TAG, V2_ADAPTER_SCRIPT_TAG, POW_SOLVER_SCRIPT_TAG, PAGE_SCRIPT_TAGS["login"]],
+    "push.html": COMMON_PAGE_ASSETS + [ADMIN_SHELL_STYLE_TAG, PAGE_STYLE_TAGS["push"], V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, PAGE_SCRIPT_TAGS["push"]],
 }
 
 # Load shared administration refinements after the legacy page styles.
-for _page in ("admin", "devices", "users", "alas", "quality", "mirror-admin", "logs"):
+for _page in ("admin", "devices", "users", "alas", "quality", "mirror-admin", "logs", "security", "push"):
     EXTRA_SCRIPTS[f"{_page}.html"].append(
         f'<link rel="stylesheet" href="{asset_url("css/admin-workspace.css")}">'
     )
+
+# Final shared control layer keeps form geometry and focus states consistent on
+# admin, login and mirror pages without changing their separate layouts.
+for _assets in EXTRA_SCRIPTS.values():
+    _assets.append(f'<link rel="stylesheet" href="{asset_url("css/interface-controls.css")}">')
+    _assets.append(f'<script defer src="{asset_url("shared/ui-hints.js")}"></script>')
 
 
 def _injection(request: Request, file: str, nonce: str = "") -> str:
@@ -358,6 +373,8 @@ def _make_handler(file: str, admin_only: bool):
         else:
             if not user:
                 return RedirectResponse("/login", status_code=302)
+            if admin_only and user.get("must_change_password"):
+                return RedirectResponse("/mirror?password_change=1", status_code=302)
             if admin_only and user.get("role") != "admin":
                 return RedirectResponse("/", status_code=302)
         path = STATIC_PAGES / file
@@ -370,7 +387,15 @@ def _make_handler(file: str, admin_only: bool):
         label = f"v{version}" if version != "dev" else version
         html = html.replace('<div class="side-version">ScrcpyGate</div>', f'<div class="side-version" data-product-version>ScrcpyGate {label}</div>')
         if file == "login.html":
-            html = html.replace("© ScrcpyGate", f"© ScrcpyGate · {label}")
+            from . import runtime_settings as rt
+            title = escape_html(rt.get("site_title", "ScrcpyGate"))
+            suffix = f" · {label}" if rt.get("show_version", True) else ""
+            html = html.replace("© ScrcpyGate", f"© ScrcpyGate{suffix}").replace("ScrcpyGate", title)
+            notice = escape_html(rt.get("login_notice", ""))
+            if notice:
+                html = html.replace("</h1>", f'</h1><p class="login-notice">{notice}</p>', 1)
+            if not rt.get("REMEMBER_ENABLED", True):
+                html = re.sub(r'<label class="login-remember">.*?</label>', "", html, flags=re.S)
         html = canonicalize_asset_paths(html)
         html = _INLINE_SCRIPT_RE.sub(lambda match: f'<script{match.group(1)} nonce="{nonce}">', html)
         head_injection = _prefetch_head_injection(file, nonce)

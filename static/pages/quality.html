@@ -86,13 +86,14 @@
         <div class="admin-content workspace-refined page-quality">
           <div class="page-heading">
             <h1>画质与传输</h1>
-            <p>画质档位、传输链路与会话策略</p>
+            <p>画质档位、传输链路与自动停止策略</p>
           </div>
 
           <div class="quality-segments sg-segments" role="tablist" aria-label="画质与传输分区">
             <button class="quality-seg sg-seg active" type="button" role="tab" id="seg-quality" data-seg="quality" aria-selected="true" aria-controls="seg-panel-quality"><i data-lucide="sliders-horizontal"></i><span>画质档位</span></button>
             <button class="quality-seg sg-seg" type="button" role="tab" id="seg-transport" data-seg="transport" aria-selected="false" aria-controls="seg-panel-transport" tabindex="-1"><i data-lucide="route"></i><span>传输链路</span></button>
-            <button class="quality-seg sg-seg" type="button" role="tab" id="seg-session" data-seg="session" aria-selected="false" aria-controls="seg-panel-session" tabindex="-1"><i data-lucide="hourglass"></i><span>会话策略</span></button>
+            <button class="quality-seg sg-seg" type="button" role="tab" id="seg-session" data-seg="session" aria-selected="false" aria-controls="seg-panel-session" tabindex="-1"><i data-lucide="hourglass"></i><span>自动停止策略</span></button>
+            <button class="quality-seg sg-seg" type="button" role="tab" id="seg-runtime" data-seg="runtime" aria-selected="false" aria-controls="seg-panel-runtime" tabindex="-1"><i data-lucide="settings-2"></i><span>运行设置</span></button>
           </div>
 
             <div class="quality-overview" role="status" aria-live="polite">
@@ -160,13 +161,12 @@
                     <div class="param-group-title"><i data-lucide="sliders-horizontal"></i>基础画质</div>
                     <div class="param-row" id="row-resolution">
                       <div class="param-copy">
-                        <div class="param-label"><i data-lucide="monitor"></i>输出尺寸</div>
-                        <div class="param-desc">决定画面像素尺寸，更高分辨率消耗更多带宽</div>
+                        <div class="param-label"><i data-lucide="monitor"></i>输出尺寸<span class="sg-help"><button class="sg-help-trigger" type="button" aria-label="输出尺寸说明" aria-describedby="desc-resolution" aria-expanded="false"><i data-lucide="info" aria-hidden="true"></i></button><span class="sg-help-pop" id="desc-resolution" role="tooltip">按最长边限制编码尺寸，保留设备比例；实际尺寸由设备编码器决定。</span></span></div>
                       </div>
                       <div class="param-control">
-                        <select class="select-control" id="sel-resolution" aria-label="输出尺寸">
-                          <option value="1280x720">1280 × 720</option>
-                          <option value="1920x1080">1920 × 1080</option>
+                        <select class="select-control" id="sel-resolution" aria-label="输出尺寸" aria-describedby="desc-resolution">
+                          <option value="1280x720">720p · 1280 × 720</option>
+                          <option value="1920x1080">1080p · 1920 × 1080</option>
                           <option value="custom">自定义</option>
                         </select>
                         <label class="field-check"><input type="checkbox" class="sg-switch-input" id="chk-custom-wh">自定义宽度和高度</label>
@@ -180,8 +180,7 @@
                     </div>
                     <div class="param-row" id="row-fps">
                       <div class="param-copy">
-                        <label class="param-label" for="inp-fps"><i data-lucide="gauge"></i>帧率</label>
-                        <div class="param-desc" id="desc-fps">每秒画面刷新次数，越高越流畅但更耗资源</div>
+                        <div class="sg-heading-help"><label class="param-label" for="inp-fps"><i data-lucide="gauge"></i>帧率</label><span class="sg-help"><button class="sg-help-trigger" type="button" aria-label="帧率说明" aria-describedby="desc-fps" aria-expanded="false"><i data-lucide="info" aria-hidden="true"></i></button><span class="sg-help-pop" id="desc-fps" role="tooltip">帧率上限；日常建议 30 fps，游戏可尝试 60 fps。实际帧率取决于画面、设备和网络。</span></span></div>
                       </div>
                       <div class="param-control">
                         <input class="num-control" type="number" id="inp-fps" min="15" max="240" step="1" value="" aria-describedby="desc-fps unit-fps" aria-errormessage="err-fps">
@@ -192,12 +191,12 @@
                     <div class="param-row" id="row-bitrate">
                       <div class="param-copy">
                         <label class="param-label" for="inp-bitrate"><i data-lucide="activity"></i>码率</label>
-                        <div class="param-desc" id="desc-bitrate">视频编码比特率，越高画质越好占用带宽越大</div>
+                        <div class="param-desc" id="desc-bitrate">目标编码码率，实际用量随画面变化；每个观看端分别占用上行带宽，建议预留余量</div>
                       </div>
                       <div class="param-control">
-                        <input class="num-control" type="number" id="inp-bitrate" min="0.5" max="10" step="0.5" value="" aria-describedby="desc-bitrate unit-bitrate" aria-errormessage="err-bitrate">
+                        <input class="num-control" type="number" id="inp-bitrate" min="0.1" max="10" step="0.1" value="" aria-describedby="desc-bitrate unit-bitrate" aria-errormessage="err-bitrate">
                         <span class="unit" id="unit-bitrate">Mbps</span>
-                        <div class="param-field-error" id="err-bitrate"><i data-lucide="circle-alert"></i><span>码率需在 0.5-10 Mbps 之间</span></div>
+                        <div class="param-field-error" id="err-bitrate"><i data-lucide="circle-alert"></i><span>码率需在 0.1-10 Mbps 之间</span></div>
                       </div>
                     </div>
                   </div>
@@ -232,15 +231,6 @@
                       </div>
                       <div class="param-control">
                         <select class="select-control" id="sel-max-size-limit" aria-label="分辨率上限"></select>
-                      </div>
-                    </div>
-                    <div class="param-row" id="row-user-tuning">
-                      <div class="param-copy">
-                        <div class="param-label"><i data-lucide="pencil-ruler"></i>参数微调</div>
-                        <div class="param-desc">关闭后工作台仅显示预设卡片，隐藏码率 / 分辨率 / 帧率微调入口</div>
-                      </div>
-                      <div class="param-control">
-                        <label class="field-check"><input type="checkbox" class="sg-switch-input" id="chk-user-tuning">允许普通用户微调</label>
                       </div>
                     </div>
                   </details>
@@ -445,43 +435,88 @@
           <section id="seg-panel-session" data-seg-panel="session" role="tabpanel" aria-labelledby="seg-session" hidden>
             <section class="panel" id="session-panel" aria-labelledby="session-title">
               <div class="panel-header">
-                <h2 class="panel-title" id="session-title">会话策略</h2>
-                <span class="panel-subtitle">观看离开或超时后自动结束投屏</span>
+                <h2 class="panel-title" id="session-title">自动停止策略</h2>
+                <span class="panel-subtitle">单画面与宫格共用，最先到期的策略优先执行</span>
               </div>
               <div class="param-list">
                 <div class="param-group">
-                  <div class="param-group-title"><i data-lucide="hourglass"></i>会话时限</div>
-                  <div class="param-row" id="row-idle-stop">
+                  <div class="param-group-title"><i data-lucide="focus"></i>焦点管理</div>
+                  <div class="param-row" id="row-viewer_focus_enabled">
                     <div class="param-copy">
-                      <label class="param-label" for="inp-idle-stop"><i data-lucide="timer"></i>无观看端自动停止时间</label>
-                      <div class="param-desc">最后一个观看端离开后，超过该时长自动停止投屏；0 表示仅保留 5 秒重连宽限</div>
+                      <label class="param-label" for="viewer_focus_enabled">按工作台焦点计时</label>
+                      <div class="param-desc">工作台在前台且获得焦点时不限观看时长。切换窗口、标签页或最小化时累计离开时间，短暂返回只暂停计时。控制权仍按空闲规则释放。</div>
                     </div>
                     <div class="param-control">
-                      <input class="num-control" type="number" id="inp-idle-stop" min="0" max="1440" step="1" value="15">
-                      <select class="unit-select" id="sel-idle-unit" aria-label="无观看端自动停止时间单位">
-                        <option value="min" selected>分钟</option>
-                      </select>
-                      <div class="param-field-error" id="err-idle-stop"><i data-lucide="circle-alert"></i><span>分钟需在 0-1440 之间，0 为仅保留 5 秒重连宽限</span></div>
+                      <input id="viewer_focus_enabled" type="checkbox" class="sg-switch-input">
                     </div>
                   </div>
-                  <div class="param-row" id="row-session-limit">
+                  <div class="param-row" id="row-viewer_focus_grace_seconds">
                     <div class="param-copy">
-                      <label class="param-label" for="inp-session-limit"><i data-lucide="timer-reset"></i>连续投屏时间上限</label>
-                      <div class="param-desc">单次投屏会话允许的最长持续时间，到达后自动结束；0 表示不限制</div>
+                      <label class="param-label" for="viewer_focus_grace_seconds">失焦宽限</label>
                     </div>
                     <div class="param-control">
-                      <input class="num-control" type="number" id="inp-session-limit" min="0" max="10080" step="1" value="0">
-                      <select class="unit-select" id="sel-session-unit" aria-label="连续投屏时间上限单位">
-                        <option value="h" selected>小时</option>
-                        <option value="min">分钟</option>
-                      </select>
-                      <div class="param-field-error" id="err-session-limit"><i data-lucide="circle-alert"></i><span>小时需在 0-168、分钟需在 0-10080 之间，0 为不限制</span></div>
+                      <input class="num-control" id="viewer_focus_grace_seconds" type="number" min="0" max="3600" step="1" required><span class="unit">秒</span>
+                      <div class="param-field-error"><span>0 – 3600 秒</span></div>
                     </div>
                   </div>
+                  <div class="param-row" id="row-viewer_focus_timeout_seconds">
+                    <div class="param-copy">
+                      <label class="param-label" for="viewer_focus_timeout_seconds">宽限后倒计时</label>
+                    </div>
+                    <div class="param-control">
+                      <input class="num-control" id="viewer_focus_timeout_seconds" type="number" min="1" max="86400" step="1" required><span class="unit">秒</span>
+                      <div class="param-field-error"><span>1 – 86400 秒</span></div>
+                    </div>
+                  </div>
+                  <div class="param-row" id="row-viewer_focus_reset_seconds">
+                    <div class="param-copy">
+                      <label class="param-label" for="viewer_focus_reset_seconds">连续聚焦后清零</label>
+                    </div>
+                    <div class="param-control">
+                      <input class="num-control" id="viewer_focus_reset_seconds" type="number" min="1" max="300" step="1" required><span class="unit">秒</span>
+                      <div class="param-field-error"><span>1 – 300 秒</span></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="param-group">
+                  <div class="param-group-title"><i data-lucide="hourglass"></i>无操作管理</div>
+                  <div class="param-row" id="row-control_idle_minutes">
+                    <div class="param-copy">
+                      <label class="param-label" for="control_idle_minutes">无操作释放控制权</label>
+                      <div class="param-desc">仅成功的设备控制操作会重新计时。释放后可继续观看，0 表示关闭。</div>
+                    </div>
+                    <div class="param-control">
+                      <input class="num-control" id="control_idle_minutes" type="number" min="0" max="1440" step="1" required><span class="unit">分钟</span>
+                      <div class="param-field-error"><span>请输入 0 至 1440 之间的整数</span></div>
+                    </div>
+                  </div>
+                  <div class="param-row" id="row-viewer_idle_minutes">
+                    <div class="param-copy">
+                      <label class="param-label" for="viewer_idle_minutes">无操作停止观看</label>
+                      <div class="param-desc">点击、拖动、滚动或键盘操作会重新计时，0 表示关闭。</div>
+                    </div>
+                    <div class="param-control">
+                      <input class="num-control" id="viewer_idle_minutes" type="number" min="0" max="1440" step="1" required><span class="unit">分钟</span>
+                      <div class="param-field-error"><span>请输入 0 至 1440 之间的整数</span></div>
+                    </div>
+                  </div>
+                  <div class="param-row" id="row-viewer_grid_idle_enabled">
+                    <div class="param-copy">
+                      <label class="param-label" for="viewer_grid_idle_enabled">宫格启用无操作停止</label>
+                      <div class="param-desc">关闭后仍遵守页面隐藏、失焦和连续投屏时限。</div>
+                    </div>
+                    <div class="param-control">
+                      <input id="viewer_grid_idle_enabled" type="checkbox" class="sg-switch-input">
+                      <div class="param-field-error"><span>请输入 0 至 1440 之间的整数</span></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="param-group">
+                  <div class="param-group-title"><i data-lucide="panel-top-close"></i>页面离开与提醒</div>
                   <div class="param-row" id="row-viewer-hidden-stop">
                     <div class="param-copy">
                       <div class="param-label"><i data-lucide="panel-top-close"></i>切换标签页后停止观看</div>
-                      <div class="param-desc" id="desc-viewer-hidden-stop">页面隐藏后停止当前浏览器观看；到期前固定保留 60 秒提醒，可设置 5 至 10 分钟</div>
+                      <div class="param-desc" id="desc-viewer-hidden-stop">隐藏或最小化后开始计时，回到可见页面取消。</div>
                     </div>
                     <div class="param-control viewer-stop-control">
                       <label class="viewer-stop-check" for="chk-viewer-hidden-stop">
@@ -496,34 +531,90 @@
                   <div class="param-row" id="row-viewer-blur-stop">
                     <div class="param-copy">
                       <div class="param-label"><i data-lucide="focus"></i>窗口失去焦点后停止观看</div>
-                      <div class="param-desc" id="desc-viewer-blur-stop">页面可见但窗口失去焦点后停止当前浏览器观看；默认关闭，避免系统弹窗等场景误停</div>
+                      <div class="param-desc" id="desc-viewer-blur-stop">失去焦点后持续计时，切换标签页不会重置。默认关闭。</div>
                     </div>
                     <div class="param-control viewer-stop-control">
                       <label class="viewer-stop-check" for="chk-viewer-blur-stop">
                         <input type="checkbox" id="chk-viewer-blur-stop" class="sg-switch-input" aria-describedby="desc-viewer-blur-stop">
                         <span>启用</span>
                       </label>
-                      <input class="num-control" type="number" id="inp-viewer-blur-stop" min="5" max="10" step="1" value="5" aria-label="窗口失去焦点后停止观看时长">
+                      <input class="num-control" type="number" id="inp-viewer-blur-stop" min="5" max="10" step="1" value="10" aria-label="窗口失去焦点后停止观看时长">
                       <span class="unit">分钟</span>
-                      <span class="viewer-stop-follow" id="viewer-blur-stop-follow" hidden>跟随切换标签页</span>
                       <div class="param-field-error" id="err-viewer-blur-stop"><i data-lucide="circle-alert"></i><span>时长需为 5 至 10 分钟的整数</span></div>
                     </div>
                   </div>
-                  <div class="param-row" id="row-viewer-stop-sync">
+                  <div class="param-row" id="row-viewer_warning_seconds">
                     <div class="param-copy">
-                      <div class="param-label"><i data-lucide="link-2"></i>同步两个停止设置</div>
-                      <div class="param-desc" id="desc-viewer-stop-sync">开启后以“切换标签页后停止观看”为主设置，同步两项的启用状态和时长；关闭后保留最后同步值</div>
+                      <label class="param-label" for="viewer_warning_seconds">提前提醒</label>
+                      <div class="param-desc">提醒时间包含在等待时间内，0 表示关闭提醒。</div>
                     </div>
-                    <div class="param-control viewer-stop-control">
-                      <label class="viewer-stop-check" for="chk-viewer-stop-sync">
-                        <input type="checkbox" id="chk-viewer-stop-sync" class="sg-switch-input" aria-describedby="desc-viewer-stop-sync">
-                        <span>同步</span>
-                      </label>
+                    <div class="param-control">
+                      <input class="num-control" id="viewer_warning_seconds" type="number" min="0" max="300" step="1" required><span class="unit">秒</span>
+                      <div class="param-field-error"><span>请输入 0 至 300 之间的整数</span></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="param-group">
+                  <div class="param-group-title"><i data-lucide="timer"></i>视频流资源管理</div>
+                  <div class="param-row" id="row-disconnect_seconds">
+                    <div class="param-copy">
+                      <label class="param-label" for="disconnect_seconds">异常断线重连宽限</label>
+                      <div class="param-desc">最后一个观看端因网络异常断开时生效，独立于正常停流等待时间。</div>
+                    </div>
+                    <div class="param-control">
+                      <input class="num-control" id="disconnect_seconds" type="number" min="1" max="86400" step="1" required><span class="unit">秒</span>
+                      <div class="param-field-error"><span>请输入 1 至 86400 之间的整数</span></div>
+                    </div>
+                  </div>
+                  <div class="param-row" id="row-unwatched_seconds">
+                    <div class="param-copy">
+                      <label class="param-label" for="unwatched_seconds"><i data-lucide="timer"></i>无观看端自动停止时间</label>
+                      <div class="param-desc">最后一个观看端正常离开后停止编码，0 表示使用传输设置中的断线宽限。</div>
+                    </div>
+                    <div class="param-control">
+                      <input class="num-control" type="number" id="unwatched_seconds" min="0" max="86400" step="1" value="30" required>
+                      <span class="unit">秒</span>
+                      <div class="param-field-error" id="err-unwatched_seconds"><i data-lucide="circle-alert"></i><span>秒数需在 0 至 86400 之间</span></div>
+                    </div>
+                  </div>
+                  <div class="param-row" id="row-session-limit">
+                    <div class="param-copy">
+                      <label class="param-label" for="inp-session-limit"><i data-lucide="timer-reset"></i>连续投屏时间上限</label>
+                      <div class="param-desc">每个观看端独立计时，重新开始观看时重置。0 表示不限制。</div>
+                    </div>
+                    <div class="param-control">
+                      <input class="num-control" type="number" id="inp-session-limit" min="0" max="10080" step="1" value="0">
+                      <select class="unit-select" id="sel-session-unit" aria-label="连续投屏时间上限单位">
+                        <option value="h" selected>小时</option>
+                        <option value="min">分钟</option>
+                      </select>
+                      <div class="param-field-error" id="err-session-limit"><i data-lucide="circle-alert"></i><span>小时需在 0-168、分钟需在 0-10080 之间，0 为不限制</span></div>
+                    </div>
+                  </div>
+                  <div class="param-row" id="row-viewer_control_renew_enabled">
+                    <div class="param-copy">
+                      <label class="param-label" for="viewer_control_renew_enabled">控制设备时自动续时</label>
+                      <div class="param-desc">通过工作台成功发送触控或按键后，重新计算本次投屏时限。仅观看不会续时。</div>
+                    </div>
+                    <div class="param-control">
+                      <input id="viewer_control_renew_enabled" type="checkbox" class="sg-switch-input">
                     </div>
                   </div>
                 </div>
               </div>
             </section>
+          </section>
+
+          <section id="seg-panel-runtime" data-seg-panel="runtime" role="tabpanel" aria-labelledby="seg-runtime" hidden>
+            <form id="runtime-form">
+              <div class="panel runtime-bar">
+                <select class="q-input" id="runtime-scope" aria-label="配置范围"><option value="">全局设置</option></select>
+                <span role="status" id="runtime-message"></span>
+                <button class="q-btn" type="button" id="runtime-refresh">重新加载</button>
+                <button class="q-btn q-btn-primary" type="submit" id="runtime-save" disabled>保存运行设置</button>
+              </div>
+              <fieldset id="runtime-inputs" disabled><div id="runtime-fields"></div></fieldset>
+            </form>
           </section>
 
           <div class="quality-dock">
@@ -568,15 +659,15 @@
           </div>
           <div class="q-field" id="qfield-add-bitrate">
             <label class="q-field-label" for="add-bitrate">码率 (Mbps)</label>
-            <input class="q-input" id="add-bitrate" type="number" min="0.5" max="10" step="0.5" value="8">
-            <div class="q-field-error">码率需在 0.5-10 之间</div>
+            <input class="q-input" id="add-bitrate" type="number" min="0.1" max="10" step="0.1" value="8">
+            <div class="q-field-error">码率需在 0.1-10 之间</div>
           </div>
         </div>
         <div class="q-field" id="qfield-add-res">
           <label class="q-field-label" for="add-res">输出分辨率</label>
           <select class="q-select" id="add-res">
-            <option value="1280x720">1280 × 720</option>
-            <option value="1920x1080">1920 × 1080</option>
+            <option value="1280x720">720p · 1280 × 720</option>
+            <option value="1920x1080">1080p · 1920 × 1080</option>
             <option value="custom">自定义</option>
           </select>
           <div class="q-row-2" id="add-res-custom" hidden>
@@ -619,15 +710,15 @@
           </div>
           <div class="q-field" id="qfield-edit-bitrate">
             <label class="q-field-label" for="edit-bitrate">码率 (Mbps)</label>
-            <input class="q-input" id="edit-bitrate" type="number" min="0.5" max="10" step="0.5">
-            <div class="q-field-error">码率需在 0.5-10 之间</div>
+            <input class="q-input" id="edit-bitrate" type="number" min="0.1" max="10" step="0.1">
+            <div class="q-field-error">码率需在 0.1-10 之间</div>
           </div>
         </div>
         <div class="q-field" id="qfield-edit-res">
           <label class="q-field-label" for="edit-res">输出分辨率</label>
           <select class="q-select" id="edit-res">
-            <option value="1280x720">1280 × 720</option>
-            <option value="1920x1080">1920 × 1080</option>
+            <option value="1280x720">720p · 1280 × 720</option>
+            <option value="1920x1080">1080p · 1920 × 1080</option>
             <option value="custom">自定义</option>
           </select>
           <div class="q-row-2" id="edit-res-custom" hidden>

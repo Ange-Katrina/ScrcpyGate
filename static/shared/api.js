@@ -215,7 +215,9 @@
     var method = String(options.method || 'GET').toUpperCase();
     var headers = new Headers(options.headers || {});
     headers.set('Accept', 'application/json');
-    if (options.body !== undefined && options.body !== null && !(options.body instanceof FormData)) {
+    if (options.body instanceof Blob) {
+      headers.set('Content-Type', 'application/octet-stream');
+    } else if (options.body !== undefined && options.body !== null && !(options.body instanceof FormData)) {
       headers.set('Content-Type', 'application/json');
     }
     var token = csrfToken();
@@ -286,7 +288,11 @@
             || ('请求失败（' + response.status + '）');
           var responseCode = response.status === 429 ? 'RATE_LIMITED' : (response.status === 444 ? 'WAF_BLOCKED' : 'HTTP_ERROR');
           throw createError(responseCode, message, {
-            status: response.status, retryAfterMs: retryMs, payload: payload
+            status: response.status, retryAfterMs: retryMs, payload: payload,
+            headers: {
+              'x-geo-update-error': response.headers.get('x-geo-update-error') || '',
+              'x-geo-self-lockout': response.headers.get('x-geo-self-lockout') || ''
+            }
           });
         }
         if (cacheTtl && requestEpoch === readCacheEpoch) {

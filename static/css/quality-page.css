@@ -863,7 +863,7 @@ html, body { margin:0; height:100%; }
     .preset-add-btn:hover { background:var(--admin-brand-soft-hover); }
     .preset-add-btn [data-lucide] { width:12px; height:12px; }
     .preset-list { display:flex; flex-direction:column; gap:8px; }
-    .preset-item { display:flex; flex-direction:column; gap:2px; min-width:0; padding:10px 12px; border:1px solid var(--admin-line); border-radius:var(--page-radius-md); background:var(--admin-field); transition:border-color var(--motion-fast) var(--ease-fade),background-color var(--motion-fast) var(--ease-fade); }
+    .preset-item { display:flex; flex-direction:column; gap:2px; min-width:0; padding:8px 10px; border:1px solid var(--admin-line); border-radius:var(--page-radius-md); background:var(--admin-field); transition:border-color var(--motion-fast) var(--ease-fade),background-color var(--motion-fast) var(--ease-fade); }
     .preset-item:hover { background:var(--admin-hover); border-color:var(--admin-border); }
     .preset-item.selected { border-color:var(--brand-border-hover); background:var(--admin-brand-soft); }
     /* 已应用到表单的预设：左侧一道品牌色标记，和"仅选中预览"区分开。 */
@@ -877,8 +877,8 @@ html, body { margin:0; height:100%; }
     .preset-meta { display:flex; align-items:center; gap:5px; flex-wrap:wrap; }
     .preset-meta-chip { display:inline-flex; align-items:center; height:var(--page-h-badge); padding:0 7px; border-radius:var(--page-radius-pill); background:var(--glass-field); color:var(--admin-muted); font-size:10px; font-variant-numeric:tabular-nums; white-space:nowrap; }
     .preset-item.selected .preset-meta-chip { background:var(--glass-hover); }
-    .preset-ops { display:flex; flex-wrap:wrap; align-items:center; gap:6px 4px; margin-top:6px; }
-    .preset-ops > .preset-switch { flex:0 0 100%; }
+    .preset-ops { display:flex; flex-wrap:wrap; align-items:center; gap:4px; margin-top:4px; }
+    .preset-ops > .preset-switch { flex:0 0 auto; margin-right:auto; }
     .preset-ops > .preset-op-btn,
     .preset-ops > .preset-op-state { flex:0 0 auto; white-space:nowrap; line-height:1.4; }
     .preset-switch-label { white-space:nowrap; line-height:1.4; }
@@ -974,8 +974,6 @@ html, body { margin:0; height:100%; }
     .viewer-stop-check input:not(.sg-switch-input) { width:17px; height:17px; margin:0; accent-color:var(--admin-brand); flex:0 0 auto; }
     .viewer-stop-check input:focus-visible { outline:2px solid var(--admin-brand); outline-offset:3px; }
     .viewer-stop-control .num-control { width:78px; }
-    .viewer-stop-follow { color:var(--admin-muted); font-size:11px; white-space:nowrap; }
-    .viewer-stop-follow[hidden] { display:none; }
     .viewer-stop-control input:disabled, .viewer-stop-control input[readonly] { cursor:not-allowed; opacity:.62; }
     .param-field-error { grid-column:2; display:none; align-items:center; gap:5px; margin-top:5px; font-size:11px; color:var(--btn-cut); }
     .param-field-error [data-lucide], .param-field-error.lucide { width:12px; height:12px; flex:0 0 auto; }
@@ -1030,10 +1028,8 @@ html, body { margin:0; height:100%; }
     /* 「默认画质预设」那一条挪进底部 dock，作为待保存变更摘要上方的一行；
        dock 自身 gap:8px，这里去掉 overview 的独立下边距以免出现双份间距。 */
     .quality-dock .quality-overview { margin-bottom:0; }
-    /* 画质预设 / 参数配置两张卡片等高：同一行的卡片底边对齐，不留高低台阶。
-       原来 .quality-grid 用 align-items:start，两列各自缩到内容高度，左列
-       （3 组预设 + 可变高度 footer）总会比右列（2 组参数）高出一截。 */
-    #seg-panel-quality { align-items:stretch; }
+    /* Let each panel follow its content instead of stretching short presets. */
+    #seg-panel-quality { align-items:start; }
     #seg-panel-quality .preset-col > .panel,
     #seg-panel-quality .main-col > .panel { flex:1 1 auto; }
 
@@ -1128,7 +1124,7 @@ html, body { margin:0; height:100%; }
     .active-config-label [data-lucide], .active-config-label.lucide { width:13px; height:13px; color:var(--admin-success); }
     .active-config-value { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; font-weight:500; color:var(--admin-text); font-variant-numeric:tabular-nums; }
 
-    .transport-modes { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:clamp(10px,1vw,12px); margin:2px 18px 16px; }
+    .transport-modes { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr)); gap:12px; margin:2px 18px 16px; }
     .mode-card { position:relative; display:flex; flex-direction:column; gap:8px; min-width:0; padding:13px 13px 11px; border:1px solid var(--admin-line); border-radius:var(--page-radius-md); background:var(--admin-field); transition:border-color var(--motion-fast) var(--ease-fade),background-color var(--motion-fast) var(--ease-fade),box-shadow var(--motion-fast) var(--ease-fade); }
     .mode-card:hover { border-color:var(--admin-border); background:var(--admin-hover); }
     .mode-card.on { border-color:var(--brand-border-hover); background:var(--admin-brand-soft); box-shadow:0 6px 18px var(--c-shadow); }
@@ -1177,7 +1173,7 @@ html, body { margin:0; height:100%; }
 
     @media (max-width:1023px){
       .quality-grid { grid-template-columns:minmax(0,1fr); }
-      .transport-modes { grid-template-columns:repeat(3,minmax(0,1fr)); }
+      .preset-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); align-items:start; }
     }
     @media (max-width:767px){
       .param-row { grid-template-columns:minmax(0,1fr); }
@@ -1204,4 +1200,22 @@ html, body { margin:0; height:100%; }
 .status-toggle:focus-visible {
   outline: 2px solid var(--admin-brand);
   outline-offset: 2px;
+}
+
+.page-quality .quality-dock[hidden], .page-quality .quality-overview[hidden], #seg-panel-runtime[hidden] {display:none!important}
+#runtime-inputs {border:0;margin:0;padding:0;min-width:0}
+#runtime-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,410px),1fr));gap:16px;align-items:start}
+#runtime-fields .runtime-section {padding:18px;min-width:0}
+.runtime-section h3 {font-size:15px;font-weight:650}
+.runtime-section p,.runtime-row small,#runtime-message {display:block;color:var(--c-text-sub);font-size:12px;margin:4px 0}
+.runtime-row {display:grid;grid-template-columns:minmax(0,1fr) minmax(100px,30%) auto;align-items:center;gap:8px;padding:10px 0;border-top:1px solid var(--admin-border);font-size:13px}
+.runtime-row label {overflow-wrap:anywhere}
+#runtime-form .q-input {min-width:0;width:100%}
+#runtime-form .runtime-bar {display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px;margin-bottom:16px;position:sticky;top:0;z-index:10}
+#runtime-form #runtime-scope {max-width:320px}
+#runtime-message {flex:1}
+@media(max-width:540px){
+  .runtime-row {grid-template-columns:1fr auto}
+  .runtime-row label,#runtime-message {grid-column:1/-1;flex-basis:100%}
+  #runtime-form #runtime-scope {max-width:none}
 }

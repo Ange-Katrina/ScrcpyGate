@@ -9,6 +9,18 @@ cd "$SCRIPT_DIR"
 # runtime file permissions.
 umask 077
 
+
+runtime_manager() {
+  command -v python3 >/dev/null 2>&1 || { echo "需要宿主机 Python 3.9+" >&2; return 1; }
+  python3 -I "$SCRIPT_DIR/deploy/runtime.py" "$@"
+}
+
+if [ "${1:-}" = --runtime ]; then
+  shift
+  runtime_manager "$@"
+  exit $?
+fi
+
 DEPLOY_LOCK_DIR="$SCRIPT_DIR/.scrcpygate-deploy.lock"
 DEPLOY_LOCK_OWNER_FILE="$DEPLOY_LOCK_DIR/owner"
 DEPLOY_LOCK_HELD=false
@@ -299,8 +311,16 @@ ScrcpyGate 引导式安装与管理脚本
   ./deploy.sh --configure    打开部署配置向导
   ./deploy.sh --install      使用当前配置安装或更新
   ./deploy.sh --install-deps 自动安装缺失的 Docker/Compose 后继续安装
-  ./deploy.sh --pull         更新基础镜像后安装或更新
-  ./deploy.sh --skip-build   复用已有 scrcpygate:local 镜像
+  ./deploy.sh --build-from-source
+                              显式使用 compose.build.yaml 构建源码镜像
+  ./deploy.sh --pull         更新源码构建的基础镜像后安装或更新
+  ./deploy.sh --skip-build   显式复用已有 scrcpygate:local 镜像
+
+默认安装会拉取 ghcr.io/ange-katrina/scrcpygate:dev，并在启动前固定实际
+运行镜像的 digest。拉取失败不会回退源码构建。可在 .env 中设置
+SCRCPYGATE_IMAGE 为完整 tag 或 digest；直接指定 digest 时还必须设置
+SCRCPYGATE_UPDATE_IMAGE，避免更新通道被猜测。源码安装必须显式使用
+--build-from-source；--pull 只刷新源码构建的基础镜像。
 
 更新到已发布的镜像:
   ./deploy.sh --update [--image <引用>] [--skip-update-backup]
@@ -310,7 +330,9 @@ ScrcpyGate 引导式安装与管理脚本
       拉取失败或健康检查不通过时保留配置与数据，自动回滚到更新前的镜像，
       不会退回源码构建。--image 支持 tag（ghcr.io/owner/scrcpygate:v1.2.3）
       或 digest（ghcr.io/owner/scrcpygate@sha256:...）；默认取 .env 的
-      SCRCPYGATE_UPDATE_IMAGE，未设置时用 ghcr.io/ange-katrina/scrcpygate:latest。
+      SCRCPYGATE_UPDATE_IMAGE，未设置时沿用当前非 digest 镜像；全新部署默认使用 :dev。
+      成功后记住所选目标；以后直接 --update 即可继续跟随该 tag（dev / edge / latest）。
+      菜单输入 s 可切换 GHCR 官方、南京大学国内镜像或自定义镜像源；保存完整目标地址。
       管理菜单可自动查询 GHCR 版本并按编号选择，也可手动输入；确认后才更新。
       更新前备份默认开启，--skip-update-backup 可跳过。
 
@@ -319,6 +341,17 @@ ScrcpyGate 引导式安装与管理脚本
   ./deploy.sh --status | --logs [行数] | --reset-admin
   ./deploy.sh --uninstall [--purge]   卸载服务；默认保留数据和配置
   ./deploy.sh --uninstall --purge      卸载服务并删除镜像、数据和配置（不可恢复）
+
+磁盘维护:
+  ./deploy.sh --disk-usage          查看 Docker、数据目录与备份占用（只读）
+  ./deploy.sh --prune-images [--yes] 清理带本项目标识、无标签且未被容器使用的旧镜像
+  ./deploy.sh --prune-build-cache [--yes]
+      清理 Docker 默认构建器的未使用缓存，尽量保留 1 GiB；影响其他项目下次构建速度。
+  ./deploy.sh --prune-build-cache-all [--yes]
+      清空默认构建器的未使用缓存（保留目标为 0，适合小磁盘）；不删除容器或数据。
+  ./deploy.sh --prune-rollback-images [--yes]
+      预览并清理旧回滚标签，保留最近一个未被容器引用的镜像版本及所有容器引用版本。
+      清理默认需确认；不删除容器、卷、数据或备份。回滚标签只由专用清理入口处理。
 
 服务器侧安全恢复（管理员把自己封了、或后台进不去时用）:
   ./deploy.sh --ban-list           列出 IP 封禁（含已过期/已解除）
@@ -330,6 +363,9 @@ ScrcpyGate 引导式安装与管理脚本
   ./deploy.sh --geo-off           强制把地域策略改回关闭（误锁时唯一的自救出口）
 
 凭据与候选制品:
+  ./deploy.sh --runtime scan       手动查找本机 ALAS
+  ./deploy.sh --runtime assist --root /opt/ALAS   在后台确认安装 Runtime
+  ./deploy.sh --runtime --help     查看 Runtime 管理选项
   ./deploy.sh --token-status       输出脱敏的 ALAS Token 迁移状态
   ./deploy.sh --migrate-alas-token 执行迁移/轮换并输出脱敏状态
   ./deploy.sh --clear-alas-token   清空换不回密钥的 ALAS Token（之后在 ALAS 设置里重新填写）
@@ -376,6 +412,10 @@ EOF
 ACTION=auto
 skip_build=false
 pull_images=false
+build_from_source=false
+build_from_source_explicit=false
+DEPLOY_COMPOSE_MODE=image
+DEPLOY_IMAGE_REF=""
 auto_install_deps=${SCRCPYGATE_AUTO_INSTALL_DEPS:-false}
 LOG_LINES=""
 UNBAN_IP=""
@@ -398,8 +438,9 @@ while [ "$#" -gt 0 ]; do
     --configure) ACTION=configure ;;
     --install) ACTION=install ;;
     --install-deps) ACTION=install; auto_install_deps=true ;;
-    --pull) ACTION=install; pull_images=true ;;
-    --skip-build) ACTION=install; skip_build=true ;;
+    --build-from-source) ACTION=install; build_from_source=true; build_from_source_explicit=true ;;
+    --pull) ACTION=install; pull_images=true; build_from_source=true ;;
+    --skip-build) ACTION=install; skip_build=true; build_from_source=true ;;
     --update) ACTION=update ;;
     --image)
       ACTION=update
@@ -422,6 +463,11 @@ while [ "$#" -gt 0 ]; do
     --stop) ACTION=stop ;;
     --restart) ACTION=restart ;;
     --status) ACTION=status ;;
+    --disk-usage) ACTION=disk_usage ;;
+    --prune-images) ACTION=prune_images ;;
+    --prune-build-cache) ACTION=prune_build_cache ;;
+    --prune-build-cache-all) ACTION=prune_build_cache_all ;;
+    --prune-rollback-images) ACTION=prune_rollback_images ;;
     --check) ACTION=check ;;
     --check-conflicts) ACTION=check_conflicts ;;
     --check-production) ACTION=check_production ;;
@@ -535,6 +581,21 @@ while [ "$#" -gt 0 ]; do
 done
 [ "$#" -eq 0 ] || die "多余参数 / unexpected argument: $1"
 if [ "$skip_build" = true ] && [ "$pull_images" = true ]; then
+  die "--pull and --skip-build cannot be used together"
+fi
+if [ "$skip_build" = true ] && [ "$build_from_source_explicit" = true ]; then
+  die "--build-from-source and --skip-build cannot be used together"
+fi
+if [ "$skip_build" = true ] && [ "$build_from_source" != true ]; then
+  die "--skip-build requires source mode"
+fi
+if [ "$build_from_source" = true ] && [ "$ACTION" != install ]; then
+  die "--build-from-source/--pull/--skip-build 只能用于安装入口"
+fi
+if [ "$build_from_source" = true ] && [ -n "$UPDATE_IMAGE" ]; then
+  die "源码安装选项不能与 --image 更新目标组合"
+fi
+if [ "$pull_images" = true ] && [ "$skip_build" = true ]; then
   die "--pull and --skip-build cannot be used together"
 fi
 
@@ -651,6 +712,8 @@ set_env_value() {
 }
 
 load_settings() {
+  SCRCPYGATE_IMAGE=${SCRCPYGATE_IMAGE:-$(dotenv_value SCRCPYGATE_IMAGE)}
+  SCRCPYGATE_UPDATE_IMAGE=${SCRCPYGATE_UPDATE_IMAGE:-$(dotenv_value SCRCPYGATE_UPDATE_IMAGE)}
   PYTHON_IMAGE=${PYTHON_IMAGE:-$(dotenv_value PYTHON_IMAGE)}
   SCRCPYGATE_PYTHON_IMAGE_MIRRORS=${SCRCPYGATE_PYTHON_IMAGE_MIRRORS:-$(dotenv_value SCRCPYGATE_PYTHON_IMAGE_MIRRORS)}
   SCRCPYGATE_REGISTRY_IP_FAMILY=${SCRCPYGATE_REGISTRY_IP_FAMILY:-$(dotenv_value SCRCPYGATE_REGISTRY_IP_FAMILY)}
@@ -676,6 +739,7 @@ load_settings() {
   ENABLE_API_DOCS=${ENABLE_API_DOCS:-$(dotenv_value ENABLE_API_DOCS)}
   ALAS_ALLOWED_HOSTS=${ALAS_ALLOWED_HOSTS:-$(dotenv_value ALAS_ALLOWED_HOSTS)}
   ALAS_ALLOWED_CIDRS=${ALAS_ALLOWED_CIDRS:-$(dotenv_value ALAS_ALLOWED_CIDRS)}
+  NOTIFICATION_ALLOWED_HOSTS=${NOTIFICATION_ALLOWED_HOSTS:-$(dotenv_value NOTIFICATION_ALLOWED_HOSTS)}
   SCRCPYGATE_HEALTH_TIMEOUT=${SCRCPYGATE_HEALTH_TIMEOUT:-$(dotenv_value SCRCPYGATE_HEALTH_TIMEOUT)}
   SCRCPYGATE_WS_MAX_SIZE=${SCRCPYGATE_WS_MAX_SIZE:-$(dotenv_value SCRCPYGATE_WS_MAX_SIZE)}
   # Secrets deliberately do not fall back to .env.  The bare environment
@@ -700,6 +764,7 @@ load_settings() {
   ENABLE_API_DOCS=${ENABLE_API_DOCS:-false}
   ALAS_ALLOWED_HOSTS=${ALAS_ALLOWED_HOSTS:-}
   ALAS_ALLOWED_CIDRS=${ALAS_ALLOWED_CIDRS:-}
+  NOTIFICATION_ALLOWED_HOSTS=${NOTIFICATION_ALLOWED_HOSTS:-}
   SCRCPYGATE_HEALTH_TIMEOUT=${SCRCPYGATE_HEALTH_TIMEOUT:-90}
   SCRCPYGATE_WS_MAX_SIZE=${SCRCPYGATE_WS_MAX_SIZE:-65536}
   PYTHON_IMAGE=${PYTHON_IMAGE:-$DEFAULT_PYTHON_IMAGE}
@@ -750,6 +815,16 @@ validate_settings() {
   if [ "$SCRCPYGATE_IMAGE_PULL_TIMEOUT_SECONDS" -lt 10 ] || [ "$SCRCPYGATE_IMAGE_PULL_TIMEOUT_SECONDS" -gt 900 ]; then
     die "SCRCPYGATE_IMAGE_PULL_TIMEOUT_SECONDS must be between 10 and 900 seconds"
   fi
+  if [ -n "$SCRCPYGATE_IMAGE" ]; then
+    case "$SCRCPYGATE_IMAGE" in
+      *[[:space:]]*) die "SCRCPYGATE_IMAGE must be a single image reference" ;;
+    esac
+  fi
+  if [ -n "$SCRCPYGATE_UPDATE_IMAGE" ]; then
+    case "$SCRCPYGATE_UPDATE_IMAGE" in
+      *[[:space:]]*) die "SCRCPYGATE_UPDATE_IMAGE must be a single image reference" ;;
+    esac
+  fi
   case "$PUBLIC_BASE_URL" in
     https://*)
       if [ "$SESSION_COOKIE_SECURE" != true ]; then
@@ -778,6 +853,8 @@ validate_settings() {
     ''|'/'|'.'|'./') die "WEB_SCRCPY_DATA_HOST must point to a dedicated data directory" ;;
   esac
   valid_host_list "$ALLOWED_HOSTS" || die "ALLOWED_HOSTS 必须为逗号分隔的主机名或 IP,且不含空格、斜杠或 @"
+  [ -z "$NOTIFICATION_ALLOWED_HOSTS" ] || valid_host_list "$NOTIFICATION_ALLOWED_HOSTS" \
+    || die "NOTIFICATION_ALLOWED_HOSTS 必须为逗号分隔的主机名或 IP"
   if [ -n "$ALLOWED_ORIGINS" ]; then
     valid_origin_list "$ALLOWED_ORIGINS" || die "ALLOWED_ORIGINS 必须为逗号分隔的 http(s)://主机[:端口],且不能包含路径"
   fi
@@ -785,10 +862,12 @@ validate_settings() {
   export WEB_SCRCPY_BIND WEB_SCRCPY_PORT WEB_SCRCPY_DATA_HOST
   export PUBLIC_BASE_URL ALAS_EMBED_ORIGIN ALLOWED_HOSTS ALLOWED_ORIGINS ALLOW_NULL_ORIGIN
   export ALLOW_MISSING_WEBSOCKET_ORIGIN ENABLE_API_DOCS ALAS_ALLOWED_HOSTS ALAS_ALLOWED_CIDRS
+  export NOTIFICATION_ALLOWED_HOSTS
   export TRUST_PROXY TRUSTED_PROXY_IPS SESSION_COOKIE_SECURE
   export SCRCPYGATE_WS_MAX_SIZE
   export PYTHON_IMAGE SCRCPYGATE_PYTHON_IMAGE_MIRRORS SCRCPYGATE_REGISTRY_IP_FAMILY
   export SCRCPYGATE_REGISTRY_CONNECT_TIMEOUT_SECONDS SCRCPYGATE_IMAGE_PULL_TIMEOUT_SECONDS
+  export SCRCPYGATE_IMAGE SCRCPYGATE_UPDATE_IMAGE
   export ALAS_TOKEN_ENCRYPTION_KEY ALAS_TOKEN_ENCRYPTION_KEY_PREVIOUS
 }
 
@@ -1489,12 +1568,12 @@ show_dependency_install_plan() {
       panel_line "将执行" "apt-get update"
       panel_line "将执行" "apt-get install -y ca-certificates curl"
       [ "$need_docker" = true ] && panel_line "Docker 命令" "apt-get install -y docker.io"
-      [ "$need_compose" = true ] && panel_line "Compose 候选" "docker-compose-v2；失败则 docker-compose-plugin；再失败则 docker-compose"
+      [ "$need_compose" = true ] && panel_line "Compose 候选" "docker-compose-v2 或 docker-compose-plugin（>=2.24）"
       ;;
     dnf|yum)
       panel_line "将执行" "$1 install -y ca-certificates curl"
       [ "$need_docker" = true ] && panel_line "Docker 候选" "$1 install -y docker；失败则 moby-engine"
-      [ "$need_compose" = true ] && panel_line "Compose 候选" "$1 install -y docker-compose-plugin；失败则 docker-compose"
+      [ "$need_compose" = true ] && panel_line "Compose 候选" "$1 install -y docker-compose-plugin（>=2.24）"
       ;;
     apk|pacman|zypper)
       case "$1" in
@@ -1511,11 +1590,23 @@ show_dependency_install_plan() {
   return 0
 }
 
+compose_plugin_version() {
+  command -v docker >/dev/null 2>&1 || return 1
+  docker compose version --short 2>/dev/null | head -1 | sed 's/^v//'
+}
+
 compose_command_available() {
-  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+  version=$(compose_plugin_version) || return 1
+  major=${version%%.*}
+  rest=${version#*.}
+  minor=${rest%%.*}
+  case "$major:$minor" in
+    ''|*[!0-9:]*|*:"") return 1 ;;
+  esac
+  if [ "$major" -gt 2 ]; then
     return 0
   fi
-  command -v docker-compose >/dev/null 2>&1
+  [ "$major" -eq 2 ] && [ "$minor" -ge 24 ]
 }
 
 runtime_dependencies_present() {
@@ -1548,7 +1639,7 @@ install_apt_dependencies() {
     if run_as_root apt-get install -y docker-compose-plugin; then
       return 0
     fi
-    run_as_root apt-get install -y docker-compose || die "Docker Compose 安装失败"
+    die "未能安装支持可选 env_file 的 Docker Compose plugin（需要 >=2.24）"
   fi
 }
 
@@ -1564,7 +1655,7 @@ install_rpm_dependencies() {
     if run_as_root "$manager" install -y docker-compose-plugin; then
       return 0
     fi
-    run_as_root "$manager" install -y docker-compose || die "Docker Compose 安装失败；当前软件源可能未提供相关软件包"
+    die "未能安装支持可选 env_file 的 Docker Compose plugin（需要 >=2.24）"
   fi
 }
 
@@ -1633,6 +1724,144 @@ ensure_runtime_dependencies() {
   fi
 }
 
+set_compose_file_for_mode() {
+  [ -f "$SCRIPT_DIR/compose.yaml" ] || die "compose.yaml is missing"
+  case "${1:-image}" in
+    source)
+      [ -f "$SCRIPT_DIR/compose.build.yaml" ] || die "compose.build.yaml is missing"
+      DEPLOY_COMPOSE_MODE=source
+      COMPOSE_FILE="$SCRIPT_DIR/compose.build.yaml"
+      ;;
+    image)
+      DEPLOY_COMPOSE_MODE=image
+      COMPOSE_FILE="$SCRIPT_DIR/compose.yaml"
+      ;;
+    *) die "unknown deployment compose mode: $1" ;;
+  esac
+  export COMPOSE_FILE
+}
+
+set_install_compose_file() {
+  if [ "$build_from_source" = true ] || [ "$skip_build" = true ]; then
+    set_compose_file_for_mode source
+  else
+    set_compose_file_for_mode image
+  fi
+}
+
+image_reference_is_digest() {
+  case "$1" in
+    *@sha256:*)
+      image_digest_value=${1##*@sha256:}
+      [ "${#image_digest_value}" -eq 64 ] || return 1
+      case "$image_digest_value" in *[!a-f0-9]*) return 1 ;; esac
+      return 0
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+image_reference_is_registry() {
+  case "$1" in
+    ghcr.io/ange-katrina/scrcpygate:*|ghcr.io/ange-katrina/scrcpygate@sha256:*) return 0 ;;
+    */ange-katrina/scrcpygate:*|*/ange-katrina/scrcpygate@sha256:*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+image_reference_is_known() {
+  case "$1" in
+    scrcpygate:*) return 0 ;;
+    ghcr.io/ange-katrina/scrcpygate:*|ghcr.io/ange-katrina/scrcpygate@sha256:*) return 0 ;;
+    */ange-katrina/scrcpygate:*|*/ange-katrina/scrcpygate@sha256:*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+runtime_image_ref() {
+  if [ -n "${DEPLOY_IMAGE_REF:-}" ]; then
+    printf '%s\n' "$DEPLOY_IMAGE_REF"
+  elif [ -n "${SCRCPYGATE_IMAGE:-}" ]; then
+    printf '%s\n' "$SCRCPYGATE_IMAGE"
+  elif [ "${DEPLOY_COMPOSE_MODE:-image}" = source ]; then
+    printf '%s\n' "scrcpygate:local"
+  else
+    printf '%s\n' "ghcr.io/ange-katrina/scrcpygate:dev"
+  fi
+}
+
+application_image_source() {
+  configured_image=$(dotenv_value SCRCPYGATE_IMAGE)
+  update_source=$(dotenv_value SCRCPYGATE_UPDATE_IMAGE)
+  if [ -n "$configured_image" ] && image_reference_is_digest "$configured_image" && [ -n "$update_source" ]; then
+    printf '%s\n' "$update_source"
+  elif [ -n "$configured_image" ]; then
+    printf '%s\n' "$configured_image"
+  elif [ -n "$update_source" ]; then
+    printf '%s\n' "$update_source"
+  else
+    printf '%s\n' "ghcr.io/ange-katrina/scrcpygate:dev"
+  fi
+}
+
+pin_pulled_application_image() {
+  image_source=$1
+  image_id=$(docker image inspect --format '{{.Id}}' "$image_source") \
+    || die "无法读取已拉取镜像: $(safe_display "$image_source")"
+  image_digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image_id" | head -n 1)
+  case "$image_digest" in
+    *@sha256:*)
+      image_digest_value=${image_digest##*@sha256:}
+      [ "${#image_digest_value}" -eq 64 ] || die "镜像 digest 长度无效: $(safe_display "$image_digest")"
+      case "$image_digest_value" in
+        *[!a-f0-9]*) die "镜像 digest 格式无效: $(safe_display "$image_digest")" ;;
+      esac
+      ;;
+    *) die "镜像没有可固定的 registry digest: $(safe_display "$image_source")" ;;
+  esac
+  DEPLOY_IMAGE_REF=$image_digest
+  SCRCPYGATE_IMAGE=$image_digest
+  export SCRCPYGATE_IMAGE
+  set_env_value SCRCPYGATE_IMAGE "$image_digest"
+  if [ -z "$(dotenv_value SCRCPYGATE_UPDATE_IMAGE)" ]; then
+    set_env_value SCRCPYGATE_UPDATE_IMAGE "$image_source"
+  fi
+  success_msg "已固定运行镜像摘要: $(safe_display "$image_digest")"
+}
+
+prepare_application_image() {
+  if [ "$build_from_source" = true ] || [ "$skip_build" = true ]; then
+    if [ "$skip_build" = true ]; then
+      docker image inspect scrcpygate:local >/dev/null 2>&1 \
+        || die "scrcpygate:local 不存在，请使用 --build-from-source 构建"
+      SCRCPYGATE_IMAGE=scrcpygate:local
+      export SCRCPYGATE_IMAGE
+      DEPLOY_IMAGE_REF=scrcpygate:local
+      success_msg "复用镜像 scrcpygate:local"
+    else
+      build_image
+      DEPLOY_IMAGE_REF=scrcpygate:local
+      SCRCPYGATE_IMAGE=scrcpygate:local
+      export SCRCPYGATE_IMAGE
+    fi
+    return 0
+  fi
+
+  configured_image=$(dotenv_value SCRCPYGATE_IMAGE)
+  configured_update_source=$(dotenv_value SCRCPYGATE_UPDATE_IMAGE)
+  if [ -n "$configured_image" ] && image_reference_is_digest "$configured_image" && [ -z "$configured_update_source" ]; then
+    die "当前运行镜像只有 digest，未配置 SCRCPYGATE_UPDATE_IMAGE；拒绝猜测更新通道"
+  fi
+  application_source=$(application_image_source)
+  image_reference_is_registry "$application_source" \
+    || die "预构建安装要求 GHCR ScrcpyGate 镜像引用: $(safe_display "$application_source")"
+  panel_line "应用镜像来源" "$application_source"
+  log "正在拉取预构建 ScrcpyGate 镜像；不会执行源码构建"
+  run_docker_pull "$application_source" \
+    || die "预构建镜像拉取失败；没有回退源码构建，现有服务保持原状"
+  pin_pulled_application_image "$application_source"
+}
+
 require_docker() {
   ensure_runtime_dependencies
   if ! docker info >/dev/null 2>&1; then
@@ -1653,13 +1882,10 @@ require_docker() {
     fi
     die "无法连接 Docker；请确认 Docker 服务已经启动"
   fi
-  if docker compose version >/dev/null 2>&1; then
+  if compose_command_available; then
     compose() { docker compose "$@"; }
-  elif command -v docker-compose >/dev/null 2>&1; then
-    warn_msg "正在使用旧版 docker-compose，建议安装 Compose plugin"
-    compose() { docker-compose "$@"; }
   else
-    die "Docker Compose 未安装"
+    die "需要 Docker Compose plugin >=2.24.0（可选 env_file），当前版本不支持"
   fi
 }
 
@@ -1702,18 +1928,29 @@ show_existing_scrcpygate() {
   print_rule
 }
 
+compose_config_is_supported() {
+  case "$(basename -- "$1")" in
+    compose.yaml|compose.build.yaml) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 existing_instance_can_be_managed() {
   [ -n "$EXISTING_SCRCPYGATE_STATE" ] || return 1
-  expected_config="$SCRIPT_DIR/compose.yaml"
   ownership_error=""
   case "$EXISTING_SCRCPYGATE_PROJECT" in scrcpygate) ;; *) ownership_error="Compose 项目不匹配" ;;
   esac
   if [ -z "${ownership_error:-}" ] && [ "$EXISTING_SCRCPYGATE_SERVICE" != scrcpygate ]; then ownership_error="Compose 服务不匹配"; fi
   if [ -z "${ownership_error:-}" ] && [ "$EXISTING_SCRCPYGATE_WORKING_DIR" != "$SCRIPT_DIR" ]; then ownership_error="Compose 工作目录不匹配"; fi
-  if [ -z "${ownership_error:-}" ] && [ "$EXISTING_SCRCPYGATE_CONFIG_FILES" != "$expected_config" ]; then ownership_error="Compose 配置文件不匹配"; fi
+  if [ -z "${ownership_error:-}" ] && ! compose_config_is_supported "$EXISTING_SCRCPYGATE_CONFIG_FILES"; then ownership_error="Compose 配置文件不匹配"; fi
   managed_image=$(dotenv_value SCRCPYGATE_IMAGE)
-  managed_image=${managed_image:-scrcpygate:local}
-  if [ -z "${ownership_error:-}" ] && [ "$EXISTING_SCRCPYGATE_IMAGE" != "$managed_image" ]; then ownership_error="容器镜像不匹配"; fi
+  if [ -z "${ownership_error:-}" ]; then
+    if [ -n "$managed_image" ]; then
+      [ "$EXISTING_SCRCPYGATE_IMAGE" = "$managed_image" ] || ownership_error="容器镜像不匹配"
+    elif ! image_reference_is_known "$EXISTING_SCRCPYGATE_IMAGE"; then
+      ownership_error="容器镜像不匹配"
+    fi
+  fi
   if [ -z "${ownership_error:-}" ]; then
     if expected_data=$(configured_data_dir_from_disk); then
       if actual_data=$(existing_container_data_dir); then
@@ -1754,13 +1991,13 @@ scrcpygate_container_identity_is_safe() {
     scrcpygate) ;;
     *) return 1 ;;
   esac
-  case "${EXISTING_SCRCPYGATE_IMAGE:-}" in
-    scrcpygate:*) ;;
-    *)
-      identity_image=$(dotenv_value SCRCPYGATE_IMAGE)
-      [ -n "$identity_image" ] && [ "$EXISTING_SCRCPYGATE_IMAGE" = "$identity_image" ] || return 1
-      ;;
-  esac
+  identity_image=$(dotenv_value SCRCPYGATE_IMAGE)
+  if [ -n "$identity_image" ]; then
+    [ "$EXISTING_SCRCPYGATE_IMAGE" = "$identity_image" ] || return 1
+  else
+    image_reference_is_known "${EXISTING_SCRCPYGATE_IMAGE:-}" || return 1
+  fi
+  compose_config_is_supported "${EXISTING_SCRCPYGATE_CONFIG_FILES:-}" || return 1
   case "${EXISTING_SCRCPYGATE_SERVICE:-}" in
     ""|scrcpygate) ;;
     *) return 1 ;;
@@ -1774,7 +2011,12 @@ scrcpygate_container_matches_current_project() {
   [ "${EXISTING_SCRCPYGATE_SERVICE:-}" = scrcpygate ] || return 1
   [ "${EXISTING_SCRCPYGATE_WORKING_DIR:-}" = "$SCRIPT_DIR" ] || return 1
   current_project_image=$(dotenv_value SCRCPYGATE_IMAGE)
-  [ "${EXISTING_SCRCPYGATE_IMAGE:-}" = "${current_project_image:-scrcpygate:local}" ] || return 1
+  if [ -n "$current_project_image" ]; then
+    [ "${EXISTING_SCRCPYGATE_IMAGE:-}" = "$current_project_image" ] || return 1
+  else
+    image_reference_is_known "${EXISTING_SCRCPYGATE_IMAGE:-}" || return 1
+  fi
+  compose_config_is_supported "${EXISTING_SCRCPYGATE_CONFIG_FILES:-}" || return 1
   return 0
 }
 
@@ -2120,6 +2362,11 @@ service_status_line() {
 }
 
 prepare_deployment() {
+  if [ "${DEPLOY_COMPOSE_MODE:-image}" = source ]; then
+    set_compose_file_for_mode source
+  else
+    set_compose_file_for_mode image
+  fi
   ensure_env_file
   load_settings
   validate_settings
@@ -2128,6 +2375,7 @@ prepare_deployment() {
 }
 
 prepare_readonly_deployment() {
+  set_compose_file_for_mode image
   [ -f .env ] || die "只读运维命令需要现有 .env；不会自动创建或修改配置"
   load_settings
   reject_persisted_secrets
@@ -2180,19 +2428,21 @@ existing_database_needs_alas_key() {
   # create sidecars. Run as the app user on the writable data mount, not root.
   # Docker failures must never be confused with an empty credential.
   key_probe_result=$(docker run --rm --network none --read-only \
-    -v "$DATA_DIR:/app/data" --entrypoint python scrcpygate:local -c '
+    -v "$DATA_DIR:/app/data" --entrypoint python "$(runtime_image_ref)" -c '
 import sqlite3, sys
 try:
     conn = sqlite3.connect("file:/app/data/webscrcpy.db?mode=ro", uri=True)
-    row = conn.execute("SELECT value FROM settings WHERE key=?", ("alas_token",)).fetchone()
-    needs_key = bool(row and str(row[0] or "").startswith("v1:"))
+    rows = dict(conn.execute("SELECT key,value FROM settings WHERE key IN (?,?)", ("alas_token", "push_onepush_config")).fetchall())
+    push_encrypted = str(rows.get("push_onepush_config") or "").startswith("p1:")
+    needs_key = str(rows.get("alas_token") or "").startswith("v1:")
     conn.close()
 except Exception:
     sys.exit(2)
-print("encrypted" if needs_key else "clear")
+print("push_encrypted" if push_encrypted else "encrypted" if needs_key else "clear")
 ' 2>/dev/null) || return 2
   case "$key_probe_result" in
     encrypted) return 0 ;;
+    push_encrypted) return 3 ;;
     clear) return 1 ;;
     *) return 2 ;;
   esac
@@ -2213,7 +2463,7 @@ confirm_reset_alas_token_without_key() {
   # Target the data directory just inspected, not a possibly stale running
   # container. Do not initialize the database or replay startup side effects.
   if ! docker run --rm --network none --read-only \
-    -v "$DATA_DIR:/app/data" --entrypoint python scrcpygate:local -c '
+    -v "$DATA_DIR:/app/data" --entrypoint python "$(runtime_image_ref)" -c '
 from app import storage, storage_core
 with storage_core.StartupLock():
     storage.clear_alas_token()
@@ -2254,6 +2504,7 @@ ensure_alas_token_key() {
     existing_database_needs_alas_key || key_probe_status=$?
     case "$key_probe_status" in
       0) confirm_reset_alas_token_without_key ;;
+      3) die "数据库含加密通知配置但密钥文件缺失。请恢复配套密钥；ALAS Token 重置不会清除通知配置" ;;
       1) ;;
       *) die "无法只读检查旧数据库，未生成新密钥；请检查数据库和本地镜像后重试" ;;
     esac
@@ -2526,17 +2777,18 @@ build_image() {
 }
 
 ensure_data_permissions() {
+  runtime_image=$(runtime_image_ref)
   app_uid=""
   app_gid=""
-  id_output=$(docker run --rm --entrypoint id scrcpygate:local 2>/dev/null) || true
+  id_output=$(docker run --rm --entrypoint id "$runtime_image" 2>/dev/null) || true
   if [ -n "$id_output" ]; then
     app_uid=$(printf '%s\n' "$id_output" | sed -n 's/.*uid=\([0-9]*\).*/\1/p' | head -1)
     app_gid=$(printf '%s\n' "$id_output" | sed -n 's/.*gid=\([0-9]*\).*/\1/p' | head -1)
   fi
   if [ -z "$app_uid" ] || [ -z "$app_gid" ]; then
     # 兼容无法解析 id 输出的环境, 回退到分别查询。
-    app_uid=$(docker run --rm --entrypoint id scrcpygate:local -u 2>/dev/null) || die "无法读取容器 UID"
-    app_gid=$(docker run --rm --entrypoint id scrcpygate:local -g 2>/dev/null) || die "无法读取容器 GID"
+    app_uid=$(docker run --rm --entrypoint id "$runtime_image" -u 2>/dev/null) || die "无法读取容器 UID"
+    app_gid=$(docker run --rm --entrypoint id "$runtime_image" -g 2>/dev/null) || die "无法读取容器 GID"
   fi
 
   # A pre-existing data directory can be writable by the container user while
@@ -2544,34 +2796,43 @@ ensure_data_permissions() {
   # separately so a directory-level success cannot leave the runtime unable to
   # decrypt or update the web-managed Runtime Token.
   data_permissions_need_fix=false
-  if ! docker run --rm -v "$DATA_DIR:/app/data" --entrypoint sh scrcpygate:local -c 'test -w /app/data' >/dev/null 2>&1; then
+  if ! docker run --rm -v "$DATA_DIR:/app/data" --entrypoint sh "$runtime_image" -c 'test -w /app/data' >/dev/null 2>&1; then
     data_permissions_need_fix=true
   fi
   # 地域库目录单独检查：容器内的自动更新要在这里做原子替换，父目录可写不代表它可写
   # （常见于先建了 data 再手工建 geoip 的场景）。发现不可写时走同一套递归 chown 修复。
-  if [ -d "$DATA_DIR/geoip" ] && ! docker run --rm -v "$DATA_DIR:/app/data" --entrypoint sh scrcpygate:local -c 'test -w /app/data/geoip' >/dev/null 2>&1; then
+  if [ -d "$DATA_DIR/geoip" ] && ! docker run --rm -v "$DATA_DIR:/app/data" --entrypoint sh "$runtime_image" -c 'test -w /app/data/geoip' >/dev/null 2>&1; then
     data_permissions_need_fix=true
+  fi
+  if [ -L "$DATA_DIR/.geo-downloads.json" ]; then
+    die "地域下载配置不能是符号链接"
+  fi
+  if [ -f "$DATA_DIR/.geo-downloads.json" ]; then
+    chmod 600 "$DATA_DIR/.geo-downloads.json" || die "无法限制地域下载配置权限"
+    if ! docker run --rm -v "$DATA_DIR:/app/data" --entrypoint sh "$runtime_image" -c 'test -r /app/data/.geo-downloads.json' >/dev/null 2>&1; then
+      data_permissions_need_fix=true
+    fi
   fi
   if [ -f "$DATA_DIR/.geo-credentials.json" ]; then
     [ ! -L "$DATA_DIR/.geo-credentials.json" ] || die "地域下载凭据不能是符号链接"
     chmod 600 "$DATA_DIR/.geo-credentials.json" || die "无法限制地域下载凭据权限"
-    if ! docker run --rm -v "$DATA_DIR:/app/data" --entrypoint sh scrcpygate:local -c 'test -r /app/data/.geo-credentials.json' >/dev/null 2>&1; then
+    if ! docker run --rm -v "$DATA_DIR:/app/data" --entrypoint sh "$runtime_image" -c 'test -r /app/data/.geo-credentials.json' >/dev/null 2>&1; then
       data_permissions_need_fix=true
     fi
   fi
   key_file="$DATA_DIR/.alas-token-encryption-key"
   key_permissions_need_fix=false
-  if [ -f "$key_file" ] && ! docker run --rm -v "$DATA_DIR:/app/data" --entrypoint sh scrcpygate:local -c 'test -r /app/data/.alas-token-encryption-key' >/dev/null 2>&1; then
+  if [ -f "$key_file" ] && ! docker run --rm -v "$DATA_DIR:/app/data" --entrypoint sh "$runtime_image" -c 'test -r /app/data/.alas-token-encryption-key' >/dev/null 2>&1; then
     key_permissions_need_fix=true
   fi
 
   if [ "$data_permissions_need_fix" = true ]; then
     log "正在修复数据目录权限（容器 UID ${app_uid}:${app_gid}）..."
-    docker run --rm --user 0 -v "$DATA_DIR:/app/data" --entrypoint chown scrcpygate:local -R "${app_uid}:${app_gid}" /app/data \
+    docker run --rm --user 0 -v "$DATA_DIR:/app/data" --entrypoint chown "$runtime_image" -R "${app_uid}:${app_gid}" /app/data \
       || die "无法让容器写入数据目录"
   elif [ "$key_permissions_need_fix" = true ]; then
     log "正在修复 ALAS Token 密钥文件权限（容器 UID ${app_uid}:${app_gid}）..."
-    docker run --rm --user 0 -v "$DATA_DIR:/app/data" --entrypoint chown scrcpygate:local "${app_uid}:${app_gid}" /app/data/.alas-token-encryption-key \
+    docker run --rm --user 0 -v "$DATA_DIR:/app/data" --entrypoint chown "$runtime_image" "${app_uid}:${app_gid}" /app/data/.alas-token-encryption-key \
       || die "无法让容器读取 ALAS Token 密钥文件"
   fi
 }
@@ -2736,6 +2997,10 @@ configure_only_flow() {
 configure_and_install_flow() {
   # 先确认 Docker/Compose 可用(必要时交互式安装), 避免答完全部配置问题后才失败。
   ensure_runtime_dependencies
+  build_from_source=false
+  pull_images=false
+  skip_build=false
+  set_install_compose_file
   detect_scrcpygate_instance
   if [ -n "$EXISTING_SCRCPYGATE_STATE" ]; then
     prepare_existing_container_for_install || return 0
@@ -2757,7 +3022,7 @@ configure_and_install_flow() {
     panel_line_raw "访问地址" "$PUBLIC_BASE_URL"
     panel_line_raw "监听" "${WEB_SCRCPY_BIND}:${WEB_SCRCPY_PORT}"
     panel_line_raw "数据目录" "$WEB_SCRCPY_DATA_HOST"
-    panel_line "将执行" "构建 scrcpygate:local 镜像 → 初始化 admin → 启动容器并等待健康检查"
+    panel_line "将执行" "拉取预构建应用镜像 → 初始化 admin → 启动容器并等待健康检查"
     print_rule
     if ! prompt_confirm_no "开始安装？"; then
       warn_msg "配置已保存，已取消安装；稍后可用“使用当前配置安装/更新”或 ./deploy.sh --install 继续"
@@ -2769,6 +3034,7 @@ configure_and_install_flow() {
 }
 
 install_service() {
+  set_install_compose_file
   if [ "${INSTALL_INSTANCE_CHECKED:-false}" != true ]; then
     ensure_env_file
     load_settings
@@ -2782,7 +3048,7 @@ install_service() {
   ensure_startup_conflicts
   prepare_data_directory
   show_install_summary
-  build_image
+  prepare_application_image
   ensure_alas_token_key
   ensure_data_permissions
   detect_scrcpygate_instance
@@ -2796,30 +3062,241 @@ install_service() {
   success_msg "安装/更新完成：$(display_url "$PUBLIC_BASE_URL")"
   log "  状态: docker compose ps"
   log "  日志: docker logs --tail=120 scrcpygate"
+  if [ "$build_from_source" = true ] && [ "$skip_build" != true ]; then
+    log "  磁盘: ./deploy.sh --disk-usage（源码构建会保留缓存；菜单 25 可按需清理）"
+  fi
 }
 
 install_current_service() {
   skip_build=false
   pull_images=false
+  build_from_source=false
   install_service
 }
 
 install_with_pull_service() {
   skip_build=false
   pull_images=true
+  build_from_source=true
   install_service
+}
+
+require_disk_docker() {
+  # Maintenance must never install dependencies or start the daemon implicitly.
+  command -v docker >/dev/null 2>&1 || die "未安装 Docker，无法检查或清理镜像缓存"
+  docker info >/dev/null 2>&1 || die "无法连接 Docker；请确认服务已启动并有访问权限"
+}
+
+show_disk_usage() {
+  require_disk_docker
+  panel_top "磁盘占用（只读）"
+  log "Docker 汇总（当前 Docker context；共享镜像层不能重复相加）："
+  docker system df || return 1
+  log "镜像与构建缓存可能共享层，不能把两项 SIZE 相加；多个标签也不代表多个副本。"
+  log "容器占用（不含挂载数据；只查看，不删除已停止容器）："
+  docker ps --all --size --format 'table {{.Names}}\t{{.Status}}\t{{.Size}}' || return 1
+  disk_docker_root=$(docker info --format '{{.DockerRootDir}}') || return 1
+  log "Docker 数据目录: $(safe_display "$disk_docker_root")"
+  log "Docker 镜像层在 daemon 所在主机；远程 context 的路径不能按本机目录统计。"
+  log "宿主部署目录所在文件系统："
+  df -h . || true
+  disk_data_dir=${WEB_SCRCPY_DATA_HOST:-$(dotenv_value WEB_SCRCPY_DATA_HOST)}
+  disk_data_dir=${disk_data_dir:-./data}
+  disk_backup_dir=$(backup_dir_default)
+  for disk_dir in "$disk_data_dir" "$disk_backup_dir"; do
+    if [ -d "$disk_dir" ]; then
+      du -sh -- "$disk_dir" || warn_msg "无法读取目录占用: $(safe_display "$disk_dir")"
+    fi
+  done
+  log "本项目带标识的无标签镜像（容器引用与实际可回收空间由 Docker 清理时判断）："
+  docker image ls --filter dangling=true --filter label=io.scrcpygate.managed=true \
+    --format 'table {{.ID}}\t{{.Size}}\t{{.CreatedSince}}' || return 1
+  log "回滚标签（保留；多个标签可能共享同一镜像）："
+  docker image ls --filter 'reference=scrcpygate:rollback-*' \
+    --format 'table {{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.Size}}' || return 1
+  log "旧版未带标识的镜像不会自动列为清理对象。备份保留份数可在 .env 设置 SCRCPYGATE_BACKUP_KEEP。"
+  log "回滚标签需用磁盘维护子菜单 5 单独预览清理；缓存约 1 GiB 时，保留 1 GiB 的清理可能释放 0B。"
+  log "小磁盘可选磁盘维护子菜单 4 清空未使用缓存；部署目录内旧源码/压缩包、数据、备份均不会自动删除。"
+  log "共享/独占空间明细: docker system df -v；宿主目录占用: du -x -h -d 1 ."
+}
+
+prune_builder_cache() {
+  # Probe flags before mutation; never retry a failed prune with broader scope.
+  cache_help=$(docker builder prune --help) || return 1
+  if printf '%s\n' "$cache_help" | grep -q -- '--reserved-space'; then
+    cache_flag=--reserved-space
+  elif printf '%s\n' "$cache_help" | grep -q -- '--keep-storage'; then
+    cache_flag=--keep-storage
+  else
+    error_msg "当前 Docker 不支持设置缓存保留量；未执行清理，请检查 docker builder prune --help"
+    return 1
+  fi
+  docker builder prune --all --force "$cache_flag" "$1"
+}
+
+prune_docker_storage() {
+  require_disk_docker
+  case "$1" in
+    images)
+      panel_top "清理 ScrcpyGate 无标签镜像"
+      log "只清理 io.scrcpygate.managed=true 且无标签、未被任何容器使用的镜像。"
+      log "保留运行镜像、带标签的回滚镜像、容器、卷、数据、密钥和备份。"
+      disk_confirm="确认清理本项目无标签旧镜像？"
+      ;;
+    build-cache|build-cache-all)
+      panel_top "清理构建缓存"
+      warn_msg "范围是当前 Docker context 的默认构建器，包含其他项目的未使用缓存；后续构建可能需要重新下载依赖。"
+      if [ "$1" = build-cache-all ]; then
+        log "缓存保留目标为 0，清理全部可回收缓存；下次源码构建可能需要重新下载依赖。"
+      else
+        log "尽量保留 1 GiB 缓存；缓存总量接近 1 GiB 时可能释放 0B。小磁盘可选择清空缓存。"
+      fi
+      log "不删除应用镜像、容器、卷、数据或备份。自定义 buildx 构建器需单独管理。"
+      disk_confirm="确认清理该构建器的未使用缓存？"
+      ;;
+    *) die "未知磁盘清理类型" ;;
+  esac
+  if [ "$ASSUME_YES" != true ]; then
+    require_interactive
+    if ! prompt_confirm_no "$disk_confirm"; then
+      log "已取消清理"
+      return 0
+    fi
+  fi
+  case "$1" in
+    images)
+      docker image prune --force --filter label=io.scrcpygate.managed=true \
+        || { error_msg "镜像清理失败，未扩大清理范围"; return 1; }
+      ;;
+    build-cache)
+      prune_builder_cache 1GB \
+        || { error_msg "缓存清理失败，未尝试其他清理命令"; return 1; }
+      ;;
+    build-cache-all)
+      prune_builder_cache 0 \
+        || { error_msg "缓存清理失败，未尝试其他清理命令"; return 1; }
+      ;;
+  esac
+  success_msg "清理命令执行完成；实际释放空间以上方 Docker 输出为准"
+  log "若释放 0B，表示没有满足本次条件的可回收内容，并不表示磁盘已经清空。"
+  docker system df || return 1
+}
+
+rollback_container_images() {
+  rollback_containers=$(docker container ls --all --quiet) || return 1
+  [ -n "$rollback_containers" ] || return 0
+  # IDs are Docker-generated hexadecimal values, not names or user arguments.
+  for rollback_container in $rollback_containers; do
+    case "$rollback_container" in *[!a-f0-9]*) return 1 ;; esac
+    docker container inspect --format '{{.Image}}' "$rollback_container" || return 1
+  done
+}
+
+prune_rollback_images() (
+  require_disk_docker
+  panel_top "清理旧回滚镜像（按镜像版本保留）"
+  rollback_rows=$(docker image ls --no-trunc --filter 'reference=scrcpygate:rollback-*' \
+    --format '{{.Repository}}:{{.Tag}} {{.ID}}') || return 1
+  rollback_used=$(rollback_container_images) || { error_msg "无法确认容器引用，未清理"; return 1; }
+  rollback_config=${SCRCPYGATE_IMAGE:-$(dotenv_value SCRCPYGATE_IMAGE)}
+  rollback_rows=$(printf '%s\n' "$rollback_rows" | LC_ALL=C sort -r)
+  rollback_keep=""
+  rollback_plan=""
+  while read -r rollback_ref rollback_id; do
+    [ -n "$rollback_ref" ] || continue
+    # Only tags created by this installer qualify; unknown tags are preserved.
+    if ! printf '%s\n' "$rollback_ref $rollback_id" | grep -Eq '^scrcpygate:rollback-[0-9]{8}-[0-9]{6}-[0-9]+ sha256:[0-9a-f]{64}$'; then
+      warn_msg "保留无法识别的回滚标签: $(safe_display "$rollback_ref")"
+      continue
+    fi
+    if printf '%s\n' "$rollback_used" | grep -Fxq -- "$rollback_id"; then
+      log "保留（容器引用）: $rollback_ref"
+    elif [ "$rollback_ref" = "$rollback_config" ]; then
+      log "保留（当前配置）: $rollback_ref"
+    elif [ -z "$rollback_keep" ] || [ "$rollback_keep" = "$rollback_id" ]; then
+      rollback_keep=$rollback_id
+      log "保留（最近回滚版本）: $rollback_ref"
+    else
+      rollback_plan="${rollback_plan}${rollback_ref} ${rollback_id}
+"
+    fi
+  done <<EOF
+$rollback_rows
+EOF
+  if [ -z "$rollback_plan" ]; then
+    log "没有符合条件的旧回滚标签，无需清理。"
+    return 0
+  fi
+  log "以下标签将被删除（同镜像的其他标签/共享层可能使释放量为 0B）："
+  printf '%s' "$rollback_plan"
+  log "不删除容器、卷、数据、密钥或备份；这些旧标签将无法再用于回滚。"
+  if [ "$ASSUME_YES" != true ]; then
+    require_interactive
+    if ! prompt_confirm_no "确认删除上述旧回滚标签？"; then log "已取消清理"; return 0; fi
+  fi
+  while read -r rollback_ref rollback_id; do
+    [ -n "$rollback_ref" ] || continue
+    rollback_actual=$(docker image inspect --format '{{.Id}}' "$rollback_ref") \
+      || { error_msg "回滚标签状态已变化，停止清理"; return 1; }
+    [ "$rollback_actual" = "$rollback_id" ] \
+      || { error_msg "回滚标签目标已变化，停止清理"; return 1; }
+    rollback_used=$(rollback_container_images) || { error_msg "无法重新确认容器引用，停止清理"; return 1; }
+    if printf '%s\n' "$rollback_used" | grep -Fxq -- "$rollback_id"; then
+      log "跳过（已被容器引用）: $rollback_ref"
+      continue
+    fi
+    docker image rm "$rollback_ref" || { error_msg "删除回滚标签失败，未强制删除"; return 1; }
+  done <<EOF
+$rollback_plan
+EOF
+  success_msg "旧回滚标签清理完成；共享层或其他标签仍可能保留镜像内容"
+  docker system df
+)
+
+disk_maintenance_menu() {
+  require_interactive
+  panel_top "磁盘占用与清理"
+  menu_item 1 "查看磁盘占用（只读）" "$C_CYAN"
+  menu_item 2 "清理本项目无标签旧镜像" "$C_YELLOW"
+  menu_item 3 "清理 Docker 共用构建缓存（尽量保留 1 GiB）" "$C_YELLOW"
+  menu_item 4 "清空 Docker 未使用构建缓存（小磁盘推荐）" "$C_YELLOW"
+  menu_item 5 "预览并清理旧回滚镜像（保留最近一个版本）" "$C_YELLOW"
+  menu_item 0 "返回" "$C_GRAY"
+  printf '\n请选择 [0-5]: '
+  IFS= read -r disk_choice || return 0
+  disk_choice=$(printf '%s' "$disk_choice" | tr -d '\r')
+  case "$disk_choice" in
+    1) show_disk_usage ;;
+    2) prune_docker_storage images ;;
+    3) prune_docker_storage build-cache ;;
+    4) prune_docker_storage build-cache-all ;;
+    5) prune_rollback_images ;;
+    0|'') return 0 ;;
+    *) warn_msg "无效选项，未执行清理" ;;
+  esac
 }
 
 default_update_image() {
   default_image=$(dotenv_value SCRCPYGATE_UPDATE_IMAGE)
-  printf '%s\n' "${default_image:-ghcr.io/ange-katrina/scrcpygate:latest}"
+  if [ -n "$default_image" ]; then
+    printf '%s\n' "$default_image"
+    return 0
+  fi
+  configured_image=$(dotenv_value SCRCPYGATE_IMAGE)
+  if [ -n "$configured_image" ] && image_reference_is_digest "$configured_image"; then
+    die "当前运行镜像只有 digest，未配置 SCRCPYGATE_UPDATE_IMAGE；拒绝猜测更新通道"
+  fi
+  case "$configured_image" in
+    scrcpygate:*) die "当前运行的是本地源码镜像，请使用 --image 明确指定已发布镜像" ;;
+  esac
+  printf '%s\n' "${configured_image:-ghcr.io/ange-katrina/scrcpygate:dev}"
 }
 
 # Discover public image tags, not Git tags: a source tag may not have a
 # successfully published image. Never load Docker credentials for discovery.
 published_update_images() {
   image_python=$(python_command 2>/dev/null) || return 1
-  "$image_python" - <<'PY'
+  "$image_python" - "${1:-ghcr.io}" <<'PY'
 import json
 import re
 import sys
@@ -2836,6 +3313,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 opener = urllib.request.build_opener(NoRedirect)
 deadline = time.monotonic() + 20
 repository = "ange-katrina/scrcpygate"
+registry = sys.argv[1] if len(sys.argv) > 1 else "ghcr.io"
 
 
 def read_json(url, token=None):
@@ -2853,15 +3331,21 @@ def read_json(url, token=None):
 
 
 try:
-    query = urllib.parse.urlencode({"service": "ghcr.io", "scope": f"repository:{repository}:pull"})
-    token = read_json("https://ghcr.io/token?" + query)["token"]
-    if not isinstance(token, str) or not token or len(token) > 16384:
-        raise ValueError("invalid registry token")
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*", registry):
+        raise ValueError("invalid registry")
+    token = None
+    if registry == "ghcr.io":
+        query = urllib.parse.urlencode({"service": "ghcr.io", "scope": f"repository:{repository}:pull"})
+        token = read_json("https://ghcr.io/token?" + query)["token"]
+        if not isinstance(token, str) or not token or len(token) > 16384:
+            raise ValueError("invalid registry token")
+    host, _, prefix = registry.partition("/")
+    api_repository = f"{prefix}/{repository}" if prefix else repository
     tags = set()
     last = ""
     for _ in range(5):
         query = urllib.parse.urlencode({"n": 1000, "last": last})
-        page = read_json(f"https://ghcr.io/v2/{repository}/tags/list?{query}", token)
+        page = read_json(f"https://{host}/v2/{api_repository}/tags/list?{query}", token)
         batch = page.get("tags") or []
         if not isinstance(batch, list) or len(batch) > 1000:
             raise ValueError("invalid tag page")
@@ -2880,30 +3364,93 @@ try:
         key=lambda tag: tuple(int(part) for part in tag[1:].split(".")),
         reverse=True,
     )
-    choices = [tag for tag in ("latest", "edge") if tag in tags] + versions[:10]
+    choices = [tag for tag in ("latest", "edge", "dev") if tag in tags] + versions[:10]
     for tag in choices:
-        print(f"ghcr.io/{repository}:{tag}")
+        print(f"{registry}/{repository}:{tag}")
 except Exception:
     # Do not echo network exceptions, proxy URLs, or registry bearer tokens.
     sys.exit(1)
 PY
 }
 
+valid_update_registry() {
+  # HTTPS is implicit. Do not accept URLs, credentials, query strings or tags.
+  case "$1" in ''|*[!a-z0-9./:-]*) return 1 ;; esac
+  printf '%s\n' "$1" | LC_ALL=C awk '
+    /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?(\/[a-z0-9]+([._-][a-z0-9]+)*)*$/ {
+      split($0, parts, "/"); host = parts[1]
+      if (host ~ /\.\./) exit 1
+      if (host ~ /:/) {
+        split(host, endpoint, ":")
+        if (length(endpoint[2]) > 5 || endpoint[2] + 0 < 1 || endpoint[2] + 0 > 65535) exit 1
+      }
+      valid = 1
+    }
+    END { if (!valid) exit 1 }
+  '
+}
+
+select_update_registry() {
+  menu_registry_selected=""
+  while :; do
+    menu_group "选择镜像源"
+    menu_item 1 "GHCR 官方（ghcr.io）" "$C_CYAN"
+    menu_item 2 "南京大学国内镜像（ghcr.nju.edu.cn）" "$C_GREEN"
+    menu_item 3 "自定义 GHCR 镜像地址" "$C_GRAY"
+    menu_item 0 "返回，不修改" "$C_GRAY"
+    printf '\n请选择 [0-3]: '
+    IFS= read -r menu_registry_choice || return 1
+    menu_registry_choice=$(printf '%s' "$menu_registry_choice" | tr -d '\r')
+    case "$menu_registry_choice" in
+      0|'') return 1 ;;
+      1) menu_registry_selected=ghcr.io ;;
+      2) menu_registry_selected=ghcr.nju.edu.cn ;;
+      3)
+        log "填写镜像域名[:端口][/前缀]，不含 https://、账号密码、项目路径或 tag"
+        log "例如 mirror.example.com 或 mirror.example.com/ghcr.io；需由该服务支持 GHCR 代理"
+        printf '镜像地址（留空返回）: '
+        IFS= read -r menu_registry_selected || return 1
+        menu_registry_selected=$(printf '%s' "$menu_registry_selected" | tr -d '\r')
+        [ -n "$menu_registry_selected" ] || return 1
+        ;;
+      *) warn_msg "请输入 0–3"; continue ;;
+    esac
+    if valid_update_registry "$menu_registry_selected"; then
+      return 0
+    fi
+    warn_msg "镜像地址无效，请使用域名[:端口][/前缀]，不含协议或凭据"
+  done
+}
+
 select_update_image() {
   UPDATE_IMAGE=""
   menu_default_image=$(default_update_image)
-  panel_top "选择更新镜像"
-  panel_line "默认目标" "$menu_default_image"
-  log "正在查询 GHCR 已发布版本…"
-  if menu_published_images=$(published_update_images); then
-    [ -n "$menu_published_images" ] || warn_msg "暂无可列出的稳定版或开发版镜像"
-  else
-    menu_published_images=""
-    warn_msg "无法获取版本列表（网络、仓库权限或 Python 不可用）；可使用配置或手动输入"
-  fi
+  menu_registry=ghcr.io
+  case "$menu_default_image" in
+    */ange-katrina/scrcpygate:*|*/ange-katrina/scrcpygate@sha256:*)
+      menu_registry=${menu_default_image%/ange-katrina/scrcpygate*} ;;
+  esac
+  valid_update_registry "$menu_registry" || menu_registry=ghcr.io
+  menu_reload_images=true
   while :; do
+    if [ "$menu_reload_images" = true ]; then
+      panel_top "选择更新镜像"
+      panel_line "镜像源" "$menu_registry"
+      panel_line "默认目标" "$menu_default_image"
+      log "正在查询此镜像源已发布版本…"
+      if menu_published_images=$(published_update_images "$menu_registry") && [ -n "$menu_published_images" ]; then
+        menu_unverified_images=false
+      else
+        warn_msg "无法列出版本（网络、权限、Python 或镜像源不支持列表）；可输入 s 切换镜像源"
+        warn_msg "下列为常用通道，尚未验证是否存在；不会自动改用其他源或版本"
+        menu_unverified_images=true
+        menu_published_images=$(printf '%s\n' "$menu_registry/ange-katrina/scrcpygate:dev" \
+          "$menu_registry/ange-katrina/scrcpygate:edge" "$menu_registry/ange-katrina/scrcpygate:dev")
+      fi
+      menu_reload_images=false
+    fi
     menu_group "更新目标"
-    menu_item 1 "使用默认目标（配置优先，未设置则 latest；可用性以拉取结果为准）" "$C_CYAN"
+    menu_item 1 "使用默认目标（配置优先，未设置则 dev；可用性以拉取结果为准）" "$C_CYAN"
     menu_image_index=2
     while IFS= read -r menu_image_ref; do
       [ -n "$menu_image_ref" ] || continue
@@ -2911,13 +3458,20 @@ select_update_image() {
       case "$menu_image_tag" in
         latest) menu_image_label="latest — 稳定版（最近完成发布）" ;;
         edge) menu_image_label="edge — 开发版（main 分支，非稳定版）" ;;
+        dev) menu_image_label="dev — 测试版（dev 分支，最新功能验证）" ;;
         *) menu_image_label="$menu_image_tag — 固定版本" ;;
       esac
-      menu_item "$menu_image_index" "$menu_image_label" "$C_GREEN"
+      menu_image_color=$C_GREEN
+      if [ "$menu_unverified_images" = true ]; then
+        menu_image_label="$menu_image_label（未验证）"
+        menu_image_color=$C_YELLOW
+      fi
+      menu_item "$menu_image_index" "$menu_image_label" "$menu_image_color"
       menu_image_index=$((menu_image_index + 1))
     done <<EOF
 $menu_published_images
 EOF
+    menu_item s "切换镜像源（官方 / 南京大学国内镜像 / 自定义）" "$C_CYAN"
     menu_item m "手动输入完整镜像引用（tag / digest）" "$C_GRAY"
     menu_item 0 "取消，返回主菜单" "$C_GRAY"
     printf '\n%s>%s 请选择 [默认 1]: ' "$C_YELLOW" "$C_RESET"
@@ -2926,8 +3480,20 @@ EOF
     case "$menu_image_choice" in
       0|q|Q) return 1 ;;
       ''|1) UPDATE_IMAGE=$menu_default_image ;;
+      s|S)
+        if select_update_registry; then
+          menu_registry=$menu_registry_selected
+          case "$menu_default_image" in
+            */ange-katrina/scrcpygate:*|*/ange-katrina/scrcpygate@sha256:*)
+              menu_default_image="$menu_registry/ange-katrina/${menu_default_image##*/}" ;;
+            *) menu_default_image="$menu_registry/ange-katrina/scrcpygate:dev" ;;
+          esac
+          menu_reload_images=true
+        fi
+        continue
+        ;;
       m|M)
-        log "示例：ghcr.io/ange-katrina/scrcpygate:latest；也可使用完整 @sha256:digest 引用"
+        log "示例：ghcr.io/ange-katrina/scrcpygate:dev；也可使用完整 @sha256:digest 引用"
         printf '%s>%s 完整镜像引用（留空取消）: ' "$C_YELLOW" "$C_RESET"
         IFS= read -r UPDATE_IMAGE || return 1
         UPDATE_IMAGE=$(printf '%s' "$UPDATE_IMAGE" | tr -d '\r')
@@ -2942,7 +3508,7 @@ EOF
         UPDATE_IMAGE=$(printf '%s\n' "$menu_published_images" |
           awk -v selection="$menu_image_choice" 'NF && ("x" (NR + 1)) == ("x" selection) { print; exit }')
         if [ -z "$UPDATE_IMAGE" ]; then
-          warn_msg "请输入列表中的编号、m 或 0"
+          warn_msg "请输入列表中的编号、s、m 或 0"
           continue
         fi
         ;;
@@ -2963,7 +3529,7 @@ EOF
 # 失败时保留 .env 与数据，自动回滚到更新前的镜像；任何路径都不会退回源码构建。
 update_service() {
   prepare_readonly_deployment
-  docker compose version >/dev/null 2>&1 || die "镜像更新需要 Docker Compose plugin"
+  compose_command_available || die "镜像更新需要 Docker Compose plugin >=2.24.0（可选 env_file）"
   detect_scrcpygate_instance
   [ "${EXISTING_SCRCPYGATE_STATE:-}" = running ] || die "更新需要已运行的服务；首次部署请使用安装流程"
   existing_instance_can_be_managed || die "当前容器不属于此 bridge 部署；请按对应部署文档更新"
@@ -2987,7 +3553,9 @@ update_service() {
   run_docker_pull "$up_target_ref" || die "拉取失败；当前服务与配置保持原状"
   up_target_id=$(docker image inspect --format '{{.Id}}' "$up_target_ref") || die "无法读取目标镜像 ID"
   if [ "$up_target_id" = "$up_current_id" ]; then
+    set_env_value SCRCPYGATE_UPDATE_IMAGE "$up_target_ref"
     success_msg "当前已运行相同镜像，无需重建 / already running this image"
+    panel_line "下次更新目标" "$up_target_ref"
     return 0
   fi
   # Persist a registry digest where available; otherwise retain the local ID.
@@ -3014,6 +3582,7 @@ update_service() {
   if (
     set_env_value SCRCPYGATE_IMAGE "$up_pinned_ref"
     set_env_value SCRCPYGATE_VERSION "$up_version_label"
+    set_env_value SCRCPYGATE_UPDATE_IMAGE "$up_target_ref"
     unset SCRCPYGATE_IMAGE SCRCPYGATE_VERSION
     compose up -d --no-build --pull never scrcpygate || exit 1
     wait_for_health
@@ -3021,6 +3590,8 @@ update_service() {
   ); then
     success_msg "更新完成：$(display_url "$PUBLIC_BASE_URL")"
     panel_line "运行镜像" "$(safe_display "$up_pinned_ref")"
+    panel_line "下次更新目标" "$up_target_ref"
+    log "以后在此目录执行 sudo sh ./deploy.sh --update，无需重新上传源码"
     panel_line "配置备份" "$(safe_display "$up_env_backup")"
     panel_line "回滚镜像" "$up_rollback_ref"
     log "镜像回滚不恢复数据库；不兼容迁移需要人工恢复配套数据备份"
@@ -3297,6 +3868,13 @@ create_backup_archive() {
   fi
 
   # Back up write-only GeoIP credentials with the private data, never with source releases.
+  if [ -L "$bk_source_dir/.geo-downloads.json" ]; then
+    die "地域下载配置不能是符号链接"
+  fi
+  if [ -f "$bk_source_dir/.geo-downloads.json" ]; then
+    cp -p "$bk_source_dir/.geo-downloads.json" "$bk_staging/data/.geo-downloads.json" || die "无法复制地域下载配置"
+    chmod 600 "$bk_staging/data/.geo-downloads.json" || die "无法保护地域下载配置备份"
+  fi
   if [ -L "$bk_source_dir/.geo-credentials.json" ]; then
     die "地域下载凭据不能是符号链接"
   fi
@@ -3322,7 +3900,7 @@ create_backup_archive() {
     printf 'sqlite_mode=%s\n' "$bk_sqlite_mode"
     printf 'data_dir_name=%s\n' "$(basename -- "$bk_source_dir")"
     printf 'alas_key_included=%s\n' "$bk_key_included"
-    for bk_name in webscrcpy.db webscrcpy.db-wal webscrcpy.db-shm .alas-token-encryption-key .geo-credentials.json; do
+    for bk_name in webscrcpy.db webscrcpy.db-wal webscrcpy.db-shm .alas-token-encryption-key .geo-credentials.json .geo-downloads.json; do
       if [ -f "$bk_staging/data/$bk_name" ]; then
         bk_file_bytes=$(wc -c < "$bk_staging/data/$bk_name" | tr -d ' ')
         bk_file_sha=$(sha256_of "$bk_staging/data/$bk_name" || printf 'unavailable')
@@ -3577,7 +4155,7 @@ restore_service() {
   fi
   chmod 700 "$DATA_DIR" 2>/dev/null || true
 
-  if docker image inspect scrcpygate:local >/dev/null 2>&1; then
+  if docker image inspect "$(runtime_image_ref)" >/dev/null 2>&1; then
     ensure_data_permissions || die "恢复后无法修正数据目录权限（恢复前副本仍保留）"
   else
     warn_msg "本地镜像不存在，改用固定属主 100:101"
@@ -3688,10 +4266,10 @@ check_service() {
   else
     warn_msg "未检测到 Docker"
   fi
-  if docker compose version >/dev/null 2>&1; then
+  if compose_command_available; then
     panel_line "Docker Compose" "$(docker compose version 2>/dev/null | head -1)"
-  elif command -v docker-compose >/dev/null 2>&1; then
-    warn_msg "正在使用旧版 docker-compose，建议升级为 Compose 插件"
+  elif command -v docker >/dev/null 2>&1; then
+    warn_msg "Docker Compose plugin 不满足最低版本 2.24.0"
   else
     warn_msg "未检测到 Docker Compose"
   fi
@@ -3701,10 +4279,12 @@ check_service() {
   else
     panel_line "容器" "未创建"
   fi
-  if docker image inspect scrcpygate:local >/dev/null 2>&1; then
-    panel_line "本地镜像" "scrcpygate:local 已构建"
+  check_image_ref=$(dotenv_value SCRCPYGATE_IMAGE)
+  check_image_ref=${check_image_ref:-ghcr.io/ange-katrina/scrcpygate:dev}
+  if docker image inspect "$check_image_ref" >/dev/null 2>&1; then
+    panel_line "应用镜像" "$(safe_display "$check_image_ref") 已存在"
   else
-    panel_line "本地镜像" "尚未构建（安装时将自动构建）"
+    panel_line "应用镜像" "$(safe_display "$check_image_ref") 尚未拉取"
   fi
   if [ -f .env ]; then
     alas_origin=$(dotenv_value ALAS_EMBED_ORIGIN)
@@ -4052,7 +4632,11 @@ compose_down_owned_project() (
   unset COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_PATH_SEPARATOR
   COMPOSE_REMOVE_ORPHANS=0
   export COMPOSE_REMOVE_ORPHANS
-  compose --project-name scrcpygate --file "$SCRIPT_DIR/compose.yaml" down
+  down_config="$SCRIPT_DIR/compose.yaml"
+  case "${EXISTING_SCRCPYGATE_CONFIG_FILES:-}" in
+    *.compose.build.yaml|*compose.build.yaml) down_config="$SCRIPT_DIR/compose.build.yaml" ;;
+  esac
+  compose --project-name scrcpygate --file "$down_config" down
 )
 
 uninstall_service() {
@@ -4062,6 +4646,8 @@ uninstall_service() {
   load_uninstall_settings
   require_docker
   detect_scrcpygate_instance
+  UNINSTALL_IMAGE_REF=${EXISTING_SCRCPYGATE_IMAGE:-$(dotenv_value SCRCPYGATE_IMAGE)}
+  UNINSTALL_IMAGE_REF=${UNINSTALL_IMAGE_REF:-scrcpygate:local}
   if [ -z "$EXISTING_SCRCPYGATE_STATE" ]; then
     if [ "$PURGE" != true ]; then
       success_msg "未检测到服务容器；已有数据、密钥、.env 和镜像均保留"
@@ -4100,7 +4686,7 @@ uninstall_service() {
       fi
       panel_top "卸载 ScrcpyGate"
       panel_line "服务容器" "scrcpygate（将停止并移除）"
-      panel_line "本地镜像" "scrcpygate:local（默认保留）"
+      panel_line "运行镜像" "$(safe_display "$UNINSTALL_IMAGE_REF")（默认保留）"
       panel_line "数据目录" "$uninstall_data_label"
       panel_line "部署配置" ".env（默认保留）"
       print_rule
@@ -4135,14 +4721,14 @@ uninstall_service() {
 
   image_status="不存在"
   cleanup_failed=false
-  if docker image inspect scrcpygate:local >/dev/null 2>&1; then
-    if docker image rm scrcpygate:local; then
+  if docker image inspect "$UNINSTALL_IMAGE_REF" >/dev/null 2>&1; then
+    if docker image rm "$UNINSTALL_IMAGE_REF"; then
       image_status="已删除"
-      success_msg "本地镜像已删除"
+      success_msg "应用镜像已删除"
     else
       image_status="删除失败"
       cleanup_failed=true
-      warn_msg "无法删除镜像 scrcpygate:local，可能仍被其他容器使用；未强制删除"
+      warn_msg "无法删除镜像 $(safe_display "$UNINSTALL_IMAGE_REF")，可能仍被其他容器使用；未强制删除"
     fi
   fi
 
@@ -4251,9 +4837,9 @@ show_menu() {
     print_rule
 
     menu_group "安装与更新"
-    menu_item 1 "引导配置并安装" "$C_GREEN"
-    menu_item 2 "使用当前配置安装/更新" "$C_GREEN"
-    menu_item 3 "更新基础镜像并重新安装" "$C_YELLOW"
+    menu_item 1 "引导配置并安装（预构建镜像）" "$C_GREEN"
+    menu_item 2 "使用当前配置安装/更新（预构建镜像）" "$C_GREEN"
+    menu_item 3 "源码构建并重新安装（刷新基础镜像）" "$C_YELLOW"
     menu_item 4 "更新到已发布镜像（GHCR，不重建源码）" "$C_YELLOW"
 
     menu_group "服务管理"
@@ -4284,11 +4870,15 @@ show_menu() {
 
     menu_group "卸载"
     menu_item 24 "卸载 ScrcpyGate（保留数据 / 彻底清理）" "$C_RED"
+
+    menu_group "磁盘维护"
+    menu_item 25 "磁盘占用与清理" "$C_CYAN"
+    menu_item 26 "ALAS 初始化助手（手动检测与安装）" "$C_CYAN"
     printf '\n'
     print_rule
     menu_item 0 "退出" "$C_GRAY"
 
-    printf '\n%s>%s 请选择 [0-24] / Choose: ' "$C_YELLOW" "$C_RESET"
+    printf '\n%s>%s 请选择 [0-26] / Choose: ' "$C_YELLOW" "$C_RESET"
     IFS= read -r choice || exit 1
     choice=$(printf '%s' "$choice" | tr -d '\r')
     case "$choice" in
@@ -4378,8 +4968,19 @@ show_menu() {
         run_menu_action uninstall_menu_service || true
         pause_menu
         ;;
+      25) run_menu_action disk_maintenance_menu || true; pause_menu ;;
+      26)
+        printf '1. 检测本机  2. 开启后台安装助手  0. 返回 > '
+        IFS= read -r runtime_choice || return
+        case "$runtime_choice" in
+          1) runtime_manager scan || true ;;
+          2) printf '可信 ALAS 根目录 > '; IFS= read -r runtime_root || return
+             [ -z "$runtime_root" ] || runtime_manager assist --root "$runtime_root" || true ;;
+        esac
+        pause_menu ;;
+
       0|q|Q|quit|exit) exit 0 ;;
-      *) error_msg "无效选项：请输入 0–24 / invalid choice: $choice"; pause_menu ;;
+      *) error_msg "无效选项：请输入 0–26 / invalid choice: $choice"; pause_menu ;;
     esac
   done
 }
@@ -4392,7 +4993,7 @@ fi
 # interactive menu acquires it per action so an idle menu does not block a
 # second operator from running a read-only command.
 case "$ACTION" in
-  configure|install|update|start|stop|restart|reset_admin|uninstall|migrate_alas_token|clear_alas_token|candidate_manifest|check_conflicts|restore)
+  configure|install|update|start|stop|restart|reset_admin|uninstall|migrate_alas_token|clear_alas_token|candidate_manifest|check_conflicts|restore|prune_images|prune_build_cache|prune_build_cache_all|prune_rollback_images)
     acquire_deploy_lock
     ;;
 esac
@@ -4406,6 +5007,11 @@ case "$ACTION" in
   stop) stop_service ;;
   restart) restart_service ;;
   status) show_status ;;
+  disk_usage) show_disk_usage ;;
+  prune_images) prune_docker_storage images ;;
+  prune_build_cache) prune_docker_storage build-cache ;;
+  prune_build_cache_all) prune_docker_storage build-cache-all ;;
+  prune_rollback_images) prune_rollback_images ;;
   logs) show_logs ;;
   reset_admin) reset_admin ;;
   ban_list) ban_list ;;

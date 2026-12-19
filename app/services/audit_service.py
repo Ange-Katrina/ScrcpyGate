@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from fastapi import HTTPException, Request, WebSocket
 
 from .. import security, storage
@@ -30,6 +31,7 @@ def audit_request(
     target_id: str = "",
     metadata: dict | None = None,
     dedupe_key: str = "",
+    ts: int | None = None,
 ) -> bool:
     if isinstance(user, dict):
         username = str(user.get("username") or "")
@@ -50,6 +52,7 @@ def audit_request(
         target_id=target_id,
         metadata=metadata,
         dedupe_key=dedupe_key,
+        ts=ts,
     )
 
 
@@ -64,6 +67,7 @@ async def audit_websocket_event(
     target_type: str = "websocket",
     target_id: str = "",
     metadata: dict | None = None,
+    ts: int | None = None,
 ) -> None:
     path = str(getattr(getattr(websocket, "url", None), "path", "") or "")
     if path.startswith("/alas/embed/proxy"):
@@ -79,6 +83,7 @@ async def audit_websocket_event(
     event_metadata = {"channel": "websocket", "socket": socket_name}
     event_metadata.update(metadata or {})
     event = {
+        "ts": int(time.time()) if ts is None else ts,
         "username": str((user or {}).get("username") or "anonymous"),
         "action": action,
         "actor_role": str((user or {}).get("role") or "anonymous"),
@@ -174,11 +179,17 @@ def audit_filter_int(value: object, field: str) -> int | None:
 
 def audit_filters(values: dict) -> dict:
     return {
+        "keyword": str(values.get("keyword") or "").strip()[:256],
+        "category": str(values.get("category") or "").strip()[:32],
+        "before_id": audit_filter_int(values.get("before"), "before"),
         "actor": str(values.get("actor") or "").strip(),
         "action": str(values.get("action") or "").strip(),
         "outcome": str(values.get("outcome") or "").strip(),
         "severity": str(values.get("severity") or "").strip(),
         "request_id": str(values.get("request_id") or "").strip(),
+        "device_id": str(values.get("device_id") or "").strip(),
+        "source_ip": str(values.get("source_ip") or "").strip(),
+        "target": str(values.get("target") or "").strip(),
         "from_ts": audit_filter_int(values.get("from_ts"), "from_ts"),
         "to_ts": audit_filter_int(values.get("to_ts"), "to_ts"),
     }
@@ -196,12 +207,13 @@ def audit_csv_cell(value: object) -> str:
 
 async def collect_audit_export(filters: dict) -> list[dict]:
     events: list[dict] = []
-    before_id = None
-    while len(events) < AUDIT_EXPORT_MAX_ROWS:
+    filters = filters.copy()
+    before_id = filters.pop("before_id", None)
+    while len(events) <= AUDIT_EXPORT_MAX_ROWS:
         page = await asyncio.to_thread(
             storage.query_audit_events,
             before_id=before_id,
-            limit=min(500, AUDIT_EXPORT_MAX_ROWS - len(events)),
+            limit=min(500, AUDIT_EXPORT_MAX_ROWS + 1 - len(events)),
             **filters,
         )
         items = page.get("items") or []
@@ -209,4 +221,4 @@ async def collect_audit_export(filters: dict) -> list[dict]:
         before_id = page.get("next_before_id")
         if not page.get("has_more") or not items or before_id is None:
             break
-    return events[:AUDIT_EXPORT_MAX_ROWS]
+    return events

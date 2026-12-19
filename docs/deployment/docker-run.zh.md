@@ -2,7 +2,7 @@
 
 [English](docker-run.md) · 简体中文 · [返回 README](../../README.zh.md)
 
-受维护的部署路径是 [Docker Compose](../../README.zh.md#docker-compose)。这一页给没有（或不想用）
+受维护的部署路径是 [Docker Compose](guide.zh.md#docker-compose)。这一页给没有（或不想用）
 Compose 的机器：用纯 `docker run` 复现那两份 compose 文件。这里跑的是**同一个镜像**、
 **同一个 `app.main:app`**，区别只在网络方式与生命周期工具。
 
@@ -138,7 +138,7 @@ docker exec -e SCRCPYGATE_SHOW_GENERATED_PASSWORD=true scrcpygate python -m app.
 ```
 
 健康检查：`GET /healthz`。如果创建管理员账号时没有传 `INITIAL_ADMIN_PASSWORD`，生成的密码会被写进
-`data/initial_admin_password.txt`（权限 `0600`），并在下次启动时删除；如果它也没了，就用上面这条命令找回。
+`data/initial_admin_password.txt`（权限 `0600`），重启保留，改密或重置后删除，满 24 小时后在启动或定期维护时清理；如果它也没了，就用上面这条命令找回。
 
 ## 与 Compose 的对应关系
 

@@ -9,9 +9,9 @@
       var ALAS_POOL = [];
       var USERS = [];
       var usersLoading = false;
-      var PAGE_SIZE = 5;
+      var PAGE_SIZE = 12;
       var state = { q: '', role: 'all', status: 'all', page: 1 };
-      var EMPTY_ROW_HTML = '<tr id="users-empty"><td colspan="10"><div class="table-empty"><i data-lucide="user-x"></i><span>未找到匹配的用户</span><button class="empty-btn" type="button" id="clear-filters"><i data-lucide="rotate-ccw"></i>清除筛选</button></div></td></tr>';
+      var EMPTY_ROW_HTML = '<div id="users-empty" class="table-empty"><i data-lucide="user-x"></i><span>未找到匹配的用户</span><button class="empty-btn" type="button" id="clear-filters"><i data-lucide="rotate-ccw"></i>清除筛选</button></div>';
 
       /* ---------- 工具 ---------- */
       function esc(s) {
@@ -52,9 +52,10 @@
         if (['offline', 'unreachable', 'disconnected', 'error', 'disabled', 'failed'].indexOf(state) >= 0) return 'offline';
         return 'unknown';
       }
-      function catalogStatusChip(state, alas) {
+      function catalogStatusChip(state, alas, label) {
         var suffix = alas ? (state === 'online' ? 'alas-ok' : (state === 'offline' ? 'alas-err' : 'alas-none')) : state;
         var text = dashboard.statusLabel ? dashboard.statusLabel(state) : (state === 'online' ? '在线' : (state === 'offline' ? '离线' : '未检查'));
+        if (label) text = esc(window.ScrcpyGateI18n ? window.ScrcpyGateI18n.t(label) : label);
         return '<span class="status-chip ' + suffix + '"><span class="mini-dot"></span>' + text + '</span>';
       }
       function normalizeUser(u) {
@@ -64,9 +65,12 @@
         return {
           id: u.id,
           username: u.username || u.userName || u.email || u.id || '—',
+          qq: String(u.qq || ''),
           name: u.name || u.displayName || u.username || '—',
           role: u.role || 'user',
           enabled: u.enabled !== false,
+          passwordReminderPending: u.passwordReminderPending === true || u.password_reminder_pending === true,
+          mustChangePassword: u.mustChangePassword === true || u.must_change_password === true,
           // 用户列表里的「显示 ALAS」：只影响界面显隐，不参与权限判定。
           // 服务端可能是 0/1 或字符串，统一折算（0 表示隐藏）。
           alasVisible: !(u.alasVisible === false || u.alas_visible === false
@@ -133,7 +137,7 @@
           // 否则新设备/新配置永远无法授予尚无记录的用户。
           DEVICE_POOL = (Array.isArray(payload.devices) ? payload.devices : []).map(function (d) {
             var status = catalogStatus(d);
-            return { id: String(d.id || d.public_id || d.device_id || ''), name: d.name || d.display_name || d.id, model: d.model || '—', status: status, online: status === 'online' ? true : (status === 'offline' ? false : null) };
+            return { id: String(d.id || d.public_id || d.device_id || ''), name: d.name || d.display_name || d.id, model: d.model || '—', connectionLabel: d.connectionLabel, status: status, online: status === 'online' ? true : (status === 'offline' ? false : null) };
           }).filter(function (d) { return !!d.id; });
           ALAS_POOL = (Array.isArray(payload.configs) ? payload.configs : []).map(function (c) {
             var id = typeof c === 'string' ? c : (c.id || c.config_name || c.name);
@@ -150,13 +154,6 @@
       }
       function avatarLetter(name) { var a = Array.from(String(name || '?')); return a.length ? a[0] : '?'; }
       function statusLabel(s) { return dashboard.statusLabel ? dashboard.statusLabel(s) : (s === 'expired' ? '已到期' : (s === 'expiring' ? '即将到期' : (s === 'disabled' ? '已停用' : '正常'))); }
-      function deviceCountText(u) { return u.role === 'admin' ? '全部设备' : (u.deviceIds.length + ' 台设备'); }
-      function configCountText(u) {
-        if (u.role === 'admin') return '全部 ALAS';
-        var text = u.configIds.length + ' 个配置';
-        // 显式关掉「显示 ALAS」时标出来，否则管理员会以为配置丢了。
-        return u.alasVisible === false ? text + '（ALAS 已隐藏）' : text;
-      }
       function computeStatus(expiry) {
         var today = new Date(); today.setHours(0, 0, 0, 0);
         var d = new Date(String(expiry) + 'T00:00:00');
@@ -177,7 +174,7 @@
           date = new Date(raw.replace(' ', 'T'));
         }
         if (isNaN(date.getTime())) return String(value);
-        return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0') + ' ' + String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0');
+        return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0') + ' ' + String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0') + ':' + String(date.getSeconds()).padStart(2, '0');
       }
       function formatWatchDuration(value) {
         var seconds = Math.max(0, Math.floor(Number(value || 0) / 1000));
@@ -191,14 +188,6 @@
       }
       function formatWatchAt(value) {
         return value ? formatLoginAt(value) : '暂无记录';
-      }
-      function watchSummaryHtml(u) {
-        var stats = u.watchStats || {};
-        var count = Number(stats.sessionCount || 0);
-        var active = Number(stats.activeSessions || 0);
-        return '<span class="watch-summary"><strong>' + esc(formatWatchDuration(stats.totalDurationMs)) + '</strong>'
-          + '<small>' + count + ' 次' + (active ? ' · ' + active + ' 进行中' : '') + '</small>'
-          + '<em>最近 ' + esc(formatWatchAt(stats.lastWatchedAtMs)) + '</em></span>';
       }
       function watchReasonLabel(reason, active) {
         if (active) return '进行中';
@@ -241,37 +230,103 @@
       }
 
       /* ---------- 表格渲染 ---------- */
+      function bindings(user) {
+        if (user.role === 'admin') return ['全部设备', '全部 ALAS 配置'];
+        var devices = (user.deviceIds || []).map(function (id) {
+          var device = deviceById(id);
+          return device ? device.name : id;
+        });
+        var configs = user.configs.map(function (config) { return config.name || config.id; });
+        return [devices.join('、') || '未授权设备', configs.join('、') || '未关联配置'];
+      }
       function filteredUsers() {
         var q = state.q.trim().toLowerCase();
-        return USERS.filter(function (u) {
+        var matches = USERS.filter(function (u) {
           if (state.role !== 'all' && u.role !== state.role) return false;
-          if (state.status !== 'all' && u.status !== state.status) return false;
-          if (q && u.username.toLowerCase().indexOf(q) === -1 && u.name.toLowerCase().indexOf(q) === -1) return false;
-          return true;
+          return !q || [u.username,u.name,u.qq].concat(bindings(u)).some(function (value) {
+            return value.toLowerCase().includes(q);
+          });
         });
+        function inScope(user, scope) {
+          if (scope === 'unbound') return user.role !== 'admin' && !(user.deviceIds || []).length;
+          return scope === 'all' || user.status === scope;
+        }
+        document.querySelectorAll('#users-status-filter [data-scope]').forEach(function (button) {
+          button.setAttribute('aria-pressed', String(state.status === button.dataset.scope));
+          button.querySelector('b').textContent = matches.filter(function (user) { return inScope(user, button.dataset.scope); }).length;
+        });
+        document.getElementById('users-reset').hidden = !q && state.role === 'all' && state.status === 'all';
+        return matches.filter(function (user) { return inScope(user, state.status); });
       }
       function rowHtml(u) {
-        var st = u.status;
-        var expiryCls = st === 'expired' || st === 'disabled' ? 'overdue' : (st === 'expiring' ? 'warned' : '');
-        var delBtn = u.role === 'admin'
-          ? '<button class="row-btn danger" type="button" data-act="del" disabled title="管理员账号不可删除"><i data-lucide="trash-2"></i>删除</button>'
-          : '<button class="row-btn danger" type="button" data-act="del" title="删除用户"><i data-lucide="trash-2"></i>删除</button>';
-        return '<tr class="user-row" data-id="' + esc(u.id) + '">' +
-          '<td><div class="user-cell"><span class="user-avatar">' + esc(avatarLetter(u.name)) + '</span><div style="min-width:0"><div class="user-name">' + esc(u.name) + '</div><div class="user-handle">@' + esc(u.username) + '</div></div></div></td>' +
-          '<td><span class="role-chip ' + (u.role === 'admin' ? 'admin' : 'user') + '">' + (u.role === 'admin' ? '管理员' : '普通用户') + '</span></td>' +
-          '<td><span class="status-chip ' + st + '"><span class="mini-dot"></span>' + statusLabel(st) + '</span></td>' +
-          '<td><span class="expiry-cell"><span class="expiry-date ' + expiryCls + '">' + esc(u.expiry || '长期有效') + '</span>' + remainingChip(u) + '</span></td>' +
-          '<td><span class="count-cell">' + deviceCountText(u) + '</span></td>' +
-          '<td><span class="count-cell">' + configCountText(u) + '</span></td>' +
-          '<td>' + watchSummaryHtml(u) + '</td>' +
-          '<td><span class="last-login">' + esc(formatLoginAt(u.lastLoginAt)) + '</span></td>' +
-          '<td><span class="login-ip">' + esc(u.lastLoginIp || '—') + '</span></td>' +
-          '<td><div class="row-actions">' +
-          '<button class="row-btn neutral" type="button" data-act="edit" title="编辑用户"><i data-lucide="pencil"></i>编辑</button>' +
-          '<button class="row-btn neutral" type="button" data-act="reset" title="重置密码"><i data-lucide="key"></i>重置密码</button>' +
-          '<button class="row-btn open" type="button" data-act="perm" title="权限管理"><i data-lucide="shield"></i>权限</button>' +
-          delBtn +
-          '</div></td></tr>';
+        var resources = bindings(u);
+        return '<article class="user-row user-card" role="listitem" data-id="' + esc(u.id) + '">' +
+          '<button class="user-card-main" type="button" data-act="details" aria-haspopup="dialog">' +
+          '<span class="user-cell"><span class="user-avatar">' + esc(avatarLetter(u.name)) + '</span><span class="user-card-identity"><strong class="user-name">' + esc(u.username) + '</strong></span></span>' +
+          '<span class="user-card-badges"><span class="role-chip ' + (u.role === 'admin' ? 'admin' : 'user') + '">' + (u.role === 'admin' ? '管理员' : '普通用户') + '</span><span class="status-chip ' + esc(u.status) + '"><span class="mini-dot"></span>' + esc(statusLabel(u.status)) + '</span>' + remainingChip(u) + '</span>' +
+          '<span class="user-resources"><span><i data-lucide="smartphone"></i>设备</span><strong>' + esc(resources[0]) + '</strong><span><i data-lucide="bot"></i>ALAS</span><strong>' + esc(resources[1]) + '</strong></span>' +
+          '</button><button class="user-edit-icon" type="button" data-act="edit" aria-haspopup="dialog" aria-label="编辑用户与权限" title="编辑用户与权限"><i data-lucide="pencil"></i></button></article>';
+      }
+      var detailUserId = null;
+      function openUserDetails(u) {
+        detailUserId = u.id;
+        var stats = u.watchStats || {};
+        function facts(items) {
+          return '<dl class="user-detail-grid">' + items.map(function (pair) {
+            return '<div><dt>' + esc(pair[0]) + '</dt><dd' + (pair[0] === '密码提醒' ? ' id="user-password-reminder-state"' : '') + '>' + esc(pair[1]) + '</dd></div>';
+          }).join('') + '</dl>';
+        }
+        var devices = u.role === 'admin' ? '全部设备' : (u.deviceIds || []).map(function (id) {
+          var device = deviceById(id);
+          return esc(device ? device.name : id);
+        }).join('、') || '未授权设备';
+        var configs = u.role === 'admin' ? '全部 ALAS 配置' : (u.configs || []).map(function (config) {
+          return esc(config.name);
+        }).join('、') || '未关联配置';
+        document.getElementById('user-details-title').textContent = '用户详情 · ' + u.username;
+        document.getElementById('user-details-body').innerHTML =
+          '<section class="user-detail-block"><h4>账户</h4>' + facts([
+            ['角色', u.role === 'admin' ? '管理员' : '普通用户'], ['状态', statusLabel(u.status)],
+            ['到期时间', u.expiry || '长期有效'], ['密码提醒', u.mustChangePassword ? '强制修改密码' : (u.passwordReminderPending ? '待下次登录提醒' : '未设置')]
+          ]) + '</section>' +
+          '<section class="user-detail-block"><h4>登录与投屏</h4>' + facts([
+            ['上次登录', formatLoginAt(u.lastLoginAt)], ['登录 IP', u.lastLoginIp || '—'],
+            ['投屏次数', stats.sessionCount || 0], ['累计时长', formatWatchDuration(stats.totalDurationMs)],
+            ['上次投屏', formatWatchAt(stats.lastStartedAtMs)], ['当前连接', stats.activeSessions || 0]
+          ]) + '</section>' +
+          '<section class="user-detail-block"><h4>设备与配置</h4><dl class="user-detail-associations">' +
+            '<div><dt>设备权限</dt><dd>' + devices + '</dd></div>' +
+            '<div><dt>ALAS 配置</dt><dd>' + configs + '</dd></div></dl></section>' +
+          '<details class="user-detail-section"><summary>最近投屏记录<i data-lucide="chevron-down" aria-hidden="true"></i></summary><div class="user-detail-history">' + watchHistoryHtml(u, false) + '</div></details>' +
+          '<details class="user-detail-section" data-login-history><summary>登录记录<i data-lucide="chevron-down" aria-hidden="true"></i></summary><div class="user-detail-history" data-login-history-list role="status">展开后加载最近登录记录</div></details>' +
+          '<p class="activity-scope-note">时间按浏览器本地时区显示；多端观看与重连分别计入投屏次数。</p>';
+        var remove = document.getElementById('user-details-delete');
+        remove.disabled = u.role === 'admin';
+        remove.title = u.role === 'admin' ? '管理员账号不可删除' : '删除用户';
+        if (window.lucide) lucide.createIcons();
+        openModal('modal-user-details');
+      }
+      function loadLoginHistory(section) {
+        if (section.dataset.loaded || section.dataset.loading) return;
+        var user = userById(detailUserId);
+        if (!user) return;
+        section.dataset.loading = 'true';
+        var list = section.querySelector('[data-login-history-list]');
+        list.textContent = '正在加载登录记录…';
+        window.ScrcpyGateApi.request('/api/admin/logs', {
+          query: { actor: user.username, action: 'login_success', limit: 20 }, force: true
+        }).then(function (payload) {
+          if (!section.isConnected || detailUserId === null || !section.open) return;
+          var records = Array.isArray(payload.logs) ? payload.logs.slice().reverse() : [];
+          list.innerHTML = records.length ? records.map(function (event) {
+            return '<div class="user-login-item"><time>' + esc(formatLoginAt(event.ts)) + '</time><span>' + esc(event.source_ip || 'IP 未记录') + '</span></div>';
+          }).join('') + (payload.page && payload.page.has_more ? '<p class="user-history-more">仅显示最近 20 条登录记录</p>' : '')
+            : '<p class="user-history-empty">保留期内暂无登录记录</p>';
+          list.removeAttribute('role');
+          section.dataset.loaded = 'true';
+        }).catch(function () {
+          if (section.isConnected && detailUserId !== null) list.textContent = '登录记录加载失败，请收起后重试';
+        }).finally(function () { delete section.dataset.loading; });
       }
       function renderPager(pages) {
         var pager = document.getElementById('users-pager');
@@ -300,6 +355,7 @@
         var html = '';
         pageUsers.forEach(function (u) { html += rowHtml(u); });
         tbody.innerHTML = html;
+        tbody.setAttribute('aria-busy', 'false');
         if (pageUsers.length === 0) { tbody.insertAdjacentHTML('beforeend', EMPTY_ROW_HTML); }
         var count = document.getElementById('users-count');
         if (count) { count.textContent = '共 ' + list.length + ' 条 · 每页 ' + PAGE_SIZE + ' 条'; }
@@ -325,7 +381,6 @@
         state.q = ''; state.role = 'all'; state.status = 'all'; state.page = 1;
         var s = document.getElementById('users-search'); if (s) { s.value = ''; }
         var r = document.getElementById('users-role-filter'); if (r) { r.value = 'all'; }
-        var st = document.getElementById('users-status-filter'); if (st) { st.value = 'all'; }
         render();
       }
 
@@ -518,22 +573,9 @@
         });
         return ALAS_MATCH.loading;
       }
-      function alasConfigOwner(configName) {
-        for (var i = 0; i < USERS.length; i++) {
-          var item = USERS[i];
-          if (item.role === 'admin') continue;
-          if ((item.configIds || []).indexOf(configName) >= 0) return item.username;
-        }
-        return '';
-      }
-      // 选设备 → 建议配置：优先挑没有被别的用户占用的匹配配置。
-      function matchedConfigForDevice(deviceId, ignoreUser) {
+      function matchedConfigForDevice(deviceId) {
         var list = ALAS_MATCH.byDevice[String(deviceId)] || [];
-        var free = list.filter(function (name) {
-          var owner = alasConfigOwner(name);
-          return !owner || owner === ignoreUser;
-        });
-        return free[0] || list[0] || '';
+        return list[0] || '';
       }
       function matchedDeviceForConfig(configName) {
         return ALAS_MATCH.byConfig[String(configName)] || '';
@@ -580,7 +622,7 @@
         }).then(function () { return true; }).catch(function () { return false; });
       }
       // 仅首次生效的自动配对。source：'device' 表示用户在设备上做的选择，'config' 反之。
-      function autoPairAlas(prefix, source, ignoreUser) {
+      function autoPairAlas(prefix, source) {
         var stateKey = prefix === 'add' ? 'add' : 'edit';
         if (stateKey === 'add') {
           if (addAlasAutoState !== 'fresh') return false;
@@ -595,7 +637,7 @@
         if (source === 'device') {
           var deviceId = String(deviceNode.value || '');
           if (!deviceId) return false;
-          var configName = matchedConfigForDevice(deviceId, ignoreUser);
+          var configName = matchedConfigForDevice(deviceId);
           if (!configName) { syncAlasSummary(prefix); return false; }
           configNode.value = configName;
           // 两个方向保持一致：配对带出来的设备同样补上观看权限（ALAS 必须绑定到可观看设备）。
@@ -611,7 +653,7 @@
         if (prefix === 'add') ensureAddDeviceGranted(matched);
         deviceNode.value = matched;
         if (deviceNode.value !== matched) {
-          // 设备下拉里没有这个设备（已被其它用户独占/设备列表已变）时不要假装成功。
+          // 设备下拉里没有这个设备（设备列表已变）时不要假装成功。
           syncAlasSummary(prefix);
           return false;
         }
@@ -664,7 +706,7 @@
         updateAddAlasOptions();
         // 首次在设备列表里勾中某台设备时，顺手把与之匹配的 ALAS 配置带出来。
         if (permission.canView && addAlasAutoState === 'fresh' && !alasSelectValue('add', 'config')) {
-          var matched = matchedConfigForDevice(deviceId, '');
+          var matched = matchedConfigForDevice(deviceId);
           if (matched) {
             addAlasAutoState = 'done';
             document.getElementById('add-alas-config').value = matched;
@@ -703,7 +745,7 @@
         DEVICE_POOL.forEach(function (device) { addPermissionState.devices[device.id] = { canView: false, canControl: false }; });
         document.getElementById('add-alas-config').value = '';
         document.getElementById('add-alas-device').value = '';
-        document.getElementById('add-alas-details').open = false;
+        document.getElementById('add-alas-details').open = true;
         document.getElementById('er-add-permissions').textContent = '';
         document.getElementById('er-add-permissions').style.display = 'none';
         renderAddDevicePermissions();
@@ -732,7 +774,11 @@
           return window.ScrcpyGateApi.configured('alas.relations.create', { method: 'POST', body: {
             userId: username, configId: alasRelation.configId, deviceId: alasRelation.deviceId,
             canRun: true, canEdit: true, isDefault: true, grantView: false
-          }}).catch(function () { report.failed++; }).then(function () { return report; });
+          }}).then(function (result) {
+            if (result.push_setup && (result.push_setup.status === 'error' || result.push_setup.reason === 'manual_config_preserved')) {
+              report.pushWarning = result.push_setup.reason === 'manual_config_preserved' ? '已有手工 ALAS 推送设置，未覆盖' : 'ALAS 推送未写入，请检查配置状态';
+            }
+          }).catch(function () { report.failed++; }).then(function () { return report; });
         });
       }
       function openAddModal() {
@@ -753,6 +799,7 @@
       function submitAdd() {
         var uName = document.getElementById('add-username').value.trim();
         var uPass = document.getElementById('add-password').value;
+        var qq = document.getElementById('add-qq').value.trim();
         var uRole = document.getElementById('add-role').value;
         var uExpiry = expiryValue('add-expiry');
         var permanent = expiryIsPermanent('add-expiry');
@@ -772,24 +819,26 @@
           if (dup) { setError('add-username', '该用户名已存在'); ok = false; }
         }
         setError('add-password', uPass ? (uPass.length >= 12 ? '' : '密码至少 12 位') : '请输入初始密码');
+        setError('add-qq', !qq || /^[0-9]{5,15}$/.test(qq) ? '' : '请输入 5–15 位 QQ 号');
         setError('add-expiry', uExpiry || permanent ? '' : '请选择到期时间或勾选「永久有效」');
         var permissionError = '';
         if (!!alasRelation.configId !== !!alasRelation.deviceId) permissionError = alasRelation.configId ? '请选择 ALAS 关联设备' : '请选择 Runtime 配置';
         document.getElementById('er-add-permissions').textContent = permissionError;
         document.getElementById('er-add-permissions').style.display = permissionError ? 'block' : 'none';
         if (!uName || !uPass || (!uExpiry && !permanent) || uPass.length < 12) { ok = false; }
+        if (qq && !/^[0-9]{5,15}$/.test(qq)) ok = false;
         if (permissionError) { ok = false; document.getElementById('add-alas-details').open = true; }
         if (!ok) { showToast('保存失败，请检查表单填写', 'error'); return; }
         var btn = document.getElementById('add-save'); btn.disabled = true;
         var accountCreated = false;
-        window.ScrcpyGateApi.configured('users.create', { method: 'POST', body: { username: uName, password: uPass, role: uRole, expiry: uExpiry, forcePasswordChange: document.getElementById('add-force').checked, alasVisible: document.getElementById('add-alas-visible').checked } }).then(function () {
+        window.ScrcpyGateApi.configured('users.create', { method: 'POST', body: { username: uName, password: uPass, qq: qq, role: uRole, expiry: uExpiry, forcePasswordChange: document.getElementById('add-force').checked, alasVisible: document.getElementById('add-alas-visible').checked } }).then(function () {
           accountCreated = true;
           return saveInitialUserPermissions(uName, devicePermissions, alasRelation);
         }).then(function (report) {
           closeModal('modal-add-user');
           return loadUsers().then(function () { return report; });
         }).then(function (report) {
-          showToast(report.failed ? '用户已创建，' + report.failed + ' 项初始权限未保存，请在权限管理中重试' : '用户及初始权限已创建', report.failed ? 'info' : 'success');
+          showToast(report.failed ? '用户已创建，' + report.failed + ' 项初始权限未保存，请在权限管理中重试' : (report.pushWarning || '用户及初始权限已创建'), report.failed || report.pushWarning ? 'info' : 'success');
         }).catch(function (error) {
           showToast(accountCreated ? '用户已创建，但初始权限保存失败：' + apiError(error) : apiError(error), accountCreated ? 'info' : 'error');
           if (accountCreated) loadUsers().catch(function () {});
@@ -840,6 +889,7 @@
       // 编辑用户时同步 ALAS 关联：没有就建、已有就按当前设备/权限更新（权限固定为全部）。
       function saveEditedAlasRelation(user, relation) {
         if (!relation.configId || !relation.deviceId) return Promise.resolve({ skipped: true });
+        if (user.configs.some(function (config) { return config.id === relation.configId && config.deviceId === relation.deviceId; })) return Promise.resolve({ skipped: true });
         var owned = (user.configIds || []).indexOf(relation.configId) >= 0;
         var isDefault = !(user.configIds || []).length;
         return ensureEditDeviceGranted(user, relation.deviceId).then(function () {
@@ -863,7 +913,15 @@
       }
       function openEditModal(u) {
         editTarget = u;
+        initializePermissions(u);
+        var editForm = document.getElementById('edit-form');
+        ['perm-devices', 'perm-configs'].forEach(function (id) {
+          editForm.insertBefore(document.getElementById(id).closest('.perm-section'), document.getElementById('edit-alas-details'));
+        });
+        renderPermDevices();
+        renderPermConfigs();
         document.getElementById('edit-username').textContent = u.username;
+        document.getElementById('edit-qq').value = u.qq || '';
         document.getElementById('edit-role').value = u.role;
         document.getElementById('edit-expiry').value = u.expiry;
         editExpiryOriginal = u.expiry || '';
@@ -883,19 +941,39 @@
       }
       function updateRoleHint() {
         var isAdmin = document.getElementById('edit-role').value === 'admin';
+        ['perm-devices', 'perm-configs', 'edit-alas-details'].forEach(function (id) {
+          var element = document.getElementById(id);
+          (element.closest('.perm-section') || element).hidden = isAdmin;
+        });
         var hint = document.getElementById('edit-role-hint');
         if (hint) { hint.style.display = isAdmin ? 'flex' : 'none'; }
       }
       function submitEdit() {
         var u = editTarget;
         if (!u) return;
+        if (document.getElementById('edit-save').disabled) return;
+        if (perm.batch) exitBatch(true);
         var r = document.getElementById('edit-role').value;
         var e = expiryValue('edit-expiry');
         var permanent = expiryIsPermanent('edit-expiry');
         var enabled = document.getElementById('edit-enabled').checked;
+        var qq = document.getElementById('edit-qq').value.trim();
         var alasRelation = r === 'admin' ? { configId: '', deviceId: '' } : editAlasRelationFromForm();
+        var originalRelation = u.configs[0];
+        if (r !== 'admin' && u.role !== 'admin' && u.configs.some(function (config) {
+          return perm.configIds.has(config.id) && perm.devSnapshot.has(config.deviceId) && !perm.deviceIds.has(config.deviceId);
+        })) {
+          document.getElementById('perm-configs').scrollIntoView({block:'center'});
+          showToast(document.documentElement.lang.startsWith('en') ? 'Remove the linked ALAS permission before revoking device access.' : '请先移除该设备关联的 ALAS 配置权限，再保存。', 'error');
+          return;
+        }
+        if (!alasRelation.configId || (originalRelation && originalRelation.id === alasRelation.configId && originalRelation.deviceId === alasRelation.deviceId)) {
+          alasRelation = { configId: '', deviceId: '' };
+        }
         var ok = true;
         setError('edit-expiry', e || permanent ? '' : '请选择到期时间或勾选「永久有效」');
+        setError('edit-qq', !qq || /^[0-9]{5,15}$/.test(qq) ? '' : '请输入 5–15 位 QQ 号');
+        if (qq && !/^[0-9]{5,15}$/.test(qq)) ok = false;
         if (!e && !permanent) { ok = false; }
         var permissionError = '';
         if (!!alasRelation.configId !== !!alasRelation.deviceId) {
@@ -909,13 +987,35 @@
         if (permissionError) { ok = false; var details = document.getElementById('edit-alas-details'); if (details) details.open = true; }
         if (!ok) { showToast('保存失败，请检查表单填写', 'error'); return; }
         var btn = document.getElementById('edit-save'); btn.disabled = true;
-        window.ScrcpyGateApi.configured('users.update', { params: { id: u.id }, method: 'PUT', body: { role: r, expiry: e, enabled: enabled, alasVisible: document.getElementById('edit-alas-visible').checked } }).then(function () {
-          return saveEditedAlasRelation(u, alasRelation);
+        window.ScrcpyGateApi.configured('users.update', { params: { id: u.id }, method: 'PUT', body: { role: r, qq: qq, expiry: e, enabled: enabled, alasVisible: document.getElementById('edit-alas-visible').checked } }).then(function (updated) {
+          var permissionWrite = r !== 'admin' && u.role !== 'admin' && perm.changes.length ? writePermissions(u) : Promise.resolve();
+          return permissionWrite.then(function (permissions) {
+            var current = r !== 'admin' && u.role !== 'admin' ? Object.assign({}, u, {
+              deviceIds: Array.from(perm.deviceIds), configIds: Array.from(perm.configIds),
+              configs: u.configs.filter(function (config) { return perm.configIds.has(config.id); })
+            }) : u;
+            return saveEditedAlasRelation(current, alasRelation).then(function (relation) {
+              var warning = permissions && (permissions.push_cleanup || permissions.push_setup);
+              if (warning && (warning.status === 'error' || warning.reason === 'manual_config_preserved')) relation.push_setup = warning;
+              return relation;
+            });
+          }).then(function (relation) {
+            var accountPush = updated && updated.push_setup;
+            if (accountPush && (accountPush.status === 'error' || accountPush.reason === 'manual_config_preserved')) {
+              relation.push_setup = accountPush;
+            } else {
+              relation.push_setup = relation.push_setup || accountPush;
+            }
+            return relation;
+          });
         }).then(function (report) {
           closeModal('modal-edit-user');
           return loadUsers().then(function () { return report; });
         }).then(function (report) {
-          showToast(report && report.skipped ? '用户信息已更新' : '用户信息与 ALAS 关联已更新', 'success');
+          var pushSetup = report && report.push_setup;
+          var warning = pushSetup && (pushSetup.status === 'error' || pushSetup.reason === 'manual_config_preserved');
+          var warningText = !qq ? '用户信息已更新；请停用 ALAS 后检查旧收件人是否已移除' : '用户信息已更新，ALAS 推送未自动写入';
+          showToast(warning ? warningText : (report && report.skipped ? '用户信息已更新' : '用户信息与 ALAS 关联已更新'), warning ? 'info' : 'success');
         }).catch(function (error) { showToast(apiError(error), 'error'); }).finally(function () { btn.disabled = false; });
       }
 
@@ -923,16 +1023,25 @@
       var delTarget = null;
       function openDeleteModal(u) {
         delTarget = u;
+        document.getElementById('del-admin-password').value='';
         document.getElementById('del-user-name').textContent = u.name + '（@' + u.username + '）';
         openModal('modal-delete-user');
       }
       function confirmDelete() {
         var u = delTarget;
         if (!u) return;
+        var password=document.getElementById('del-admin-password');
+        if(!password.value){ password.focus(); return; }
+        var current=password.value;
+        password.value='';
         var btn = document.getElementById('del-confirm'); btn.disabled = true;
-        window.ScrcpyGateApi.configured('users.delete', { params: { id: u.id }, method: 'DELETE' }).then(function () {
-          closeModal('modal-delete-user'); return loadUsers();
-        }).then(function () { showToast('用户已删除', 'success'); }).catch(function (error) { showToast(apiError(error), 'error'); }).finally(function () { btn.disabled = false; });
+        window.ScrcpyGateApi.configured('users.delete', { params: { id: u.id }, method: 'DELETE', body:{current_password:current} }).then(function (result) {
+          closeModal('modal-delete-user'); return loadUsers().then(function () { return result; });
+        }).then(function (result) {
+          var cleanup = result && result.push_cleanup;
+          var warning = cleanup && (cleanup.status === 'error' || cleanup.reason === 'manual_config_preserved');
+          showToast(warning ? '用户已删除；ALAS 推送配置需检查或停用后重试' : '用户已删除', warning ? 'info' : 'success');
+        }).catch(function (error) { showToast(apiError(error), 'error'); }).finally(function () { btn.disabled = false; });
       }
 
       /* ---------- 重置密码 ---------- */
@@ -946,16 +1055,20 @@
         var p = document.getElementById('reset-password').value;
         if (!p) { setError('reset-password', '请输入新密码'); showToast('保存失败，请检查表单填写', 'error'); return; }
         if (p.length < 12) { setError('reset-password', '密码至少 12 位'); showToast('保存失败，请检查表单填写', 'error'); return; }
+        var password=document.getElementById('reset-admin-password');
+        if(!password.value){password.focus();return;}
+        var current=password.value;
+        password.value='';
         var force = document.getElementById('reset-force').checked;
         var uname = document.getElementById('reset-form').getAttribute('data-username') || '';
         var target = USERS.filter(function (u) { return u.username === uname; })[0];
         var btn = document.getElementById('reset-save'); btn.disabled = true;
-        window.ScrcpyGateApi.configured('users.reset-password', { params: { id: target && target.id }, method: 'POST', body: { password: p, forcePasswordChange: force } }).then(function () { closeModal('modal-reset-password'); showToast('密码已重置', 'success'); }).catch(function (error) { showToast(apiError(error), 'error'); }).finally(function () { btn.disabled = false; });
+        window.ScrcpyGateApi.configured('users.reset-password', { params: { id: target && target.id }, method: 'POST', body: { password: p, current_password: current, forcePasswordChange: force } }).then(function () { closeModal('modal-reset-password'); showToast('密码已重置', 'success'); }).catch(function (error) { showToast(apiError(error), 'error'); }).finally(function () { btn.disabled = false; });
       }
 
-      /* ---------- 权限管理抽屉 ---------- */
+      /* ---------- Permission dialog ---------- */
       var perm = { user: null, deviceIds: null, controlIds: null, configIds: null, devSnapshot: null, controlSnapshot: null, cfgSnapshot: null, changes: [], batch: false, batchSnapshot: null };
-      function openPermDrawer(u) {
+      function initializePermissions(u) {
         perm.user = u;
         perm.changes = [];
         perm.batch = false;
@@ -970,17 +1083,18 @@
           perm.controlSnapshot = new Set(perm.controlIds);
           perm.cfgSnapshot = new Set(u.configIds || []);
         }
+      }
+      function openPermModal(u) {
+        initializePermissions(u);
         renderPerm();
-        document.getElementById('drawer-mask').classList.add('open');
-        window.ScrcpyGateUi.modal.open('perm-drawer', {
-          initialFocus: '#perm-close', onEscape: cancelPerm, companions: ['drawer-mask']
+        window.ScrcpyGateUi.modal.open('modal-permissions', {
+          initialFocus: '#perm-close', onEscape: cancelPerm
         });
         var body = document.getElementById('perm-body');
         if (body) { body.scrollTop = 0; }
       }
-      function closePermDrawer() {
-        document.getElementById('drawer-mask').classList.remove('open');
-        window.ScrcpyGateUi.modal.close('perm-drawer');
+      function closePermModal() {
+        window.ScrcpyGateUi.modal.close('modal-permissions');
       }
       function renderWatchHistory() {
         var u = perm.user;
@@ -991,16 +1105,16 @@
         if (!count || !total || !list) return;
         count.textContent = Number(stats.sessionCount || 0);
         total.textContent = '总时长 ' + formatWatchDuration(stats.totalDurationMs);
+        list.innerHTML = watchHistoryHtml(u);
+        if (window.lucide) lucide.createIcons();
+      }
+      function watchHistoryHtml(u, showDeviceName) {
         var history = (u && Array.isArray(u.watchHistory)) ? u.watchHistory : [];
-        if (!history.length) {
-          list.innerHTML = '<div class="watch-empty"><i data-lucide="clock-3"></i><span>暂无观看记录</span></div>';
-          if (window.lucide) { lucide.createIcons(); }
-          return;
-        }
-        list.innerHTML = history.map(function (item) {
+        if (!history.length) return '<div class="watch-empty"><i data-lucide="clock-3"></i><span>暂无观看记录</span></div>';
+        return history.map(function (item) {
           var range = formatWatchAt(item.startedAtMs) + ' - ' + (item.active ? '现在' : formatWatchAt(item.endedAtMs));
           return '<div class="watch-history-item">'
-            + '<div class="watch-history-main"><strong>' + esc(item.deviceName || '未知设备') + '</strong><span>' + esc(range) + '</span></div>'
+            + '<div class="watch-history-main">' + (showDeviceName === false ? '' : '<strong>' + esc(item.deviceName || '未知设备') + '</strong>') + '<span>' + esc(range) + '</span></div>'
             + '<div class="watch-history-meta"><b>' + esc(formatWatchDuration(item.durationMs)) + '</b><small>' + esc(watchReasonLabel(item.endReason, item.active)) + '</small></div>'
             + '</div>';
         }).join('');
@@ -1010,7 +1124,9 @@
         if (!u) return;
         document.getElementById('perm-avatar').textContent = avatarLetter(u.name);
         document.getElementById('perm-name').textContent = u.name;
-        document.getElementById('perm-handle').textContent = '@' + u.username;
+        var handle = document.getElementById('perm-handle');
+        handle.textContent = '@' + u.username;
+        handle.hidden = u.name === u.username;
         var rc = document.getElementById('perm-role');
         rc.className = 'role-chip ' + (u.role === 'admin' ? 'admin' : 'user');
         rc.textContent = u.role === 'admin' ? '管理员' : '普通用户';
@@ -1049,7 +1165,7 @@
         ids.forEach(function (id) {
           var d = deviceById(id);
           if (!d) return;
-          var st = catalogStatusChip(d.status, false);
+          var st = catalogStatusChip(d.status, false, d.connectionLabel);
           var permissions = perm.batch ? '' : '<div class="perm-item-permissions">'
             + '<label class="permission-switch"><span>观看</span><input type="checkbox" class="sg-switch-input" data-perm-view="' + esc(d.id) + '" checked></label>'
             + '<label class="permission-switch dependent"><span>控制</span><input type="checkbox" class="sg-switch-input" data-perm-control="' + esc(d.id) + '"' + (perm.controlIds.has(d.id) ? ' checked' : '') + '></label>'
@@ -1129,6 +1245,11 @@
       function removeConfig(id) {
         if (perm.configIds.has(id)) {
           perm.configIds.delete(id);
+          if (alasSelectValue('edit', 'config') === id) {
+            document.getElementById('edit-alas-config').value = '';
+            document.getElementById('edit-alas-device').value = '';
+            syncAlasSummary('edit');
+          }
           pushChange('-', 'config', configById(id).name);
         }
         renderPermConfigs();
@@ -1166,7 +1287,7 @@
         DEVICE_POOL.forEach(function (d) {
           if (perm.deviceIds.has(d.id)) return;
           available++;
-          var st = catalogStatusChip(d.status, false);
+          var st = catalogStatusChip(d.status, false, d.connectionLabel);
           html += '<label class="pick-item"><input type="checkbox" value="' + esc(d.id) + '" data-pick-dev><span class="perm-item-glyph"><i data-lucide="smartphone"></i></span><span class="perm-item-copy"><span class="perm-item-name">' + esc(d.name) + '</span><span class="perm-item-sub">' + esc(d.model) + '</span></span>' + st + '</label>';
         });
         list.innerHTML = html || (DEVICE_POOL.length
@@ -1227,23 +1348,30 @@
         perm.changes = [];
         perm.batch = false;
         perm.batchSnapshot = null;
-        closePermDrawer();
+        closePermModal();
       }
-      function savePerm() {
-        var u = perm.user;
-        if (!u) return;
-        if (!perm.changes.length) { showToast('没有待保存的变更', 'info'); return; }
-        var btn = document.getElementById('perm-save'); btn.disabled = true;
-        window.ScrcpyGateApi.configured('users.permissions', { params: { id: u.id }, method: 'PUT', body: {
+      function writePermissions(u) {
+        return window.ScrcpyGateApi.configured('users.permissions', { params: { id: u.id }, method: 'PUT', body: {
           devicePermissions: u.role === 'admin' ? null : Array.from(perm.deviceIds).map(function (deviceId) {
             return { deviceId: deviceId, canView: true, canControl: perm.controlIds.has(deviceId) };
           }),
           configIds: u.role === 'admin' ? null : Array.from(perm.configIds),
-          /* 打开抽屉时的快照：适配层据此保留「编辑期间才出现」的设备/配置授权，
-             不会因为它们不在这份快照里就被整体替换删掉。 */
+          /* The opening snapshot preserves grants added while this dialog is open. */
           deviceIdsBaseline: u.role === 'admin' || !perm.devSnapshot ? null : Array.from(perm.devSnapshot),
           configIdsBaseline: u.role === 'admin' || !perm.cfgSnapshot ? null : Array.from(perm.cfgSnapshot)
-        } }).then(function () { closePermDrawer(); return loadUsers(); }).then(function () { showToast('权限变更已保存', 'success'); }).catch(function (error) { showToast(apiError(error), 'error'); }).finally(function () { btn.disabled = false; });
+        } });
+      }
+      function savePerm() {
+        var u = perm.user;
+        if (!u || !perm.changes.length) return;
+        var btn = document.getElementById('perm-save'); btn.disabled = true;
+        writePermissions(u).then(function (result) { closePermModal(); return loadUsers().then(function () { return result; }); }).then(function (result) {
+          var pushSetup = result && result.push_setup;
+          var cleanup = result && result.push_cleanup;
+          var warning = (pushSetup && (pushSetup.status === 'error' || pushSetup.reason === 'manual_config_preserved')) ||
+            (cleanup && (cleanup.status === 'error' || cleanup.reason === 'manual_config_preserved'));
+          showToast(warning ? '权限已保存，ALAS 推送未自动写入' : '权限变更已保存', warning ? 'info' : 'success');
+        }).catch(function (error) { showToast(apiError(error), 'error'); }).finally(function () { btn.disabled = false; });
       }
 
       /* ---------- 事件绑定 ---------- */
@@ -1254,8 +1382,7 @@
          配对表还没到就先拉回来再配（打开弹窗时已经预取，这里只是兜底）。 */
       function handleAlasSelectChange(prefix, source) {
         var run = function () {
-          var ignoreUser = prefix === 'edit' && editTarget ? editTarget.username : '';
-          autoPairAlas(prefix, source, ignoreUser);
+          autoPairAlas(prefix, source);
           syncAlasSummary(prefix);
         };
         if (!ALAS_MATCH.loadedAt) { loadAlasMatches().then(run, run); return; }
@@ -1309,13 +1436,23 @@
         });
       });
       document.querySelectorAll('.modal-mask').forEach(function (m) {
-        m.addEventListener('click', function (e) { if (e.target === m) { closeModal(m.id); } });
+        m.addEventListener('click', function (e) {
+          if (e.target !== m) return;
+          if (m.id === 'modal-permissions') cancelPerm();
+          else closeModal(m.id);
+        });
       });
-      document.getElementById('drawer-mask').addEventListener('click', function (e) { if (e.target === this) { cancelPerm(); } });
 
       document.getElementById('users-search').addEventListener('input', function () { state.q = this.value; state.page = 1; render(); });
       document.getElementById('users-role-filter').addEventListener('change', function () { state.role = this.value; state.page = 1; render(); });
-      document.getElementById('users-status-filter').addEventListener('change', function () { state.status = this.value; state.page = 1; render(); });
+      document.getElementById('users-reset').addEventListener('click', clearFilters);
+      document.getElementById('users-status-filter').addEventListener('click', function (event) {
+        var button = event.target.closest('[data-scope]');
+        if (!button) return;
+        state.status = button.dataset.scope;
+        state.page = 1;
+        render();
+      });
       document.getElementById('users-pager').addEventListener('click', function (e) {
         var btn = e.target.closest('.page-btn');
         if (!btn || btn.disabled) return;
@@ -1325,22 +1462,49 @@
         else { state.page = parseInt(p, 10); }
         render();
       });
+      ['reset', 'delete'].forEach(function (action) {
+        document.getElementById('user-details-' + action).addEventListener('click', function () {
+          var u = userById(detailUserId);
+          if (!u || (action === 'delete' && u.role === 'admin')) return;
+          closeModal('modal-user-details');
+          if (action === 'reset') openResetModal(u);
+          else openDeleteModal(u);
+        });
+      });
+      document.getElementById('user-details-remind').addEventListener('click', function () {
+        var u = userById(detailUserId);
+        if (!u) return;
+        var button = this;
+        button.disabled = true;
+        window.ScrcpyGateApi.configured('users.password-reminder', { params: { id: u.id }, method: 'POST' })
+          .then(function () {
+            u.passwordReminderPending = true;
+            var status = document.getElementById('user-password-reminder-state');
+            if (status) status.textContent = u.mustChangePassword ? '强制修改密码' : '待下次登录提醒';
+            showToast('已安排下次登录时提醒修改密码', 'success');
+          }).catch(function (error) { showToast(apiError(error), 'error'); })
+          .finally(function () { button.disabled = false; });
+      });
+      document.getElementById('user-details-body').addEventListener('toggle', function (e) {
+        if (e.target.matches('[data-login-history]') && e.target.open) loadLoginHistory(e.target);
+      }, true);
       document.getElementById('users-tbody').addEventListener('click', function (e) {
         var cf = e.target.closest('#clear-filters');
         if (cf) { clearFilters(); return; }
         var btn = e.target.closest('[data-act]');
-        if (!btn || btn.disabled) return;
-        var row = btn.closest('.user-row');
+        if (btn && btn.disabled) return;
+        var row = e.target.closest('.user-row');
         if (!row) return;
         var u = userById(row.getAttribute('data-id'));
         if (!u) return;
-        var act = btn.getAttribute('data-act');
-        if (act === 'edit') { openEditModal(u); }
+        var act = btn ? btn.getAttribute('data-act') : 'details';
+        if (act === 'details') { openUserDetails(u); }
+        else if (act === 'edit') { openEditModal(u); }
         else if (act === 'reset') { openResetModal(u); }
-        else if (act === 'perm') { openPermDrawer(u); }
+        else if (act === 'perm') { openEditModal(u); }
         else if (act === 'del') { openDeleteModal(u); }
       });
-      document.getElementById('perm-body').addEventListener('click', function (e) {
+      document.getElementById('edit-form').addEventListener('click', function (e) {
         var rd = e.target.closest('[data-remove-dev]');
         if (rd) { removeDevice(rd.getAttribute('data-remove-dev')); return; }
         var rc = e.target.closest('[data-remove-cfg]');

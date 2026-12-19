@@ -1,7 +1,7 @@
 # Contributing to ScrcpyGate
 
 For installation and a local development server, follow the
-[README](README.md#development-uvicorn). For security reports, use
+[deployment guide](docs/deployment/guide.md#development-uvicorn). For security reports, use
 [SECURITY.md](SECURITY.md) instead of a public issue.
 
 ## Development environment

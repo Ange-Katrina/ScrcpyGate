@@ -16,11 +16,16 @@ from typing import Any
 # "checkUpdate" -> "check Update".
 _WORD_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _WORD_SPLIT = re.compile(r"[^0-9a-z]+")
+_NON_ALNUM = re.compile(r"[\W_]+")
 
 
 def compact_text(value: object) -> str:
     """Case-folded text without separators, matching ``alas_visibility._compact``."""
-    return "".join(char.lower() for char in str(value or "") if char.isalnum())
+    text = str(value or "")
+    if text.isascii():
+        return text.lower() if text.isalnum() else _NON_ALNUM.sub("", text).lower()
+    # Keep character-level casing (including Greek final sigma).
+    return "".join(char.lower() for char in text if char.isalnum())
 
 
 def marker_matches_words(value: object, marker: str) -> bool:
@@ -34,21 +39,35 @@ def marker_matches_words(value: object, marker: str) -> bool:
     ``Remote Control``, ``alas.config_list``) still match.  CJK markers keep plain
     substring semantics because Chinese text has no word separators.
     """
-    if not marker:
-        return False
+    return matches_any_word(value, (marker,))
+
+
+def matches_any_word(value: object, markers: Iterable[str]) -> bool:
+    """Tokenize a route once for the entire normalized marker list."""
     text = str(value or "")
-    if not marker.isascii():
-        return marker in compact_text(text)
-    words = _WORD_BOUNDARY.sub(" ", text).lower()
-    tokens = [token for token in _WORD_SPLIT.split(words) if token]
-    for start in range(len(tokens)):
-        joined = ""
-        for token in tokens[start:]:
-            joined += token
+    tokens = compact = None
+    for marker in markers:
+        if not marker:
+            continue
+        if not marker.isascii():
+            if compact is None:
+                compact = compact_text(text)
+            if marker in compact:
+                return True
+            continue
+        if tokens is None:
+            words = _WORD_BOUNDARY.sub(" ", text).lower()
+            tokens = [word for word in _WORD_SPLIT.split(words) if word]
+        for start, token in enumerate(tokens):
+            if not marker.startswith(token):
+                continue
+            joined = token
+            end = start + 1
+            while len(joined) < len(marker) and end < len(tokens):
+                joined += tokens[end]
+                end += 1
             if joined == marker:
                 return True
-            if len(joined) >= len(marker):
-                break
     return False
 
 
@@ -59,13 +78,18 @@ def text_has_word_marker(text: object, markers: Iterable[str]) -> bool:
     ``alas.config_list``, ``settings.admin``) keep working.
     """
     compact_markers = tuple(compact_text(marker) for marker in markers if str(marker or "").strip())
-    return any(marker_matches_words(text, marker) for marker in compact_markers)
+    return matches_any_word(text, compact_markers)
+
+
+def action_tokens(text: object) -> set[str]:
+    raw = str(text or "")
+    if raw.isascii():
+        return set(_NON_ALNUM.sub(" ", raw).lower().split())
+    return set("".join(char.lower() if char.isalnum() else " " for char in raw).split())
 
 
 def text_has_marker(text: object, markers: Iterable[str]) -> bool:
-    normalized = "".join(char.lower() if char.isalnum() else " " for char in str(text or ""))
-    tokens = {token for token in normalized.split() if token}
-    return any(marker in tokens for marker in markers)
+    return not action_tokens(text).isdisjoint(markers)
 
 
 def query_contains_action(query: dict, markers: tuple[str, ...], config_keys: Iterable[str]) -> bool:

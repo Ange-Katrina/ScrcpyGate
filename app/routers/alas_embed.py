@@ -173,8 +173,8 @@ def _denied_proxy_response(request: Request, user: dict, binding: dict | None, d
 async def _require_alas_proxy_enabled(request: Request, user: dict, binding: dict | None, path: str) -> dict:
     """Return ALAS settings or fail closed while the Runtime is unusable."""
     settings = await asyncio.to_thread(alas.public_settings)
-    raw_enabled = await asyncio.to_thread(storage.get_setting, "alas_enabled", "false")
-    if not settings.get("enabled") or str(raw_enabled).strip().lower() not in ("1", "true", "yes", "on"):
+    # public_settings reads alas_enabled and base_url in one database snapshot.
+    if not settings.get("enabled"):
         log_alas_embed_denied(user, binding, "http", path or "/", "disabled")
         audit_request(
             request,
@@ -353,8 +353,6 @@ async def alas_embed_proxy(request: Request, path: str = ""):
         config_name=requested_config,
         device_id=device_id,
     )
-    if not binding and user.get("role") != "admin" and device_id is None:
-        binding = await asyncio.to_thread(alas_binding_for_user, user)
     readonly_static_request = embed_policy.is_readonly_static_request(request.method, path)
     missing_device_context = bool(
         user.get("role") != "admin"
@@ -384,7 +382,7 @@ async def alas_embed_proxy(request: Request, path: str = ""):
         gateway_config = gateway_record.config_name if gateway_record else ""
         decision = replace(
             decision,
-            config_name=gateway_config or decision.config_name,
+            config_name=gateway_config or decision.config_name or (binding["config_name"] if requested_config and binding else ""),
             device_context=storage.public_device_id(device_id) if device_id else "",
             gateway_context=gateway_record.context_id if gateway_record else "",
             pin_config=bool(gateway_config),
@@ -512,8 +510,6 @@ async def alas_embed_websocket(websocket: WebSocket, path: str = ""):
         config_name=requested_config,
         device_id=device_id,
     )
-    if not binding and user.get("role") != "admin" and device_id is None:
-        binding = await asyncio.to_thread(alas_binding_for_user, user)
     missing_device_context = bool(
         user.get("role") != "admin"
         and binding
@@ -565,9 +561,8 @@ async def alas_embed_websocket(websocket: WebSocket, path: str = ""):
         await websocket.close(code=1008)
         return
     settings = await asyncio.to_thread(alas.public_settings)
-    raw_enabled = await asyncio.to_thread(storage.get_setting, "alas_enabled", "false")
     raw_base_url = await asyncio.to_thread(storage.get_setting, "alas_base_url", "")
-    if not settings.get("enabled") or str(raw_enabled).strip().lower() not in ("1", "true", "yes", "on"):
+    if not settings.get("enabled"):
         log_alas_websocket_close(connection_id, user, "disabled", 1011, phase="configuration")
         await audit_websocket_event(
             websocket,
@@ -603,8 +598,7 @@ async def alas_embed_websocket(websocket: WebSocket, path: str = ""):
             return None
 
         def resolve_current_binding():
-            if device_id and not storage.user_can(user.get("username", ""), device_id, "view"):
-                return None
+            # alas_binding_for_user verifies the bound device's current view grant.
             return alas_binding_for_user(
                 user,
                 allow_admin_global=user.get("role") == "admin",

@@ -1,6 +1,9 @@
 # 宿主网络变体：容器直接使用宿主的网络栈，没有 ports: 映射。
 #
-#   docker compose -f compose.host.yaml up -d --build
+#   docker compose -f compose.host.yaml up -d --pull always
+#
+# For an explicit source build, use compose.build.yaml as the base and add the
+# host-network overrides in a separate operator-managed Compose file.
 #
 # 什么时候用它：
 #   * 想让容器复用宿主已有的 adb server（宿主 `adb devices` 能看到 USB 直连的手机），
@@ -27,5 +30,7 @@ services:
     environment:
       WEB_SCRCPY_BIND: ${WEB_SCRCPY_BIND:-0.0.0.0}
       WEB_SCRCPY_PORT: ${WEB_SCRCPY_PORT:-5000}
+      WEB_SCRCPY_INTERNAL_BIND: ${WEB_SCRCPY_BIND:-0.0.0.0}
+      WEB_SCRCPY_INTERNAL_PORT: ${WEB_SCRCPY_PORT:-5000}
       # ADB_SERVER_SOCKET 从 compose.yaml 继承（默认空；宿主网络下填
       # tcp:127.0.0.1:5037 就会复用宿主的 adb server）。

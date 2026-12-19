@@ -1,29 +1,26 @@
 import asyncio
 import logging
-import os
 import socket
 import time
 from typing import Any
 
 from adb_manager import ADBManager
 
-from . import storage
+from . import codec_probe, storage
+from .config import env_bool as _read_env_bool
+from .config import env_int as _read_env_int
+from . import runtime_settings as rt
+from .config_defaults import DEFAULTS
 
 log = logging.getLogger("webscrcpy.adb")
 
 
 def _env_bool(name: str, default: bool) -> bool:
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    return raw.strip().lower() in ("1", "true", "yes", "on")
+    return rt.get(name, _read_env_bool(name, default))
 
 
 def _env_int(name: str, default: int) -> int:
-    try:
-        return int(os.environ.get(name, str(default)) or default)
-    except Exception:
-        return default
+    return rt.get(name, _read_env_int(name, default))
 
 
 def _bool_value(value: Any, default: bool = True) -> bool:
@@ -83,27 +80,49 @@ def adb_tcp_endpoint(address: str) -> tuple[str, int] | None:
 
 class AdbDeviceMonitor:
     def __init__(self) -> None:
-        # ADB_AUTOCONNECT only gates the `adb connect` fallback. The heartbeat
-        # (TCP probe + `adb get-state`) always runs so the UI status stays fresh.
-        self.autoconnect = _env_bool("ADB_AUTOCONNECT", True)
-        self.interval = max(3, _env_int("ADB_HEARTBEAT_INTERVAL", 15))
-        # One synchronous pass during startup initialises the status cache so the
-        # first page load already shows real device state. Bounded so a slow or
-        # offline device cannot hold the service startup hostage (0 disables).
-        self.startup_probe_timeout = max(0.0, float(_env_int("ADB_STARTUP_PROBE_TIMEOUT", 10)))
-        self.connect_timeout = max(2, _env_int("ADB_CONNECT_TIMEOUT", 8))
-        self.reconnect_backoff = max(1, _env_int("ADB_RECONNECT_BACKOFF", 5))
-        self.concurrency = max(1, min(32, _env_int("ADB_HEARTBEAT_CONCURRENCY", 4)))
-        # 跟随设备转屏：scrcpy 起流时把采集方向锁定在那一刻，之后设备自己转了方向不会
-        # 自动改变画面。这里按更短的周期读一次「正在投屏的设备」的显示方向，变了就重启
-        # 一次采集（约 0.7s，观看端会拿到补发的关键帧）。0 表示关闭这个跟随。
-        self.rotation_interval = max(0, _env_int("ADB_ROTATION_POLL_INTERVAL", 3))
         self._task: asyncio.Task | None = None
         self._device_locks: dict[str, asyncio.Lock] = {}
         self._statuses: dict[str, dict[str, Any]] = {}
         self._generations: dict[str, int] = {}
         self._retired_devices: set[str] = set()
         self._operation_counts: dict[str, int] = {}
+        self._settings_changed = asyncio.Event()
+        self.refresh_settings()
+
+    def refresh_settings(self):
+        # ADB_AUTOCONNECT only gates the `adb connect` fallback. The heartbeat
+        # (TCP probe + `adb get-state`) always runs so the UI status stays fresh.
+        self.codec_probe = _env_bool("SCRCPY_CODEC_PROBE", DEFAULTS["SCRCPY_CODEC_PROBE"])
+        self.autoconnect = _env_bool("ADB_AUTOCONNECT", DEFAULTS["ADB_AUTOCONNECT"])
+        self.interval = max(3, _env_int("ADB_HEARTBEAT_INTERVAL", DEFAULTS["ADB_HEARTBEAT_INTERVAL"]))
+        # One synchronous pass during startup initialises the status cache so the
+        # first page load already shows real device state. Bounded so a slow or
+        # offline device cannot hold the service startup hostage (0 disables).
+        self.startup_probe_timeout = max(
+            0.0,
+            float(_env_int("ADB_STARTUP_PROBE_TIMEOUT", DEFAULTS["ADB_STARTUP_PROBE_TIMEOUT"])),
+        )
+        self.connect_timeout = max(2, _env_int("ADB_CONNECT_TIMEOUT", DEFAULTS["ADB_CONNECT_TIMEOUT"]))
+        self.reconnect_backoff = max(
+            1,
+            _env_int("ADB_RECONNECT_BACKOFF", DEFAULTS["ADB_RECONNECT_BACKOFF"]),
+        )
+        self.concurrency = max(
+            1,
+            min(32, _env_int("ADB_HEARTBEAT_CONCURRENCY", DEFAULTS["ADB_HEARTBEAT_CONCURRENCY"])),
+        )
+        # scrcpy 3.1 follows display rotation without restarting its transport.
+        # Old deployments already set POLL_INTERVAL=3: require a separate opt-in
+        # so upgrading them also removes the redundant capture restart.
+        self.rotation_interval = (
+            max(0, _env_int("ADB_ROTATION_POLL_INTERVAL", DEFAULTS["ADB_ROTATION_POLL_INTERVAL"]))
+            if _env_bool("ADB_ROTATION_RESTART_FALLBACK", DEFAULTS["ADB_ROTATION_RESTART_FALLBACK"]) else 0
+        )
+
+        self._settings_changed.set()
+        for status in self._statuses.values():
+            status.pop("codec_checked_at", None)
+            status.pop("codec", None)
 
     async def start(self) -> None:
         if self._task:
@@ -123,6 +142,7 @@ class AdbDeviceMonitor:
                 log.warning("ADB_STARTUP_PROBE_TIMEOUT timeout=%s", self.startup_probe_timeout)
             except Exception:
                 log.exception("ADB_STARTUP_PROBE_FAILED")
+        self._settings_changed.clear()
         self._task = asyncio.create_task(self._run(), name="adb-device-monitor")
 
     async def stop(self) -> None:
@@ -189,7 +209,7 @@ class AdbDeviceMonitor:
             return self._default_status(device_id)
         return await self.ensure_connected(dict(device), force=True)
 
-    async def ensure_connected(self, device: dict[str, Any], force: bool = False) -> dict[str, Any]:
+    async def ensure_connected(self, device: dict[str, Any], force: bool = False, *, capture: bool = False) -> dict[str, Any]:
         device_id = str(device.get("id") or "").strip()
         address = str(device.get("address") or device_id).strip()
         if not device_id:
@@ -211,25 +231,41 @@ class AdbDeviceMonitor:
                 current = self._statuses.get(device_id) or {}
                 if (
                     not force
+                    and current.get("address") == address
+                    and not (capture and self.codec_probe and not current.get("codec_checked_at"))
                     and current.get("state") == "online"
                     and _now() - int(current.get("last_checked_at") or 0) < self.reconnect_backoff
                 ):
                     return dict(current)
 
-                if force or current.get("state") != "online":
+                # Keep the last completed probe visible during periodic retries.
+                if not current.get("last_checked_at") or current.get("state") == "disabled":
                     self._set_status(device_id, "checking", ok=False, detail="checking network and adb state")
                 try:
                     result = await asyncio.to_thread(self._probe, device_id, address)
                 except Exception as exc:
                     log.exception("ADB_PROBE_ERROR device=%s", device_id)
-                    result = {"ok": False, "state": "unknown", "detail": str(exc)}
+                    result = {"ok": False, "state": "check-fail", "detail": str(exc)}
+                # With ADB_AUTOCONNECT off, keep passive monitoring read-only.
+                codec = None
+                checked = 0
+                if result["ok"] and self.codec_probe and (self.autoconnect or capture or force):
+                    if current.get("address") == address and current.get("ok"):
+                        codec = current.get("codec")
+                        checked = current.get("codec_checked_at", 0)
+                    if force or _now() - checked >= (rt.get("cache_seconds", codec_probe.CACHE_SECONDS) if codec else rt.get("retry_seconds", 300)):
+                        codec = await asyncio.to_thread(codec_probe.discover, device_id, address, force)
+                        checked = _now()
+                elif result["ok"] and current.get("address") == address:
+                    codec = current.get("codec")
+                    checked = current.get("codec_checked_at", 0)
                 if (
                     device_id in self._retired_devices
                     or generation != self._generations.get(device_id, 0)
                     or not await asyncio.to_thread(storage.get_device, device_id)
                 ):
                     return self._default_status(device_id)
-                return self._set_status(
+                status = self._set_status(
                     device_id,
                     result["state"],
                     ok=result["ok"],
@@ -237,6 +273,18 @@ class AdbDeviceMonitor:
                     address=address,
                     latency_ms=result.get("latency_ms"),
                 )
+                if checked and self.codec_probe:
+                    status.update(codec=codec, codec_checked_at=checked)
+                    self._statuses[device_id] = dict(status)
+                if current.get("state") == "online" and status.get("state") in ("offline", "unauthorized"):
+                    try:
+                        from .services.push_service import queue_device_offline
+
+                        await asyncio.to_thread(queue_device_offline, device_id, str(device.get("name") or device_id),
+                                                int(current.get("last_checked_at") or _now()))
+                    except Exception as exc:
+                        log.warning("PUSH_DEVICE_EVENT_FAILED error_type=%s", type(exc).__name__)
+                return status
         finally:
             self._end_operation(device_id, lock)
 
@@ -252,7 +300,6 @@ class AdbDeviceMonitor:
 
     async def _run(self) -> None:
         last_full_pass = 0.0
-        poll = self.rotation_interval if self.rotation_interval > 0 else self.interval
         while True:
             try:
                 now = time.monotonic()
@@ -264,18 +311,21 @@ class AdbDeviceMonitor:
             except Exception as exc:
                 # Keep the monitor alive; individual failures are reflected on next pass.
                 log.exception("ADB_MONITOR_ERROR error=%s", exc)
-            await asyncio.sleep(poll)
+            try:
+                poll = min(self.rotation_interval or self.interval, self.interval)
+                await asyncio.wait_for(self._settings_changed.wait(), timeout=poll)
+                self._settings_changed.clear()
+                last_full_pass = 0.0
+            except asyncio.TimeoutError:
+                pass
 
     async def sync_display_rotation(self) -> dict[str, Any]:
-        """重启「设备自己转了方向」的采集，让画面跟着设备转。
-
-        scrcpy 在起流时确定采集方向（3.x 的 capture orientation 默认锁在起始方向），
-        之后设备转屏不会改变已经跑着的编码器。这里拿会话里记录的「起流时方向」当基线，
-        读到当前方向不同就重启该设备的采集 —— 观看端由既有重启路径补发关键帧。
-        """
+        """Opt-in workaround for devices whose encoder cannot follow rotation."""
         from .mirror_manager import manager
 
         result: dict[str, Any] = {"checked": 0, "rotated": [], "failed": []}
+        if self.rotation_interval <= 0:
+            return result
         try:
             sessions = await manager.snapshot()
         except Exception:

@@ -8,9 +8,10 @@ import logging
 
 from fastapi import APIRouter, HTTPException, Request
 
-from .. import alas, alas_visibility, i18n, security, storage
-from ..booleans import InvalidBooleanValue
-from ..http_helpers import parse_body, parse_bool, public_error_detail
+from .. import alas, alas_gateway, alas_visibility, i18n, runtime_setup, security, storage
+from ..account_access import account_connections
+from ..booleans import InvalidBooleanValue, parse_bool_strict
+from ..http_helpers import parse_body, public_error_detail
 from ..runtime import runtime_for
 from ..services.alas_service import (
     admin_alas_payload,
@@ -24,6 +25,7 @@ from ..services.alas_service import (
 from ..services.audit_service import audit_request
 from ..services.mirror_service import resolve_device_or_404
 from ..services.notification_service import notify_permission_changed
+from ..services.alas_push import apply_to_binding, clear_unbound_configs
 
 log = logging.getLogger("webscrcpy.main")
 router = APIRouter()
@@ -47,7 +49,39 @@ async def admin_alas(request: Request):
     security.require_admin(request)
     config_name = request.query_params.get("config")
     # 传入 runtime：Runtime 状态与配置目录走短 TTL 缓存 + 并发查询（管理页最慢的一条路径）。
-    return await asyncio.to_thread(admin_alas_payload, config_name, runtime_for(request))
+    runtime = runtime_for(request)
+    if request.query_params.get("refresh") == "1":
+        clear_alas_status_cache(runtime)
+        return await asyncio.to_thread(admin_alas_payload, config_name, None)
+    return await asyncio.to_thread(admin_alas_payload, config_name, runtime)
+
+
+@router.get("/api/admin/alas/setup")
+async def admin_setup_state(request: Request):
+    security.require_admin(request)
+    return {"initial": await asyncio.to_thread(runtime_setup.initial)}
+
+
+@router.post("/api/admin/alas/setup")
+async def admin_setup_action(request: Request):
+    security.verify_csrf(request)
+    admin = security.require_admin(request)
+    data = await parse_body(request)
+    action = data.get("action")
+    if action == "skip":
+        await asyncio.to_thread(storage.set_setting, "alas_setup_skipped", "true")
+        result = {"state": "skipped"}
+    elif action == "connect":
+        result = await asyncio.to_thread(runtime_setup.connect, data.get("url"), data.get("token"), replace=True)
+    elif action in ("detect", "install", "start", "link"):
+        result = await asyncio.to_thread(runtime_setup.request_host, action, data.get("ticket"))
+    else:
+        raise HTTPException(status_code=400, detail="Unknown setup action")
+    if result.get("state") == "connected":
+        clear_alas_status_cache(runtime_for(request))
+    audit_request(request, admin, "alas_setup", target_type="system_settings", target_id="alas",
+                  metadata={"action": action, "state": result["state"]})
+    return result
 
 
 @router.put("/api/admin/alas")
@@ -281,7 +315,15 @@ async def admin_set_alas_permission(request: Request):
     security.verify_csrf(request)
     admin = security.require_admin(request)
     payload = await parse_body(request)
-    return await asyncio.to_thread(_set_alas_permission_sync, request, admin, payload)
+    username = str(payload.get("username") or "").strip()
+    previous = await asyncio.to_thread(storage.list_user_alas_bindings, username) if username else []
+    try:
+        return await asyncio.to_thread(_set_alas_permission_sync, request, admin, payload)
+    finally:
+        # Reclaim live viewers even if a post-commit notification failed.
+        for device_id in {row["device_id"] for row in previous if row.get("device_id")}:
+            if not await asyncio.to_thread(storage.user_can, username, device_id, "view"):
+                await account_connections.close_device_connections(username, device_id)
 
 
 def _set_alas_permission_sync(request: Request, admin: dict, payload: dict):
@@ -291,7 +333,13 @@ def _set_alas_permission_sync(request: Request, admin: dict, payload: dict):
     device_context_submitted = "device_id" in payload
     requested_device_ref = str(payload.get("device_id") or "").strip()
     device_id = resolve_device_or_404(requested_device_ref) if requested_device_ref else None
-    enabled = parse_bool(payload.get("enabled"), bool(config_name))
+    try:
+        for key in ("enabled", "delete_all", "can_run", "can_edit", "grant_view", "is_default", "confirm_move"):
+            if key in payload and not (key == "is_default" and payload[key] is None):
+                payload[key] = parse_bool_strict(payload[key])
+    except InvalidBooleanValue:
+        raise HTTPException(status_code=400, detail=i18n.translate("server.error.invalid_setting_value")) from None
+    enabled = payload.get("enabled", bool(config_name))
     if not storage.get_user(username):
         raise HTTPException(status_code=400, detail=i18n.translate("server.error.invalid_username"))
     if config_name:
@@ -300,15 +348,18 @@ def _set_alas_permission_sync(request: Request, admin: dict, payload: dict):
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=i18n.translate("server.error.invalid_alas_config_name")) from exc
     if not enabled:
-        delete_all = parse_bool(payload.get("delete_all"), False)
+        delete_all = payload.get("delete_all") is True
         if config_name:
             storage.delete_user_alas_binding(username, config_name)
             detail = f"{username}:{config_name}"
+            removed_names = [config_name]
         elif delete_all:
+            removed_names = [row["config_name"] for row in storage.list_user_alas_bindings(username)]
             storage.delete_user_alas_config(username)
             detail = username
         else:
             raise HTTPException(status_code=400, detail=i18n.translate("server.error.alas_config_name_required"))
+        alas_gateway.revoke_user_contexts(username)
         audit_request(
             request,
             admin,
@@ -326,26 +377,23 @@ def _set_alas_permission_sync(request: Request, admin: dict, payload: dict):
             detail=config_name or "全部配置",
             revoked=True,
         )
-        return {"ok": True, **admin_alas_permissions_payload()}
+        push_cleanup = clear_unbound_configs(removed_names)
+        return {"ok": True, "push_cleanup": push_cleanup, **admin_alas_permissions_payload()}
     if not config_name:
         raise HTTPException(status_code=400, detail=i18n.translate("server.error.alas_config_name_required"))
-    can_run = parse_bool(payload.get("can_run"), True)
-    can_edit = parse_bool(payload.get("can_edit"), False)
-    grant_view = parse_bool(payload.get("grant_view"), False)
-    raw_default = payload.get("is_default")
-    is_default = None if raw_default is None else parse_bool(raw_default, False)
+    can_run = payload.get("can_run") is True
+    can_edit = payload.get("can_edit") is True
+    grant_view = payload.get("grant_view") is True
+    is_default = payload.get("is_default")
     selected_device_id = device_id
     # 「把配置改绑到另一台设备」是移动而不是新增：前端文案承诺不会静默覆盖，
     # 所以没有显式确认时先用 409 把当前/目标设备报回去，由界面二次确认。
-    try:
-        existing_binding = storage.get_user_alas_binding(username, config_name)
-    except Exception:
-        existing_binding = None
+    existing_binding = storage.get_user_alas_binding(username, config_name)
     if device_context_submitted and existing_binding:
         current_device_id = str(existing_binding.get("device_id") or "").strip()
         target_device_id = str(device_id or "").strip()
         if current_device_id and target_device_id and current_device_id != target_device_id:
-            if not parse_bool(payload.get("confirm_move"), False):
+            if payload.get("confirm_move") is not True:
                 # 提示里用设备名而不是内部 id：管理员看到的是设备列表里的名字。
                 def _device_label(device_ref: str) -> str:
                     row = storage.get_device(device_ref)
@@ -410,12 +458,13 @@ def _set_alas_permission_sync(request: Request, admin: dict, payload: dict):
                     can_edit,
                     selected_device_id,
                 )
-    except storage.AlasConfigOwnershipError as exc:
-        detail = i18n.translate("server.error.alas_config_owned", config=exc.config_name, owner=exc.owner)
+    except storage.AlasConfigDeviceConflict as exc:
+        detail = i18n.translate("server.error.alas_config_device_conflict", config=exc.config_name)
         raise HTTPException(status_code=409, detail=detail) from exc
     except ValueError as exc:
         status_code = 409 if str(exc) == "device_view_permission_required" else 400
         raise HTTPException(status_code=status_code, detail=public_error_detail(exc)) from exc
+    alas_gateway.revoke_user_contexts(username)
     audit_request(
         request,
         admin,
@@ -438,7 +487,12 @@ def _set_alas_permission_sync(request: Request, admin: dict, payload: dict):
         detail=f"{config_name}（{'可运行' if can_run else '不可运行'}{'，可编辑' if can_edit else ''}）",
         revoked=not can_run and not can_edit,
     )
-    return {"ok": True, **admin_alas_permissions_payload()}
+    try:
+        push_setup = apply_to_binding(username, config_name)
+    except Exception as exc:
+        log.warning("ALAS_PUSH_SETUP_FAILED error_type=%s", type(exc).__name__)
+        push_setup = {"status": "error", "reason": "setup_failed"}
+    return {"ok": True, "push_setup": push_setup, **admin_alas_permissions_payload()}
 
 def feature_payload(groups: list[dict]) -> dict:
     """固定目录 + 启停状态的分组视图。"""

@@ -29,7 +29,7 @@ been tested. See [CI/CD](docs/deployment/ci-cd.md) for the validation boundary.
 ## Deployment expectations
 
 Keep ADB on a trusted network and put public HTTP/WebSocket access behind TLS
-and the access controls described in the [README](README.md#security-model).
+and the access controls described in the [deployment guide](docs/deployment/guide.md#security-model).
 Keep credentials and runtime state out of Git, issue reports, and build artifacts.
 If a credential is exposed, revoke or rotate it at its issuer; deleting a file
 or repository does not invalidate the credential.

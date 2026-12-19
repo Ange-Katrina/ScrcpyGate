@@ -1,8 +1,6 @@
 import asyncio
 import ipaddress
 import logging
-import os
-import queue
 import secrets
 import threading
 import time
@@ -12,6 +10,10 @@ from fastapi import HTTPException, Request, WebSocket
 
 from . import alas_gateway, i18n, storage
 from .booleans import InvalidBooleanValue, parse_bool_strict
+from .config import env_bool as _read_env_bool
+from .config import env_int as _read_env_int
+from .config import env_str as _read_env_str
+from .config_defaults import DEFAULTS
 
 SESSION_COOKIE = "wsid"
 # 会触发「来源边界校验」的转发类头。`forwarded`（RFC 7239）**不参与来源判定**
@@ -32,18 +34,11 @@ MAX_PENDING_AUDIT_EVENTS = 32
 
 
 def env_bool(name: str, default: bool = False) -> bool:
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    return raw.strip().lower() in ("1", "true", "yes", "on")
+    return _read_env_bool(name, default)
 
 
 def env_int(name: str, default: int, minimum: int = 0, maximum: int = 86400) -> int:
-    try:
-        value = int(os.environ.get(name, str(default)) or default)
-    except Exception:
-        value = default
-    return max(minimum, min(value, maximum))
+    return _read_env_int(name, default, minimum=minimum, maximum=maximum)
 
 
 @lru_cache(maxsize=64)
@@ -58,7 +53,7 @@ def _public_base_url_from_raw(raw: str):
 
 
 def public_base_url():
-    return _public_base_url_from_raw(os.environ.get("PUBLIC_BASE_URL", ""))
+    return _public_base_url_from_raw(_read_env_str("PUBLIC_BASE_URL", DEFAULTS["PUBLIC_BASE_URL"]))
 
 
 def host_from_header(value: str | None) -> str:
@@ -101,8 +96,8 @@ def _allowed_hosts_from_raw(allowed_hosts_raw: str, public_base_raw: str) -> fro
 
 def allowed_hosts() -> frozenset[str]:
     hosts = set(_allowed_hosts_from_raw(
-        os.environ.get("ALLOWED_HOSTS", ""),
-        os.environ.get("PUBLIC_BASE_URL", ""),
+        _read_env_str("ALLOWED_HOSTS", DEFAULTS["ALLOWED_HOSTS"]),
+        _read_env_str("PUBLIC_BASE_URL", DEFAULTS["PUBLIC_BASE_URL"]),
     ))
     origin = alas_gateway.configured_origin()
     if origin:
@@ -128,8 +123,8 @@ def _allowed_origins_from_raw(allowed_origins_raw: str, public_base_raw: str) ->
 
 def allowed_origins() -> frozenset[str]:
     origins = set(_allowed_origins_from_raw(
-        os.environ.get("ALLOWED_ORIGINS", ""),
-        os.environ.get("PUBLIC_BASE_URL", ""),
+        _read_env_str("ALLOWED_ORIGINS", DEFAULTS["ALLOWED_ORIGINS"]),
+        _read_env_str("PUBLIC_BASE_URL", DEFAULTS["PUBLIC_BASE_URL"]),
     ))
     origin = alas_gateway.configured_origin()
     if origin:
@@ -142,7 +137,7 @@ def connection_origin(connection: Request | WebSocket) -> str:
     headers = connection.headers
     remote = connection.client.host if connection.client else ""
     scheme = getattr(connection.url, "scheme", "http")
-    if env_bool("TRUST_PROXY", False) and is_trusted_proxy(remote):
+    if env_bool("TRUST_PROXY", DEFAULTS["TRUST_PROXY"]) and is_trusted_proxy(remote):
         forwarded = headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
         if forwarded in {"http", "https", "ws", "wss"}:
             scheme = forwarded.replace("ws", "http", 1)
@@ -189,7 +184,7 @@ def origin_allowed(origin: str | None, request_host_url: str | None = None) -> b
     if origin is None or not str(origin).strip():
         return True
     if str(origin).strip().lower() == "null":
-        return env_bool("ALLOW_NULL_ORIGIN", False)
+        return env_bool("ALLOW_NULL_ORIGIN", DEFAULTS["ALLOW_NULL_ORIGIN"])
     normalized = normalize_origin(origin)
     if not normalized:
         return False
@@ -214,7 +209,7 @@ def _trusted_proxy_nets_from_raw(raw_value: str) -> tuple:
 
 
 def trusted_proxy_nets() -> tuple:
-    return _trusted_proxy_nets_from_raw(os.environ.get("TRUSTED_PROXY_IPS", ""))
+    return _trusted_proxy_nets_from_raw(_read_env_str("TRUSTED_PROXY_IPS", DEFAULTS["TRUSTED_PROXY_IPS"]))
 
 
 def is_trusted_proxy(remote: str) -> bool:
@@ -237,7 +232,7 @@ def canonical_ip(value: object) -> str:
 
 def client_ip(request: Request) -> str:
     remote = request.client.host if request.client else ""
-    if env_bool("TRUST_PROXY", False) and is_trusted_proxy(remote):
+    if env_bool("TRUST_PROXY", DEFAULTS["TRUST_PROXY"]) and is_trusted_proxy(remote):
         # XFF 由代理追加：最左值客户端可伪造，必须从右向左跳过可信代理，取第一个不可信地址。
         forwarded_chain = [canonical_ip(item) for item in request.headers.get("x-forwarded-for", "").split(",")]
         for candidate in reversed(forwarded_chain):
@@ -273,6 +268,7 @@ def queue_audit_event(
     detail: str = "",
     metadata: dict | None = None,
     dedupe_key: str = "",
+    ts: int | None = None,
 ) -> bool:
     """Queue one bounded audit event for the HTTP middleware to persist safely."""
     try:
@@ -295,6 +291,7 @@ def queue_audit_event(
             actor_role = actor_role or str(user.get("role") or "")
     events.append(
         {
+            "ts": int(time.time()) if ts is None else ts,
             "username": username or "anonymous",
             "actor_role": actor_role or "unknown",
             "action": action,
@@ -362,7 +359,7 @@ def get_current_session(request: Request) -> dict | None:
     cached = getattr(state, "current_session_cache", _REQUEST_CACHE_MISS)
     if cached is not _REQUEST_CACHE_MISS:
         return cached
-    session = storage.get_session(request.cookies.get(SESSION_COOKIE))
+    session = storage.get_session(request.cookies.get(session_cookie_name()))
     state.current_session_cache = session
     return session
 
@@ -495,7 +492,7 @@ async def websocket_user(ws: WebSocket) -> dict | None:
 
 
 def websocket_session_id(ws: WebSocket) -> str:
-    return str(ws.cookies.get(SESSION_COOKIE) or "").strip()
+    return str(ws.cookies.get(session_cookie_name()) or "").strip()
 
 
 def websocket_session(ws: WebSocket) -> dict | None:
@@ -527,10 +524,16 @@ def proxy_headers_allowed(headers, remote: str, path: str) -> bool:
     has_proxy = any(headers.get(header) for header in PROXY_HEADERS)
     if not has_proxy:
         return True
-    if env_bool("TRUST_PROXY", False) and is_trusted_proxy(remote):
+    if env_bool("TRUST_PROXY", DEFAULTS["TRUST_PROXY"]) and is_trusted_proxy(remote):
         return True
     used = ",".join(header for header in PROXY_HEADERS if headers.get(header))
-    log.warning("PROXY_HEADER_REJECT path=%s remote=%s headers=%s trust_proxy=%s", path, remote, used, env_bool("TRUST_PROXY", False))
+    log.warning(
+        "PROXY_HEADER_REJECT path=%s remote=%s headers=%s trust_proxy=%s",
+        path,
+        remote,
+        used,
+        env_bool("TRUST_PROXY", DEFAULTS["TRUST_PROXY"]),
+    )
     return False
 
 
@@ -543,7 +546,7 @@ def websocket_origin_allowed(ws: WebSocket) -> bool:
     if host_from_header(host) not in allowed_hosts():
         return False
     if not origin:
-        return env_bool("ALLOW_MISSING_WEBSOCKET_ORIGIN", False)
+        return env_bool("ALLOW_MISSING_WEBSOCKET_ORIGIN", DEFAULTS["ALLOW_MISSING_WEBSOCKET_ORIGIN"])
     proto = ws.headers.get("x-forwarded-proto") or ws.url.scheme.replace("ws", "http", 1)
     if not origin_allowed(origin, f"{proto}://{host}"):
         return False
@@ -577,11 +580,13 @@ def websocket_access_decision(ws: WebSocket):
 
 
 def secure_cookie_enabled() -> bool:
-    configured = os.environ.get("SESSION_COOKIE_SECURE", "").strip()
-    if configured:
-        return configured.lower() in ("1", "true", "yes", "on")
+    configured = _read_env_str("SESSION_COOKIE_SECURE", DEFAULTS["SESSION_COOKIE_SECURE"])
     public = public_base_url()
-    return bool(public and public.scheme == "https")
+    return bool(public and public.scheme == "https") or configured.lower() in ("1", "true", "yes", "on")
+
+
+def session_cookie_name() -> str:
+    return "__Host-" + SESSION_COOKIE if secure_cookie_enabled() else SESSION_COOKIE
 
 
 # ---- 安全机制配置：管理后台设置覆盖环境变量默认值 ----
@@ -595,8 +600,6 @@ LOGIN_GUARD_FIELDS: dict[str, tuple[str, str, object, int, int, str]] = {
     "captcha_enabled": ("login_guard_captcha_enabled", "LOGIN_CAPTCHA_ENABLED", True, 0, 0, "bool"),
     "captcha_after_failures": ("login_guard_captcha_after_failures", "LOGIN_CAPTCHA_AFTER_FAILURES", 1, 1, 100, "int"),
     "lockout_threshold": ("login_guard_lockout_threshold", "LOGIN_RATE_LIMIT_MAX", 3, 1, 100, "int"),
-    # 下限沿用既有环境变量语义（窗口/封禁最小 10 秒）；管理后台的输入框以分钟呈现，
-    # 界面侧最低 1 分钟，接口仍接受 10 秒以上的值以免改变已部署配置的含义。
     "failure_window_seconds": ("login_guard_failure_window_seconds", "LOGIN_RATE_LIMIT_WINDOW_SECONDS", 900, 10, 86400, "int"),
     "lockout_seconds": ("login_guard_lockout_seconds", "LOGIN_LOCKOUT_SECONDS", 300, 10, 86400, "int"),
     "captcha_ttl_seconds": ("login_guard_captcha_ttl_seconds", "LOGIN_CAPTCHA_TTL_SECONDS", 120, 10, 3600, "int"),
@@ -650,8 +653,6 @@ def _load_login_guard_config() -> dict[str, object]:
                 config[name] = _settings_int(raw, int(default), int(minimum), int(maximum))
             else:
                 config[name] = env_int(env_name, int(default), int(minimum), int(maximum))
-    if not config["enabled"]:
-        config["captcha_enabled"] = False
     return config
 
 
@@ -676,8 +677,6 @@ def login_guard_defaults() -> dict[str, object]:
             defaults[name] = env_bool(env_name, bool(default))
         else:
             defaults[name] = env_int(env_name, int(default), int(minimum), int(maximum))
-    if not defaults["enabled"]:
-        defaults["captcha_enabled"] = False
     return defaults
 
 
@@ -712,14 +711,21 @@ def normalize_login_guard_config(payload: object, base: dict[str, object] | None
     # 递增步长不设限：超过「上限 - 首题」时阶梯一步到顶，这是合法配置。
     if int(config["captcha_bits_base"]) > int(config["captcha_bits_max"]):
         raise ValueError("invalid_login_guard_difficulty")
-    if not config["enabled"]:
-        config["captcha_enabled"] = False
+    if config["enabled"] and config["captcha_enabled"] and config["captcha_after_failures"] >= config["lockout_threshold"]:
+        raise ValueError("captcha_after_failures must be below lockout_threshold")
     return config
 
 
 def save_login_guard_config(payload: object) -> dict[str, object]:
-    config = normalize_login_guard_config(payload)
-    storage.set_settings({LOGIN_GUARD_FIELDS[name][0]: _config_storage_value(value) for name, value in config.items()})
+    if isinstance(payload, dict) and len(payload) == 1 and payload.get("reset") is True:
+        normalize_login_guard_config({}, base=login_guard_defaults())
+        storage.delete_settings(LOGIN_GUARD_SETTING_KEYS)
+    else:
+        config = normalize_login_guard_config(payload)
+        storage.set_settings({
+            LOGIN_GUARD_FIELDS[name][0]: _config_storage_value(config[name])
+            for name, value in payload.items() if value is not None
+        })
     return refresh_login_guard_config()
 
 
@@ -1004,21 +1010,15 @@ def clear_login_rate_limits() -> None:
 
 _LOGIN_GUARD_PERSISTENCE = False
 _LOGIN_GUARD_PERSIST_THREAD: threading.Thread | None = None
-_LOGIN_GUARD_PERSIST_QUEUE: "queue.Queue[None] | None" = None
+_PERSIST_PENDING = threading.Event()
+_PERSIST_STOP = threading.Event()
 
 
 def _persist_worker() -> None:
-    while True:
-        try:
-            _LOGIN_GUARD_PERSIST_QUEUE.get()
-        except Exception:  # pragma: no cover - queue teardown
-            return
-        # 合并同一批内多次变更，只写最终状态。
-        while not _LOGIN_GUARD_PERSIST_QUEUE.empty():
-            try:
-                _LOGIN_GUARD_PERSIST_QUEUE.get_nowait()
-            except Exception:
-                break
+    # An Event coalesces bursts into one snapshot without an unbounded drain loop.
+    while _PERSIST_PENDING.wait():
+        _PERSIST_PENDING.clear()
+        stopping = _PERSIST_STOP.is_set()
         try:
             with _LOGIN_RATE_LIMIT_LOCK:
                 failures = {key: list(entries) for key, entries in _LOGIN_FAILURES.items()}
@@ -1026,14 +1026,33 @@ def _persist_worker() -> None:
             storage.save_login_guard_state(failures, lockouts)
         except Exception:
             log.warning("LOGIN_GUARD_PERSIST_FAILED", exc_info=True)
+        if stopping:
+            return
 
 
 def _schedule_login_guard_persist() -> None:
-    global _LOGIN_GUARD_PERSIST_THREAD
-    if not _LOGIN_GUARD_PERSISTENCE or _LOGIN_GUARD_PERSIST_QUEUE is None:
+    if _LOGIN_GUARD_PERSISTENCE:
+        _PERSIST_PENDING.set()
+
+
+def stop_login_guard_persistence() -> None:
+    global _LOGIN_GUARD_PERSISTENCE, _LOGIN_GUARD_PERSIST_THREAD
+    thread = _LOGIN_GUARD_PERSIST_THREAD
+    if thread is None:
         return
-    if _LOGIN_GUARD_PERSIST_QUEUE.empty():
-        _LOGIN_GUARD_PERSIST_QUEUE.put(None)
+    _PERSIST_STOP.set()
+    _PERSIST_PENDING.set()
+    thread.join(timeout=5)
+    if thread.is_alive():
+        log.error("LOGIN_GUARD_STOP_TIMEOUT")
+        return
+    _LOGIN_GUARD_PERSIST_THREAD = None
+    _LOGIN_GUARD_PERSISTENCE = False
+    with _LOGIN_RATE_LIMIT_LOCK:
+        _LOGIN_FAILURES.clear()
+        _LOGIN_LOCKOUTS.clear()
+        _LOGIN_LOCKOUT_USERS.clear()
+        _LOGIN_STATE_RECENCY.clear()
 
 
 def enable_login_guard_persistence() -> None:
@@ -1042,7 +1061,8 @@ def enable_login_guard_persistence() -> None:
     if _LOGIN_GUARD_PERSISTENCE:
         return
     _LOGIN_GUARD_PERSISTENCE = True
-    _LOGIN_GUARD_PERSIST_QUEUE = queue.Queue()
+    _PERSIST_STOP.clear()
+    _PERSIST_PENDING.clear()
     try:
         loaded = storage.load_login_guard_state()
     except Exception:
@@ -1140,21 +1160,20 @@ def login_guard_snapshot() -> dict:
         "config": login_guard_config(),
         "defaults": login_guard_defaults(),
         "overridden": _login_guard_overridden_fields(),
+        "deployment_configured": any(_read_env_str(field[1]) for field in LOGIN_GUARD_FIELDS.values()),
         "persisted": _LOGIN_GUARD_PERSISTENCE,
     }
 
 
 def _login_guard_overridden_fields() -> list[str]:
-    """Fields whose stored value differs from the env/default value."""
+    """Stored fields override deployment settings even when values happen to match."""
     stored = {}
     try:
         stored = storage.get_settings(list(LOGIN_GUARD_SETTING_KEYS))
     except Exception:  # pragma: no cover - storage unavailable
         stored = {}
-    defaults = login_guard_defaults()
-    effective = login_guard_config()
     return [
         name
         for name in LOGIN_GUARD_FIELDS
-        if str(stored.get(LOGIN_GUARD_FIELDS[name][0]) or "").strip() and effective[name] != defaults[name]
+        if str(stored.get(LOGIN_GUARD_FIELDS[name][0]) or "").strip()
     ]

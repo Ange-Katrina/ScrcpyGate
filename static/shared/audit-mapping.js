@@ -6,9 +6,11 @@
   'use strict';
 
   var ACTION_TITLES = {
+    geo_database_import: '手动上传地区库',
+    geo_database_delete: '删除地区库',
     login: '登录', login_success: '登录成功', login_failed: '登录失败', login_rate_limited: '登录请求被限流', logout: '退出登录',
     user_created: '创建用户', user_updated: '更新用户', user_deleted: '删除用户', user_upsert: '保存用户', user_create: '创建用户', user_update: '更新用户', user_delete: '删除用户',
-    password_changed: '修改密码', password_change: '修改密码', permission_set: '更新设备权限', permission_granted: '授予设备权限', permission_revoked: '撤销设备权限', permission_updated: '更新设备权限',
+    password_changed: '修改密码', password_change: '修改密码', password_reminder_set: '安排改密提醒', password_reminder_dismissed: '跳过改密提醒', permission_set: '更新设备权限', permission_granted: '授予设备权限', permission_revoked: '撤销设备权限', permission_updated: '更新设备权限',
     permission_matrix_replace: '保存用户权限矩阵', device_upsert: '保存设备配置',
     device_created: '创建设备', device_updated: '更新设备', device_deleted: '删除设备', device_delete: '删除设备', device_create: '创建设备', device_update: '更新设备', device_adb_test: '检测 ADB 连接', adb_test: '检测 ADB 连接',
     device_adb_reconnect: '重连 ADB 设备', adb_reconnect: '重连 ADB 设备', mirror_start: '开始投屏', mirror_stop: '停止投屏', mirror_auto_stop: '自动停止投屏', mirror_idle_stop: '空闲自动停止投屏',
@@ -21,13 +23,15 @@
     alas_connection_check: '检测 ALAS 连接', alas_config_save: '保存 ALAS 配置',
     alas_embed_open: '打开 ALAS 页面', alas_embed_close: '关闭 ALAS 页面',
     alas_embed_error: 'ALAS 页面异常', alas_embed_denied: '拒绝访问 ALAS 页面', alas_embed_proxy_failed: 'ALAS 页面代理失败', alas_embed_ws_denied: '拒绝 ALAS WebSocket', alas_embed_ws_failed: 'ALAS WebSocket 失败', alas_settings: 'ALAS 设置', alas_access: '访问 ALAS', alas_admin_toggle: '切换 ALAS 服务',
-    alas_binding: '绑定 ALAS 配置', audit_export: '导出审计日志', audit_integrity_check: '检查日志完整性', integrity_check: '检查日志完整性', alert_resolve: '处理告警',
+    alas_binding: '绑定 ALAS 配置', runtime_log_cleanup: '清理历史运行日志', audit_export: '导出日志', audit_integrity_check: '检查日志完整性', integrity_check: '检查日志完整性', alert_resolve: '处理告警',
     ui_settings_update: '更新界面设置', ui_settings_import: '导入界面设置', ui_settings_reset: '重置界面设置', ui_settings_maintenance: '维护界面设置', admin_access: '访问管理后台', authentication: '认证访问', account_expired: '账户到期访问', page_index: '进入投屏工作台', page_admin: '进入管理后台', mirror_switch_cleanup: '清理切换投屏', audit: '审计操作', csrf_validation: '安全校验', http_boundary: 'HTTP 边界校验', http_operation: 'HTTP 请求失败', http_request: 'HTTP 请求', websocket_access: 'WebSocket 访问', connect: '建立连接', authorization: '授权校验', downstream: '下游消息', message: '消息处理', exception: '发生异常'
   };
   var ACTION_TITLES_EN = {
+    geo_database_import: 'Upload geolocation database',
+    geo_database_delete: 'Delete geolocation database',
     login: 'Sign in', login_success: 'Sign in', login_failed: 'Sign in failed', login_rate_limited: 'Sign-in rate limited', logout: 'Sign out',
     user_created: 'Create user', user_updated: 'Update user', user_deleted: 'Delete user', user_upsert: 'Save user', user_create: 'Create user', user_update: 'Update user', user_delete: 'Delete user',
-    password_changed: 'Change password', password_change: 'Change password', permission_set: 'Update device access', permission_granted: 'Grant device access', permission_revoked: 'Revoke device access', permission_updated: 'Update device access',
+    password_changed: 'Change password', password_change: 'Change password', password_reminder_set: 'Schedule password reminder', password_reminder_dismissed: 'Dismiss password reminder', permission_set: 'Update device access', permission_granted: 'Grant device access', permission_revoked: 'Revoke device access', permission_updated: 'Update device access',
     permission_matrix_replace: 'Save user permissions', device_upsert: 'Save device settings',
     device_created: 'Create device', device_updated: 'Update device', device_deleted: 'Delete device', device_delete: 'Delete device', device_create: 'Create device', device_update: 'Update device', device_adb_test: 'Check ADB connection', adb_test: 'Check ADB connection',
     device_adb_reconnect: 'Reconnect ADB device', adb_reconnect: 'Reconnect ADB device', mirror_start: 'Start casting', mirror_stop: 'Stop casting', mirror_auto_stop: 'Auto-stop casting', mirror_idle_stop: 'Auto-stop idle cast',
@@ -40,12 +44,13 @@
     alas_connection_check: 'Check ALAS connection', alas_config_save: 'Save ALAS config',
     alas_embed_open: 'Open ALAS page', alas_embed_close: 'Close ALAS page',
     alas_embed_error: 'ALAS page error', alas_embed_denied: 'Deny ALAS page', alas_embed_proxy_failed: 'ALAS proxy failed', alas_embed_ws_denied: 'Deny ALAS WebSocket', alas_embed_ws_failed: 'ALAS WebSocket failed', alas_settings: 'ALAS settings', alas_access: 'Open ALAS', alas_admin_toggle: 'Change ALAS service state',
-    alas_binding: 'Bind ALAS config', audit_export: 'Export audit log', audit_integrity_check: 'Check log integrity', integrity_check: 'Check log integrity', alert_resolve: 'Resolve alert',
+    alas_binding: 'Bind ALAS config', runtime_log_cleanup: 'Remove rotated runtime logs', audit_export: 'Export logs', audit_integrity_check: 'Check log integrity', integrity_check: 'Check log integrity', alert_resolve: 'Resolve alert',
     ui_settings_update: 'Update UI settings', ui_settings_import: 'Import UI settings', ui_settings_reset: 'Reset UI settings', ui_settings_maintenance: 'Maintain UI settings', admin_access: 'Open admin panel', authentication: 'Authentication access', account_expired: 'Expired account access', page_index: 'Open casting workspace', page_admin: 'Open admin panel', mirror_switch_cleanup: 'Clean up switched cast', audit: 'Audit action', csrf_validation: 'Security validation', http_boundary: 'HTTP boundary check', http_operation: 'HTTP request failed', http_request: 'HTTP request', websocket_access: 'WebSocket access', connect: 'Establish connection', authorization: 'Authorization check', downstream: 'Downstream message', message: 'Message handling', exception: 'Exception'
   };
   // Runtime events are also shown in the dashboard. Keep the producer's
   // machine code out of the visible title while retaining it on the record.
   Object.assign(ACTION_TITLES, {
+    viewer_watch_start: '观看连接建立', viewer_watch_end: '观看连接结束',
     client_join: '观看端加入', disconnect: '连接断开', error: '发生错误',
     player_reset: '重置播放器', control_player_reset: '重置控制播放器',
     process_restart: '重启服务进程', quality_changed: '画质已切换',
@@ -53,6 +58,7 @@
     video_client_terminate: '终止观看端'
   });
   Object.assign(ACTION_TITLES_EN, {
+    viewer_watch_start: 'Viewer connected', viewer_watch_end: 'Viewer disconnected',
     client_join: 'Viewer joined', disconnect: 'Connection closed', error: 'Error occurred',
     player_reset: 'Reset player', control_player_reset: 'Reset control player',
     process_restart: 'Restart service process', quality_changed: 'Quality changed',
@@ -63,6 +69,10 @@
     invalid_credentials: '凭据无效', account_disabled: '账户已停用', account_expired: '账户已到期',
     permission_denied: '权限不足', forbidden: '访问被拒绝', device_offline: '设备离线',
     device_unavailable: '设备不可用', upstream_exception: '上游服务异常', timeout: '请求超时',
+    upstream_connection_closed: 'ALAS 上游连接异常关闭', upstream_handshake_failed: 'ALAS WebSocket 握手失败',
+    upstream_tls_failed: 'ALAS 上游 TLS 校验失败', upstream_dns_failed: 'ALAS 上游域名解析失败',
+    upstream_connection_refused: 'ALAS 上游拒绝连接', upstream_connect_timeout: '连接 ALAS 上游超时',
+    upstream_timeout: 'ALAS 上游通信超时', upstream_network_error: 'ALAS 上游网络异常', proxy_internal_error: 'ALAS 代理内部异常',
     request_timeout: '请求超时', filtered: '内容被策略过滤', origin_forbidden: '来源不被允许',
     csrf_failed: '安全校验失败', policy_denied: '策略拒绝', payload_too_large: '内容超过大小限制', payload_too_complex: '内容结构过于复杂',
     edit_permission_denied: '编辑权限不足', run_permission_denied: '运行权限不足', management_path_denied: '管理路径不可访问', management_denied: '管理操作被拒绝', restricted_entry_denied: '受限入口不可访问', restricted_user_entry_denied: '普通用户入口不可访问', alas_settings_denied: 'ALAS 设置不可访问',
@@ -70,12 +80,18 @@
     missing_binding: '缺少配置绑定', unconfigured: '未配置', disabled: '已停用', expired: '已到期', account_locked: '账户已锁定',
     runtime_operation_failed: '运行时操作失败', stream_start_failed: '投屏启动失败', stream_restart_failed: '投屏重启失败', stop_failed: '停止失败', control_occupied: '控制权已被占用', not_lock_owner: '不是控制权持有者',
     device_not_found: '设备不存在', device_disabled: '设备已停用', device_permission_denied: '设备权限不足', authentication_required: '需要登录', login_required: '需要登录', admin_required: '需要管理员权限', password_change_required: '需要先修改密码', token_invalid: '令牌无效', host_rejected: '主机不被允许', origin_denied: '来源不被允许', origin_rejected: '来源不被允许', untrusted_proxy_headers: '代理来源未被信任', rate_limited: '请求过于频繁', adb_unavailable: 'ADB 不可用', adb_failed: 'ADB 操作失败', missing_device_context: '缺少设备上下文', response_too_large: '响应内容过大', encoded_response_unfilterable: '响应无法安全过滤', connection_failed: '连接失败', not_found: '资源不存在', internal_error: '服务内部错误', http_status: '请求返回 HTTP 错误', unhandled_exception: '服务处理异常', upstream_unreachable: '上游服务不可达', state_missing: '缺少完整性状态', chain_link_mismatch: '审计链连接不一致', event_hash_mismatch: '审计事件校验失败', chain_head_mismatch: '审计链头校验失败', protocol_state_required: '协议状态不完整', restricted_input_field: '包含受限输入字段', missing_task_id: '缺少任务标识', denied_task_id: '任务标识被拒绝', unknown_task_id: '任务标识未知', task_kind_mismatch: '任务类型不匹配', unknown_input_field: '包含未知输入字段', missing_event: '缺少事件类型', unknown_protocol_event: '协议事件未知', denied_callback_id: '回调标识被拒绝', unknown_callback_id: '回调标识未知', restricted_callback: '回调属于受限操作', invalid_event_data: '事件数据无效', invalid_input_event: '输入事件无效', invalid_downstream: '上游响应格式无效', update_notice_dropped: '更新入口已被过滤', other_instance_dropped: '其他实例内容已被过滤', restricted_entry_dropped: '受限入口内容已被过滤', alas_settings_dropped: 'ALAS 设置内容已被过滤', config_mismatch_dropped: '其他配置内容已被过滤', downstream_dropped: '不安全内容已被过滤',
+    viewer_idle: '无操作停止观看', viewer_hidden: '页面隐藏超时', viewer_blur: '窗口失焦超时',
+    control_idle: '无操作释放控制权', session_limit: '连续投屏时限', network_loss: '网络中断',
     binding_revoked: '绑定已撤销', invalid_target: '目标无效', session_revoked: '会话已撤销', permission_revoked: '权限已撤销', too_many_video_connections: '视频连接数过多', stream_ended: '视频流已结束', stream_terminated: '视频流已终止', video_stream_ended: '视频流已结束', connection_closed: '连接已关闭', client_disconnect: '客户端已断开', cancelled: '操作已取消', control_error: '控制操作失败', open_timeout: '打开页面超时', adb_unreachable: 'ADB 不可达', device_unreachable: '设备不可达', account_status: '账户状态异常', alas_embed_ws_failed: 'ALAS WebSocket 失败', http_error: 'HTTP 请求失败', token_error: '令牌处理失败', dispatcher_unavailable: '审计服务不可用', migration_failed: '迁移失败', parse_failed: '解析失败', quality_change_failed: '画质切换失败', viewer_reservation_expired: '观看预约已过期', verification_failed: '完整性校验失败', catalog_error: '配置目录读取失败', saved_preference_unavailable: '保存的画质偏好不可用', default_unavailable: '默认配置不可用'
   };
   var REASON_LABELS_EN = {
     invalid_credentials: 'Invalid credentials', account_disabled: 'Account disabled', account_expired: 'Account expired',
     permission_denied: 'Insufficient permission', forbidden: 'Access denied', device_offline: 'Device offline',
     device_unavailable: 'Device unavailable', upstream_exception: 'Upstream service error', timeout: 'Request timed out',
+    upstream_connection_closed: 'ALAS upstream connection closed unexpectedly', upstream_handshake_failed: 'ALAS WebSocket handshake failed',
+    upstream_tls_failed: 'ALAS upstream TLS verification failed', upstream_dns_failed: 'ALAS upstream DNS lookup failed',
+    upstream_connection_refused: 'ALAS upstream refused the connection', upstream_connect_timeout: 'ALAS upstream connection timed out',
+    upstream_timeout: 'ALAS upstream communication timed out', upstream_network_error: 'ALAS upstream network error', proxy_internal_error: 'ALAS proxy internal error',
     request_timeout: 'Request timed out', filtered: 'Content filtered by policy', origin_forbidden: 'Origin not allowed',
     csrf_failed: 'Security check failed', policy_denied: 'Policy denied', payload_too_large: 'Payload too large', payload_too_complex: 'Payload is too complex',
     edit_permission_denied: 'Edit permission denied', run_permission_denied: 'Run permission denied', management_path_denied: 'Management path denied', management_denied: 'Management action denied', restricted_entry_denied: 'Restricted entry denied', restricted_user_entry_denied: 'Restricted user entry denied', alas_settings_denied: 'ALAS settings unavailable',
@@ -83,6 +99,8 @@
     missing_binding: 'Missing binding', unconfigured: 'Not configured', disabled: 'Disabled', expired: 'Expired', account_locked: 'Account locked',
     runtime_operation_failed: 'Runtime operation failed', stream_start_failed: 'Cast start failed', stream_restart_failed: 'Cast restart failed', stop_failed: 'Stop failed', control_occupied: 'Control is occupied', not_lock_owner: 'Not the control owner',
     device_not_found: 'Device not found', device_disabled: 'Device disabled', device_permission_denied: 'Insufficient device permission', authentication_required: 'Sign-in required', login_required: 'Sign-in required', admin_required: 'Administrator permission required', password_change_required: 'Password change required', token_invalid: 'Invalid token', host_rejected: 'Host not allowed', origin_denied: 'Origin not allowed', origin_rejected: 'Origin not allowed', untrusted_proxy_headers: 'Untrusted proxy headers', rate_limited: 'Too many requests', adb_unavailable: 'ADB unavailable', adb_failed: 'ADB operation failed', missing_device_context: 'Missing device context', response_too_large: 'Response too large', encoded_response_unfilterable: 'Response could not be filtered safely', connection_failed: 'Connection failed', not_found: 'Resource not found', internal_error: 'Internal server error', http_status: 'Request returned an HTTP error', unhandled_exception: 'Unhandled service error', upstream_unreachable: 'Upstream service is unreachable', state_missing: 'Audit integrity state is missing', chain_link_mismatch: 'Audit chain link mismatch', event_hash_mismatch: 'Audit event verification failed', chain_head_mismatch: 'Audit chain head mismatch', protocol_state_required: 'Protocol state is incomplete', restricted_input_field: 'Restricted input field', missing_task_id: 'Missing task identifier', denied_task_id: 'Task identifier denied', unknown_task_id: 'Unknown task identifier', task_kind_mismatch: 'Task type mismatch', unknown_input_field: 'Unknown input field', missing_event: 'Missing event type', unknown_protocol_event: 'Unknown protocol event', denied_callback_id: 'Callback identifier denied', unknown_callback_id: 'Unknown callback identifier', restricted_callback: 'Restricted callback', invalid_event_data: 'Invalid event data', invalid_input_event: 'Invalid input event', invalid_downstream: 'Invalid upstream response', update_notice_dropped: 'Update entry filtered', other_instance_dropped: 'Content for another instance filtered', restricted_entry_dropped: 'Restricted entry filtered', alas_settings_dropped: 'ALAS settings content filtered', config_mismatch_dropped: 'Content for another configuration filtered', downstream_dropped: 'Unsafe content filtered',
+    viewer_idle: 'Viewer idle', viewer_hidden: 'Page hidden', viewer_blur: 'Window unfocused',
+    control_idle: 'Control idle', session_limit: 'Session limit', network_loss: 'Connection lost',
     binding_revoked: 'Binding revoked', invalid_target: 'Invalid target', session_revoked: 'Session revoked', permission_revoked: 'Permission revoked', too_many_video_connections: 'Too many video connections', stream_ended: 'Video stream ended', stream_terminated: 'Video stream terminated', video_stream_ended: 'Video stream ended', connection_closed: 'Connection closed', client_disconnect: 'Client disconnected', cancelled: 'Operation cancelled', control_error: 'Control operation failed', open_timeout: 'Open timed out', adb_unreachable: 'ADB unreachable', device_unreachable: 'Device unreachable', account_status: 'Account status error', alas_embed_ws_failed: 'ALAS WebSocket failed', http_error: 'HTTP request failed', token_error: 'Token processing failed', dispatcher_unavailable: 'Audit service unavailable', migration_failed: 'Migration failed', parse_failed: 'Parse failed', quality_change_failed: 'Quality change failed', viewer_reservation_expired: 'Viewer reservation expired', verification_failed: 'Integrity check failed', catalog_error: 'Config catalog unavailable', saved_preference_unavailable: 'Saved quality preference unavailable', default_unavailable: 'Default configuration unavailable'
   };
   Object.assign(REASON_LABELS, {
@@ -153,6 +171,8 @@
     invalid_credentials: true, account_status: true, account_disabled: true, account_expired: true,
     permission_denied: true, forbidden: true, device_offline: true, device_unavailable: true,
     upstream_exception: true, timeout: true, request_timeout: true, filtered: true,
+    upstream_connection_closed: true, upstream_handshake_failed: true, upstream_tls_failed: true, upstream_dns_failed: true,
+    upstream_connection_refused: true, upstream_connect_timeout: true, upstream_timeout: true, upstream_network_error: true, proxy_internal_error: true,
     origin_forbidden: true, csrf_failed: true, policy_denied: true, payload_too_large: true,
     payload_too_complex: true, edit_permission_denied: true, run_permission_denied: true,
     management_path_denied: true, management_denied: true, restricted_entry_denied: true,
@@ -341,6 +361,7 @@
     if (CATEGORY_LABELS[explicit]) return explicit;
     if (CATEGORY_ALIASES[explicit]) return CATEGORY_ALIASES[explicit];
     var event = action(a);
+    if (event.indexOf('viewer_watch_') === 0) return 'dev';
     if (event === 'login' || event === 'login_success' || event === 'logout' || event === 'page_index' || event === 'page_admin') return 'login';
     if (event === 'login_failed' || event === 'login_rate_limited' || event === 'authentication' || event === 'csrf_validation') return 'authfail';
     if (event.indexOf('user_') === 0 || event.indexOf('account_') === 0 || event.indexOf('password') === 0 || event === 'account_expired') return 'acct';

@@ -174,7 +174,19 @@ class UserConnectionRegistry:
         normalized_session_id = self._normalize_session_id(session_id)
         if normalized_session_id is None:
             raise ValueError("session_id is required")
-        batches = await self._snapshot_for_revocation((normalized,), session_id=normalized_session_id)
+        return await self.close_session_hashes(normalized, {normalized_session_id}, code=code, reason=reason)
+
+    async def close_session_hashes(
+        self, username: str, hashes: set[str], *,
+        code: int = SESSION_REVOKED_CLOSE_CODE, reason: str = SESSION_REVOKED_CLOSE_REASON,
+    ) -> int:
+        """Database session IDs are already hashed. Never hash them a second time."""
+        if not hashes:
+            return 0
+        from .alas_gateway import revoke_source_sessions
+        revoke_source_sessions(hashes)
+        normalized = self._normalize_username(username)
+        batches = await self._snapshot_for_revocation((normalized,), session_hashes=hashes)
         connections = batches.get(normalized, ())
         closed = await self._close_connections(connections, code=code, reason=reason)
         await self._discard_closed({
@@ -324,7 +336,7 @@ class UserConnectionRegistry:
         self,
         usernames: Iterable[str],
         *,
-        session_id: str | None = None,
+        session_hashes: set[str] | None = None,
         device_id: str | None = None,
     ) -> dict[str, tuple[_RegisteredConnection, ...]]:
         normalized_device_id = self._normalize_device_id(device_id)
@@ -334,7 +346,7 @@ class UserConnectionRegistry:
                 connections = tuple(
                     registration
                     for registration in self._connections.get(username, ())
-                    if session_id is None or registration.session_id == session_id
+                    if session_hashes is None or registration.session_id in session_hashes
                     if normalized_device_id is None or registration.device_id == normalized_device_id
                 )
                 if connections:

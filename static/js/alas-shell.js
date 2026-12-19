@@ -25,6 +25,12 @@
     return;
   }
 
+  // The workbench already supplies the window controls. Standalone links
+  // keep their own toolbar and navigation.
+  if (window.frameElement?.id === "alas-float-frame") {
+    document.body.classList.add("in-workbench");
+  }
+
   function updateThemeColor() {
     const preference = document.documentElement.dataset.theme;
     const light = preference === "light" || (
@@ -54,6 +60,7 @@
   }
 
   function hideState() {
+    clearLoadTimeout();
     state.classList.remove("is-visible");
     state.setAttribute("role", "status");
     loadStatus.dataset.state = "ready";
@@ -84,12 +91,6 @@
         t("alas.shell.timeout_detail")
       );
     }, LOAD_TIMEOUT_MS);
-  }
-
-  function retryUrl() {
-    const url = new URL(frame.getAttribute("src"), window.location.href);
-    url.searchParams.set("_scrcpygate_retry", String(Date.now()));
-    return url.href;
   }
 
   function frameOrigin() {
@@ -132,10 +133,9 @@
     } catch (_) {}
   }
 
-  function startLoad(forceReload) {
+  function startLoad() {
     showState("loading", t("alas.shell.loading_title"), t("alas.shell.loading_detail"));
     scheduleLoadTimeout();
-    if (forceReload) frame.src = retryUrl();
   }
 
   function switchLocale(locale, persist) {
@@ -181,6 +181,12 @@
       );
       return;
     }
+    const doc = frame.contentDocument;
+    if (doc.querySelector("script[data-scrcpygate-native-config]") && doc.documentElement.dataset.alasReady !== "true") {
+      scheduleLoadTimeout();
+      requestReadyMessage();
+      return;
+    }
     hideState();
   }
 
@@ -196,8 +202,9 @@
       t("alas.shell.unreachable_browser_detail")
     );
   });
-  refreshButton.addEventListener("click", () => startLoad(true));
-  retryButton.addEventListener("click", () => startLoad(true));
+  // Refresh the authorized shell to obtain a new single-use gateway ticket.
+  refreshButton.addEventListener("click", () => window.location.reload());
+  retryButton.addEventListener("click", () => window.location.reload());
   if (localeSelect && i18n) {
     localeSelect.value = i18n.locale;
     localeSelect.addEventListener("change", () => {
@@ -214,7 +221,7 @@
   }
 
   applyTheme(document.documentElement.dataset.theme);
-  startLoad(false);
+  startLoad();
   try {
     if (frame.contentWindow.location.href !== "about:blank" && frame.contentDocument.readyState === "complete") {
       if (window.queueMicrotask) window.queueMicrotask(inspectLoadedFrame);

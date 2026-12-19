@@ -4,405 +4,91 @@
 
 # ScrcpyGate
 
-**Self-hosted Android screen mirroring and remote control in the browser.**
+**Share Android devices in a browser. Many viewers, one controller per device.**
 
-scrcpy server · native WebSocket · Raw v2 framing · FastAPI · no frontend build step
-
-[![Builds](https://github.com/Ange-Katrina/ScrcpyGate/actions/workflows/Builds.yml/badge.svg?branch=main)](https://github.com/Ange-Katrina/ScrcpyGate/actions/workflows/Builds.yml)
+[![Builds](https://github.com/Ange-Katrina/ScrcpyGate/actions/workflows/Builds.yml/badge.svg?branch=dev)](https://github.com/Ange-Katrina/ScrcpyGate/actions/workflows/Builds.yml?query=branch%3Adev)
+[![Container](https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-2496ED.svg)](https://github.com/Ange-Katrina/ScrcpyGate/pkgs/container/scrcpygate)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Python](https://img.shields.io/badge/python-3.12-3776AB.svg)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.139-009688.svg)](https://fastapi.tiangolo.com/)
-[![Docker](https://img.shields.io/badge/docker-amd64%20%7C%20arm64-2496ED.svg)](https://github.com/Ange-Katrina/ScrcpyGate/pkgs/container/scrcpygate)
-[![Third party](https://img.shields.io/badge/third--party-THIRD__PARTY.md-lightgrey.svg)](THIRD_PARTY.md)
 
-[English](README.md) · [简体中文](README.zh.md)
+English · [简体中文](README.zh.md)
 
-[Contributing](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md)
+[Quick start](#quick-start) · [Screenshots](#screenshots) · [Connect ALAS](#connect-alas) · [Docs](#docs) · [Get help](https://github.com/Ange-Katrina/ScrcpyGate/issues)
 
 </div>
 
----
+ScrcpyGate is a self-hosted [scrcpy](https://github.com/Genymobile/scrcpy) gateway for Android phones and emulators. Connect devices to one server, then give teammates access to the ones they need. Each viewer needs only a browser.
 
-ScrcpyGate runs the official **scrcpy server** over ADB, forwards the raw H.264 stream to the
-browser over a **native WebSocket**, and adds what a shared deployment actually needs: accounts
-and roles, device authorization, explicit control leases, tamper-evident audit logging, quality
-profiles, and an optional **ALAS** integration.
+![ScrcpyGate workbench with a device list, live stream and control toolbar](docs/assets/screenshots/en-US-mirror.webp)
 
-> It is not a thin page that exposes ADB to the network. It is meant to sit behind a reverse
-> proxy / WAF, and it treats *who may watch, who may control, and what gets logged* as
-> first-class features.
+*Captured from a running ScrcpyGate instance with simulated devices and test video. The displayed performance figures are illustrative.*
 
-## Install
+## Quick start
+
+Use a Linux host that can reach your Android devices. Install Git, Docker Engine and Docker Compose plugin 2.24.0 or later, then run the installer.
 
 ```sh
-git clone https://github.com/Ange-Katrina/ScrcpyGate.git
+git clone --branch dev --single-branch https://github.com/Ange-Katrina/ScrcpyGate.git
 cd ScrcpyGate
+docker compose version
 ./deploy.sh --install
 ```
 
-Then open `http://127.0.0.1:5000` and sign in as `admin`.
+1. **Sign in.** Save the password printed by the installer. Open [127.0.0.1:5000](http://127.0.0.1:5000) on the host, sign in as `admin` and change the password. For a remote server, use an [SSH tunnel](docs/deployment/guide.md#quick-start).
+2. **Connect a device.** Enable debugging and open **Admin → Devices → Add device**. Enter the ADB address, for example `192.0.2.10:5555`, using the actual connection port. Approve the device prompt if shown. For USB, configure [host networking](docs/deployment/guide.md#host-network-and-usb) first.
+3. **Start viewing.** Select the device in the workbench and start the stream. Choose **Acquire control** to send touch or keyboard input.
 
-**Recommended path.** The installer is the supported way in — it configures, builds, starts and
-health-checks the stack for you (details in [Quick start](#quick-start)). Everything below is for
-when you want to see or drive the pieces yourself.
+> [!NOTE]
+> The installer pulls the published `dev` image. To build the checkout instead, replace the last command with `./deploy.sh --build-from-source`. Before sharing access, configure an [HTTPS proxy with WebSocket support](docs/deployment/guide.md#security-model) and keep ADB on a private network.
 
-| Path | For | Start with |
-| --- | --- | --- |
-| **[deploy.sh](#recommended-deploysh)** | first installation, and hosts you want guided | `./deploy.sh --install` |
-| [Docker](#docker-compose) | you manage the Compose stack yourself | `docker compose up -d --build` |
-| [Host network / USB](#special-host-network-and-usb) | host adb server, USB devices, special networking | `docker compose -f compose.host.yaml up -d --build` |
-| [Development](#development-uvicorn) | running from source | `uvicorn app.main:app` |
+## Screenshots
 
-Whatever you choose runs the same image and the same `app.main:app`.
+| Grid view | Device management |
+| :---: | :---: |
+| ![Four test streams in the grid](docs/assets/screenshots/en-US-grid.webp) | ![Connection status and streaming parameters for a device](docs/assets/screenshots/en-US-devices.webp) |
+| **Quality and transport** | **Workbench layout** |
+| ![Resolution, frame rate and bitrate controls](docs/assets/screenshots/en-US-quality.webp) | ![Toolbar and status bar settings by role](docs/assets/screenshots/en-US-mirror-admin.webp) |
 
-## Contents
+- **Watch together and take turns.** Grant view and control permissions separately for each device and set account expiry dates. Other viewers stay connected while one person interacts.
+- **Find the device that needs attention.** Scan the grid, expand a card for CPU, memory and temperature readings where available, then switch to a single view to interact.
+- **Match quality to your connection.** Pick a preset and a fullscreen preference. A still screen can stream well below the configured frame rate cap.
+- **Follow automation tasks.** Optionally connect [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) to check task status and open its interface from the workbench.
 
-- [Highlights](#highlights)
-- [How it works](#how-it-works)
-- [Quick start](#quick-start)
-  - [Recommended: deploy.sh](#recommended-deploysh)
-  - [Docker: Compose](#docker-compose)
-  - [Special: host network and USB](#special-host-network-and-usb)
-  - [Development: uvicorn](#development-uvicorn)
-- [Operations](#operations)
-- [Advanced and recovery](#advanced-and-recovery)
-- [Configuration](#configuration)
-- [Security model](#security-model)
+## Connect ALAS
 
-## Highlights
+Mirroring works independently of [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript). To see task status in the workbench, launch ALAS through [Alas-Gyre](https://github.com/Ange-Katrina/Alas-Gyre) to load the Overlay Runtime.
 
-| | |
-| --- | --- |
-| **Mirror and control** | Network ADB devices, several viewers per device, one controller at a time — control is an explicit lease with expiry, and admin takeovers are audited. |
-| **Raw v2 streaming** | scrcpy server → per-viewer bounded queue → WebSocket → browser, with keyframe-aware recovery, slow-viewer isolation, adaptive frame sizing and optional low-latency encoder hints. |
-| **Rotation follow** | When the device display rotates, capture is rebuilt and viewers are re-primed; the browser keeps the picture upright and fullscreen asks the OS to rotate the screen itself. |
-| **Accounts and roles** | Per-user device grants, view/control separation, session and expiry handling, per-role workbench configuration. |
-| **Shaped workbench** | Admins choose, per role, which dock buttons exist, which status-bar blocks show, the dock layout (level 1 / "More") and fullscreen behaviour switches. |
-| **Audit and notifications** | Hash-chained audit events with alerts and retention controls, plus in-app notifications and viewer history. |
-| **ALAS integration** | Optional embedded ALAS UI behind a policy boundary, an outbound gateway with host/CIDR allow-lists, and encrypted tokens whose key lives in the data directory — never in `.env`. |
-| **Mobile-first UI** | Multi-page static frontend without a bundler: grid view, fullscreen mirror, edge handle, touch mapping, zh/en i18n. |
-| **Docker first** | Multi-arch image (amd64 + arm64), non-root, healthcheck, and sample compose files with `cap_drop: ALL` and `no-new-privileges`. |
-| **Release pipeline** | The image is smoke-run and scanned before it ships, published to GHCR with provenance/SBOM, and can be deployed by digest with automatic rollback. A weekly watcher also builds an untested **canary** image when upstream scrcpy releases a new server, so version bumps are validated before `latest` moves. |
+In **ALAS management → Connection settings**, enable the service and enter the Runtime URL (for example, `http://192.168.1.20:22267`) and Gyre API token. **Save first, then reopen the settings to test the connection.** Bind a device and Runtime configuration for each regular user.
+
+The workbench opens the native ALAS interface in a floating window. ScrcpyGate checks the device and configuration binding for regular users. The optional Runtime field API is independent of this interface.
+
+[See network examples, user bindings and troubleshooting →](docs/deployment/guide.md#connect-alas)
 
 ## How it works
 
 ```mermaid
 flowchart LR
-  B["Browser<br/>mirror · grid · admin"]
-  A["FastAPI app<br/>app.main:app"]
-  D["Android device<br/>scrcpy server v3.1"]
-  B -- "HTTP" --> A
-  A -- "WebSocket · Raw v2" --> B
-  A -- "ADB" --> D
-  D -- "H.264 · device meta · control" --> A
+    B["Browser"] <-->|HTTPS / WSS| S["ScrcpyGate"]
+    S <-->|ADB| D["Android · scrcpy"]
+    S -.-> A["Alas-Gyre Runtime (optional)"]
 ```
 
-| Path | What lives there |
+The server starts scrcpy on the device over ADB and shares the H.264 stream with connected browsers. It checks device permissions and control ownership before forwarding input.
+
+## Docs
+
+| Task | Guides |
 | --- | --- |
-| `app/routers/` | HTTP and WebSocket API — 93 routes: auth, devices, mirror, ALAS, admin, audit |
-| `app/mirror_manager.py`, `app/mirror_runtime.py`, `app/mirror_websocket.py` | session lifecycle, stream fan-out, per-viewer queues, control leases |
-| `app/scrcpy_demuxer.py`, `app/h264.py` | Raw v2 framing, NAL / keyframe handling |
-| `app/alas_*` | ALAS embed transport, policy, gateway, secrets, visibility |
-| `app/security.py`, `app/login_guard.py`, `app/audit_*` | sessions, CSRF / origin rules, brute-force guard, audit chain |
-| `static/` | framework-free frontend (pages + shared modules + CSS), no build step |
-| `compose.yaml`, `compose.host.yaml` | the two supported deployment shapes |
-| `docs/` | advanced deployment recipes (`docker run`) and the README logo |
-| `tools/` | deployment helpers (excluded from the image) |
-
-## Quick start
-
-**Requirements** — a Linux host with Docker 24+ and Compose v2 (the installer can add them for
-you with `--install-deps`), plus an Android device with USB debugging that is reachable over ADB.
-
-### Recommended: deploy.sh
-
-```sh
-git clone https://github.com/Ange-Katrina/ScrcpyGate.git
-cd ScrcpyGate
-./deploy.sh --install
-```
-
-One command, and it does the whole first install in order:
-
-1. creates `.env` from `.env.example` (or drives an interactive wizard with `--configure`),
-2. validates the configuration, then checks for port and container conflicts,
-3. creates the data directory,
-4. builds the image, then reuses the ALAS token encryption key or provisions one for new data,
-5. fixes the data-directory ownership for the container user (`uid 100` / `gid 101`),
-6. creates the admin account and prints its password,
-7. starts the stack and waits for the `/healthz` gate.
-
-It ends by printing the URL to open and the admin password. Re-running the same command later is
-how you update an existing installation; existing `.env` values, databases and passwords are never
-overwritten.
-
-Running `./deploy.sh` with no arguments opens an interactive menu with the same operations —
-install/update, start/stop/restart, status, logs, configuration, admin reset, backups, ALAS token
-status and migration, environment checks and uninstall.
-
-For a reinstall that keeps accounts and settings, run `./deploy.sh --uninstall` and then
-`./deploy.sh --install`. Ordinary uninstall always keeps `.env`, the local image, the database,
-and its ALAS key together. Menu option 13 offers **Keep data** (the default) or **Full cleanup**.
-Existing passwords are retained when keeping data;
-use `./deploy.sh --reset-admin` if the original password was not saved.
-
-Use `./deploy.sh --uninstall --purge` only to remove the local data and start fresh. If cleanup
-fails, `.env` is retained so the same command can be retried. Data outside the project directory
-is never deleted automatically; its configuration is retained and cleanup reports incomplete.
-Backups are retained. Keep the database and its matching key together when moving a deployment.
-Interactive full cleanup requires typing the complete data path before anything is removed;
-an empty answer cancels, and `--yes` does not skip this confirmation. Noninteractive
-`--uninstall --purge` is an explicit destructive command and runs without a prompt.
-If an older uninstall already removed the container and `.env`, full cleanup can still remove
-the default `./data` containing a `webscrcpy.db` with a SQLite header. Unrecognized directories
-and symlinks are retained; restore the original `.env` and verify its data path before retrying.
-Recognized legacy cleanup saves a minimal `.env` with the data path before deletion, so an
-interrupted purge remains retryable even if the database was already removed.
-Full cleanup removes accounts, ALAS credentials and persisted ADB authorization; reinstall
-requires fresh setup. If only the ALAS key is missing, prefer the token-only reset below.
-An old database with an encrypted ALAS token and a missing key blocks automatic key generation: restore the
-matching key first. Interactive installation offers to clear only the ALAS token and continue with
-a new key; the default answer is No. Accounts and device settings are retained. Noninteractive
-installation never accepts this reset automatically, including with `--yes`.
-If that key cannot be recovered, you can also explicitly run `./deploy.sh --clear-alas-token`,
-then reinstall and enter a new ALAS token. This clears only the stored ALAS credential, not accounts.
-An invalid existing key file must be repaired separately; reinstall never replaces it silently.
-Do not use `--skip-build` when installing source fixes.
-
-### Docker: Compose
-
-If you would rather drive the stack yourself, the installer runs exactly this — the pieces are
-just yours to manage:
-
-```sh
-git clone https://github.com/Ange-Katrina/ScrcpyGate.git
-cd ScrcpyGate
-cp .env.example .env
-
-# Set the first-run admin password (>= MIN_PASSWORD_LENGTH, 12 characters) in .env:
-#   INITIAL_ADMIN_PASSWORD=<strong-password-at-least-12-chars>
-
-# The container runs as uid 100(app):gid 101(app); the host data directory must be writable
-# by it, otherwise the app fails at startup with a PermissionError on /app/data/.init-db.lock.
-mkdir -p ./data && sudo chown -R 100:101 ./data
-
-docker compose up -d --build
-```
-
-Two things the installer did for you and Compose will not: the data-directory ownership above, and
-the admin account. If you skip the password, the app generates one and writes it to
-`./data/initial_admin_password.txt` (mode `0600`, removed again on the next start) instead of
-leaving you locked out — see [Advanced and recovery](#advanced-and-recovery).
-
-The container entrypoint provisions an ALAS key for new or unencrypted data. It preserves
-existing keys and refuses to replace a missing key when the database contains encrypted tokens.
-Restore the matching key in that case; the core application can start with an ALAS warning.
-`SCRCPYGATE_ADMIN_PASSWORD_FILE=false` in `.env` disables the first-run password file.
-
-Container-managed ADB now stores its identity in `data/.android`. Before replacing an older
-container that stored it under `/tmp`, follow the [ADB migration steps](docs/deployment/docker-run.md#5-lifecycle-and-upgrades).
-
-### Special: host network and USB
-
-Use `compose.host.yaml` when the container must share the host's network stack — typically to
-reuse the host's own adb server (`adb devices` on the host already sees your USB phones) or to
-reach a service that only listens on the host's loopback:
-
-```sh
-docker compose -f compose.host.yaml up -d --build
-```
-
-It inherits the entire service definition from `compose.yaml`, so there is only one place to
-maintain. There is no port mapping in this mode: `WEB_SCRCPY_BIND` / `WEB_SCRCPY_PORT` decide
-where it binds on the host, so keep them consistent with `PUBLIC_BASE_URL`.
-
-Set `ADB_SERVER_SOCKET=tcp:127.0.0.1:5037` in `.env` to let the container use the host's adb
-server. Handing USB devices to the container directly instead needs
-`--device /dev/bus/usb --privileged`.
-
-### Development: uvicorn
-
-```sh
-python3.12 -m venv .venv && . .venv/bin/activate
-pip install -r requirements-dev.txt
-export WEB_SCRCPY_DATA_DIR=./data PUBLIC_BASE_URL=http://127.0.0.1:5000 \
-       ALLOWED_HOSTS=127.0.0.1,localhost SESSION_COOKIE_SECURE=false
-uvicorn app.main:app --host 127.0.0.1 --port 5000
-```
+| Deploy and connect | [Installation guide](docs/deployment/guide.md) · [Docker Compose](docs/deployment/guide.md#docker-compose) · [Standalone Docker](docs/deployment/docker-run.md) |
+| Use the workbench | [Keyboard, mouse and rotation](docs/deployment/guide.md#workbench-controls) · [UI layout](docs/contributing/ui-layout.md) |
+| Configure access | [Environment and YAML settings](docs/deployment/configuration.md) · [Reverse proxy](docs/deployment/guide.md#security-model) |
+| Maintain a deployment | [Backups and recovery](docs/deployment/guide.md#backups-and-recovery) · [Updates](docs/deployment/guide.md#updates) · [Troubleshooting](docs/deployment/guide.md#troubleshooting) |
+| Contribute | [Local development](docs/deployment/guide.md#development-uvicorn) · [Contributing](CONTRIBUTING.md) · [CI and releases](docs/deployment/ci-cd.md) |
 
 > [!IMPORTANT]
-> The application never reads `.env` — there is no dotenv loader. It reads the **process
-> environment** only. `.env` exists for `docker compose` (`${VAR}` interpolation) and for
-> `deploy.sh` (which looks values up by name). Running `uvicorn` directly means exporting the
-> variables yourself.
+> Restoring a backup replaces the data directory. Keep separate copies of `.env` and `data/config.yaml` outside that directory. The current backup archive omits both files.
 
-## Operations
+## Support and credits
 
-CI/CD publishes verified amd64 and arm64 images to GHCR; servers are deployed
-manually. See [CI/CD and manual deployment](docs/deployment/ci-cd.md) for
-release tags, package permissions, image attestations, and deployment commands.
+Search [Issues](https://github.com/Ange-Katrina/ScrcpyGate/issues) or open a report with steps to reproduce the problem. Remove device addresses, account details and secrets first. Report vulnerabilities privately through the [security policy](SECURITY.md).
 
-The product version is defined in [`VERSION`](VERSION). See the
-[versioning guide](docs/contributing/versioning.md) for release numbering,
-development builds, and version display.
-
-Health endpoint `GET /healthz`; logs are JSON on stdout (`LOG_FORMAT=json`) with optional file
-logging in the data directory.
-
-When a mirror looks wrong ("black for a moment", "frozen", "it stopped by itself"), admins get a
-browser-side event timeline in the workbench sidebar (**投屏记录 / Mirror record**): connection
-state, keyframe waits, sequence gaps, decoder rebuilds, latency seeks, server resets, socket close
-codes, bitrate and resolution changes, and control-lease changes, each with a timestamp. It lives
-in browser memory and can be copied or exported as JSON. Choose **Local only** to keep the
-timeline in that tab, or **Multi-viewer** to invite other clients watching the same device.
-Each invited viewer can accept or decline. When the administrator stops and collects records,
-accepted clients upload their timelines and the server relays them to the initiating browser
-in memory. Exports keep each client's segment separate instead of merging different clocks.
-Timeline payloads are not persisted by the relay; operation metadata is audited separately.
-Server-side events stay in `/logs`.
-
-Each browser keeps the latest **800 events**, dropping older entries when full. Accepted uploads
-preserve the submitted fields, including unknown keys; this does not recover events already
-evicted by the browser. Sessions default to 15 minutes with a 20-second upload window after
-stopping, up to 12 invited participants, 20,000 entries and a 2 MiB timeline limit.
-The global `API_REQUEST_BODY_MAX_BYTES` limit also applies to the entire JSON request and
-defaults to 1 MiB. Increase it with enough room for the request envelope when accepting larger
-timelines. Configure `MIRROR_RECORD_TTL_SECONDS`, `MIRROR_RECORD_UPLOAD_GRACE_SECONDS`,
-`MIRROR_RECORD_UPLOAD_MAX_BYTES`, `MIRROR_RECORD_MAX_ENTRIES`, and `MIRROR_RECORD_MAX_PARTICIPANTS`
-in the Compose `.env` (both network modes inherit them), or export them for a direct Python run.
-
-With the installer (recommended — it wraps the same Compose project):
-
-| Command | What it does |
-| --- | --- |
-| `./deploy.sh --install` | install or update, with the health gate |
-| `./deploy.sh --configure` / `--menu` | interactive `.env` wizard / management menu |
-| `./deploy.sh --install-deps` / `--pull` / `--skip-build` | install Docker + Compose, refresh base images, reuse the existing local image |
-| `./deploy.sh --start` / `--stop` / `--restart` / `--status` | lifecycle and status |
-| `./deploy.sh --logs [lines]` | log tail |
-| `./deploy.sh --check` / `--check-conflicts` / `--check-production` | read-only self-check, port/container conflicts, production boundary validation |
-| `./deploy.sh --backup [path] [--keep N]` / `--list-backups` | back up the data directory (online SQLite snapshot + ALAS key + manifest + checksum, optionally keeping only the newest `N` archives) / list archives |
-| `./deploy.sh --restore <archive> [--yes] [--no-restart] [--data-only]` | restore a backup: archives the current data first, restarts behind the health gate, rolls back on failure |
-| `./deploy.sh --candidate-manifest [file]` | file hashes and image digest of a clean checkout |
-| `./deploy.sh --uninstall [--purge]` | remove the stack (and the data directory with `--purge`) |
-
-With Compose, if you installed that way and prefer to stay there:
-
-```sh
-docker compose ps
-docker compose logs -f
-docker compose up -d                            # apply configuration changes
-docker compose pull && docker compose up -d     # move to a newer image
-docker compose down
-```
-
-Gated releases — immutable digest, health gate, automatic rollback:
-
-```sh
-sh tools/deploy_release.sh \
-  --image ghcr.io/<owner>/scrcpygate@sha256:<digest> \
-  --compose-dir /path/to/deployment \
-  --health-url http://127.0.0.1:5000/healthz
-# exit 0 deployed · 2 rolled back to the previous image · 3 rollback also unhealthy · 1 bad input
-```
-
-## Advanced and recovery
-
-**Forgot the admin password.** If no admin password was set when the account was created, the
-generated one was written to `data/initial_admin_password.txt` (mode `0600`) and deleted on the
-next start. If it is gone too, reset the password:
-
-```sh
-docker exec -e SCRCPYGATE_SHOW_GENERATED_PASSWORD=true scrcpygate python -m app.cli reset-admin
-# or, with the installer in play:
-./deploy.sh --reset-admin
-```
-
-**In-container lifecycle commands** (`app/cli.py`), all reachable through `docker exec` /
-`docker compose exec`:
-
-| Command | What it does |
-| --- | --- |
-| `bootstrap-admin` | create the admin account; needs `SCRCPYGATE_SHOW_GENERATED_PASSWORD=true` to print a generated password |
-| `reset-admin` | generate a new admin password (same display flag) |
-| `initial-password` | print the bootstrap password, if this call created the account and the environment value still matches |
-| `generate-alas-key` | provision the server-side ALAS token key (never printed) |
-| `alas-token-status` / `migrate-alas-token` | legacy ALAS token status (read-only) / import and rotate |
-
-**ALAS token migration** from the installer instead:
-
-```sh
-./deploy.sh --token-status
-./deploy.sh --migrate-alas-token
-```
-
-**`docker run` without Compose** — bridge and host recipes, password handling, USB passthrough and
-manual upgrades live in [docs/deployment/docker-run.md](docs/deployment/docker-run.md). They mirror
-the two compose files; if you take that path, upgrades and rollbacks are yours to handle.
-
-## Configuration
-
-`.env.example` documents every knob (`docker compose` and `deploy.sh` read it; the application
-itself never does).
-
-| Group | Variables |
-| --- | --- |
-| Networking | `WEB_SCRCPY_BIND`, `WEB_SCRCPY_PORT`, `WEB_SCRCPY_DATA_HOST`, `PUBLIC_BASE_URL`, `ALLOWED_HOSTS`, `ALLOWED_ORIGINS`, `TRUST_PROXY`, `TRUSTED_PROXY_IPS` |
-| Sessions and login guard | `SESSION_COOKIE_SECURE`, `MIN_PASSWORD_LENGTH`, `LOGIN_RATE_LIMIT_*`, `LOGIN_CAPTCHA_*` |
-| ADB and devices | `ADB_AUTOCONNECT`, `ADB_PATH`, `ADB_SERVER_SOCKET`, `ADB_HEARTBEAT_INTERVAL`, `ADB_ROTATION_POLL_INTERVAL`, `ADB_CONNECT_TIMEOUT` |
-| Streaming | `SCRCPY_STREAM_MODE`, `SCRCPY_SERVER_LOG_LEVEL`, `SCRCPY_I_FRAME_INTERVAL`, `VIDEO_QUEUE_*`, `SCRCPY_RAW_*` |
-| Logging and audit | `LOG_*`, `AUDIT_*`, `VIEWER_WATCH_RETENTION_DAYS` |
-| ALAS (optional) | `ALAS_EMBED_ORIGIN`, `ALAS_ALLOWED_HOSTS`, `ALAS_ALLOWED_CIDRS`, `ALAS_POLICY_*`, `ALAS_TOKEN_*` |
-| Image and build | `SCRCPYGATE_IMAGE`, `PYTHON_IMAGE`, `PIP_INDEX_URL` |
-
-- `SCRCPYGATE_IMAGE` selects the image to run: empty means the locally built `scrcpygate:local`;
-  for releases pin an immutable reference such as `ghcr.io/<owner>/scrcpygate@sha256:<digest>`.
-- Behind a slow network, set `PIP_INDEX_URL` to a nearby PyPI mirror before building.
-- ALAS token encryption keys are injected by your secret manager, or provisioned once into the
-  data directory; never put key material in `.env`.
-
-## Security model
-
-- Host/Origin allow-lists, optional proxy trust with explicit CIDRs, CSRF tokens on mutations,
-  `SameSite`/secure session cookies, and no API docs in production by default.
-- Login guard: failure counting, lockout windows, and a click-to-verify, built-in proof-of-work check after
-  repeated failures.
-- Device access is granted per user; watching and controlling are separate permissions, and
-  control is an explicit lease that can be released or taken over (with an audit trail).
-- ALAS: outbound requests are constrained by host/CIDR allow-lists and bounded response sizes;
-  the embedded UI enforces a visibility policy and audits denied actions.
-- Audit events are hash-chained, and the audit log has retention/alert limits.
-- Passwords are stored as PBKDF2-HMAC-SHA256 hashes (`pbkdf2_sha256$…`, 310k iterations by
-  default, per-account random salt, constant-time comparison), never reversibly. Session tokens are
-  stored as SHA-256 hashes, so a copy of the database cannot be replayed as a live session; the
-  ALAS token is AES-GCM encrypted with a key that lives outside the database. The database file
-  itself is not encrypted — that is what disk/volume encryption is for.
-- Active login sessions are listed on the security page (account, client, source IP, last activity)
-  and any of them can be ended from there — ending one also closes the WebSockets it was using.
-  `MAX_SESSIONS_PER_USER` caps concurrent sessions per account by dropping the oldest at login.
-- The container runs as a non-root user; the sample compose files drop all capabilities and
-  enable `no-new-privileges`.
-
-Login verification uses ScrcpyGate's own SHA-256 PoW by default: click the verification button, wait for the spinner, then sign in after the checkmark appears. Four small bounded puzzles reduce wait-time variance. Signed challenges expire and can be used only once for the bound account/source. PoW raises automation cost; it is not proof of human identity or a replacement for rate limiting, TLS, or a WAF.
-
-HTTPS (or localhost for testing) is required for WebCrypto. The default build bundles no ALTCHA/Cap code and makes no CAPTCHA service requests. `LOGIN_POW_PROVIDER=builtin` selects the default. Other providers require a separately installed, trusted adapter package exporting the `scrcpygate.pow` entry point (API v1), a dedicated static directory with `client.js`, and `issue`/`verify` methods; simply installing an upstream library is insufficient. Docker users install the adapter in a derived image. Select its entry-point name and restart; missing/invalid adapters stop startup rather than bypassing verification. Provider changes require fresh challenges; deployments with multiple workers/replicas remain unsupported by the process-local login limits.
-
-### Security controls in the admin console
-
-- **Access records:** open request details in place, or select **Ban** to choose a duration and reason in a dialog. Rescheduling preserves the existing reason. Bans disconnect existing connections; banning your own source also removes your access. Recover on the server with `./deploy.sh --unban <ip>`.
-- **Login protection:** customize initial PoW difficulty, escalation, ceiling, challenge lifetime, issuance interval, and failure thresholds. The light/balanced/stronger PoW presets change difficulty only. Each additional bit approximately doubles expected work. Benchmark locally and test on a phone before raising the ceiling; the built-in solver has a 30-second compute deadline. Save to apply to newly issued challenges.
-- **Regional restrictions → Database and automatic updates:** enter a MaxMind **Account ID and License Key**, not your MaxMind password. Blank fields keep saved values; changing the Account ID requires a new Key. Save, then check for updates to verify download access. Saving alone does not validate the credentials with MaxMind or enable enforcement.
-
-Saved MaxMind credentials live in `data/.geo-credentials.json` (or the configured data directory), as a private configuration file, **not encrypted**. Linux permissions are `0600`; Windows operators must restrict the data directory ACL. The API never returns the Key, and credentials are excluded from Git, Docker build inputs, and SQLite/settings exports. `deploy.sh` includes the file in private data backups; protect those backups as secrets. Keeping data on reinstall preserves the configuration; purging data removes it. Removing saved credentials leaves the existing country database and region policy intact.
-
-`GEO_ACCOUNT_ID` or `GEO_LICENSE_KEY` in the environment takes precedence for the **entire pair**, so both must be configured; environment and saved values are never mixed. Backend edits cannot override environment credentials. `GEO_UPDATE_ENABLED=false` disables downloads even if credentials are saved; use this with an externally managed, read-only database.
-
-The built-in updater checks every 12 hours by default, with jitter, using official HTTPS downloads and bounded redirects. Checks share a ten-minute cooldown and a local limit of 30 attempts per UTC day, including failures. Unchanged remote versions avoid a full download; invalid downloads keep the last usable database. A database older than 30 days is considered unavailable by this application's freshness policy. In enforce mode an unavailable database denies access, so configure and test updates before enabling enforcement.
-
-Start with **Observe**, preview your source, and configure trusted proxy CIDRs correctly if using a WAF or CDN. Never trust arbitrary forwarded headers. IP geolocation can be inaccurate for VPNs, proxies, and mobile networks; it supplements authentication and IP bans. Recovery: `./deploy.sh --geo-off`, or set `GEO_ENFORCE_DISABLED=true` and restart.
-
-MaxMind documentation: [generate a license key](https://support.maxmind.com/hc/en-us/articles/4407111582235-Generate-a-License-Key) · [database downloads and update schedule](https://support.maxmind.com/hc/en-us/articles/4408216129947-Download-and-Update-Databases). GeoLite Country currently updates on Tuesdays and Fridays; checking more often does not imply a new database each time.
-
----
-
-<sub>Apache-2.0 — see [LICENSE](LICENSE) · bundled third-party components are listed in [THIRD_PARTY.md](THIRD_PARTY.md)</sub>
+Built with [scrcpy](https://github.com/Genymobile/scrcpy), [FastAPI](https://github.com/fastapi/fastapi) and [Lucide](https://lucide.dev/). ScrcpyGate is licensed under [Apache 2.0](LICENSE). See [third-party notices](THIRD_PARTY.md) for bundled components.

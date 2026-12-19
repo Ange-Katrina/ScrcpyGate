@@ -1171,3 +1171,57 @@ html, body { margin:0; height:100%; }
 
 /* Closed drawers must also hide shadows and remain hidden without motion. */
 .alas-drawer:not(.open) { visibility:hidden; }
+
+.alas-drawer,
+.alas-link-drawer {
+  top:50%;
+  right:auto;
+  bottom:auto;
+  left:50%;
+  width:min(480px,calc(100vw - 32px));
+  max-height:calc(100dvh - 40px);
+  border:1px solid var(--admin-elev-border);
+  border-radius:12px;
+  box-shadow:0 24px 64px var(--c-shadow);
+  transform:translate(-50%,-46%) scale(.98);
+  opacity:0;
+  transition:transform 200ms var(--ease-standard),opacity 180ms var(--ease-fade),visibility 0s linear 200ms;
+}
+.alas-link-drawer { width:min(560px,calc(100vw - 32px)); }
+.alas-link-drawer .alas-drawer-body { flex:0 1 auto; }
+.alas-drawer.open,
+.alas-link-drawer.open { transform:translate(-50%,-50%) scale(1); opacity:1; transition-delay:0s; }
+.alas-drawer:not(.open) { transform:translate(-50%,-46%) scale(.98); }
+.alas-drawer-mask { backdrop-filter:blur(3px); }
+@media (max-width:640px) {
+  .alas-drawer,
+  .alas-link-drawer { width:calc(100vw - 24px); max-height:calc(100dvh - 24px); }
+  .alas-drawer-head { padding:14px 16px; }
+  .alas-drawer-body { padding:16px; }
+  .alas-drawer-actions { padding:12px 16px; }
+}
+
+/* First-use setup is a native modal so existing drawers remain inert. */
+#alasSetup {
+  position:fixed; margin:auto; width:min(460px, calc(100vw - 28px)); max-height:90dvh;
+  padding:26px; box-sizing:border-box; border:1px solid var(--admin-border); border-radius:20px;
+  color:var(--admin-text); background:var(--admin-surface); box-shadow:0 20px 75px #0003;
+}
+#alasSetup::backdrop { background:rgba(9,16,28,.48); backdrop-filter:blur(4px); }
+#alasSetup [hidden], #alasSetup:not([open]) { display:none!important; }
+#alasSetup h2 { font-size:21px; margin:12px 0 6px; }
+#alasSetup p { font-size:13px; line-height:1.65; color:var(--admin-muted); margin:6px 0 16px; overflow-wrap:anywhere; }
+#alasSetup .setup-symbol { display:grid; place-items:center; width:42px; height:42px; border-radius:13px; background:var(--admin-brand-soft); color:var(--admin-brand); }
+#alasSetup .setup-choice { width:100%; padding:15px 13px; display:grid; grid-template-columns:22px 1fr 16px; gap:12px; align-items:center; text-align:left; font:inherit; color:inherit; border-radius:13px; border:1px solid var(--admin-border); background:transparent; margin-top:10px; cursor:pointer; }
+#alasSetup .setup-choice:hover, #alasSetup .setup-choice:focus-visible { border-color:var(--admin-brand); background:var(--admin-brand-soft); }
+#alasSetup .setup-choice svg { color:var(--admin-brand); width:100%; }
+#alasSetup .setup-choice b { font-size:14px; }
+#alasSetup small { display:block; font-size:12px; margin-top:4px; color:var(--admin-muted); line-height:1.55; }
+#alasSetup label { display:block; margin:14px 0 6px; font-weight:600; font-size:13px; }
+#alasSetup input { width:100%; box-sizing:border-box; }
+#alasSetup code, #alasSetup #setupAddress { background:var(--admin-field); border-radius:8px; padding:9px; display:block; margin:5px 0; overflow-wrap:anywhere; white-space:pre-wrap; font-size:12px; user-select:text; }
+#alasSetup #setupAddress:empty, #alasSetup #setupNotice:empty { display:none; }
+#alasSetup #setupNotice { margin:14px 0 0; color:var(--admin-brand); }
+#alasSetup .setup-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-top:20px; }
+#alasSetup button:disabled { opacity:.55; cursor:wait; }
+@media (max-width:480px) { #alasSetup { padding:18px; } }

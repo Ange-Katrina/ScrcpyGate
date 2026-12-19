@@ -520,7 +520,7 @@
     function dashDeviceRow(d) {
       var deviceState = dashDeviceStatus(d);
       var online = deviceState === 'online';
-      var streaming = d.streaming === true || d.mirroring === true;
+      var streaming = online && (d.streaming === true || d.mirroring === true);
       var name = d.name || d.displayName || d.id || '—';
       // 名称下的副行显示 ADB 地址与延迟：仪表盘的设备载荷里没有型号字段（实测
       // 只有 id/name/enabled/can_*/adb_*/latency_ms/address/last_error 等），
@@ -540,7 +540,11 @@
       var alas = dashAlasValue(d);
       var alasTone = dashAlasToneForDevice(d);
       var alasCls = alasTone === 'ok' ? 'alas-ok' : (alasTone === 'error' ? 'alas-err' : (alasTone === 'unbound' ? 'alas-unbound' : 'alas-none'));
-      var status = streaming ? '<span class="status-chip mirroring"><span class="mini-dot" aria-hidden="true"></span>' + dashLocal('投屏中', 'Casting') + '</span>' : (online ? '<span class="status-chip idle"><span class="mini-dot" aria-hidden="true"></span>' + dashLocal('空闲', 'Idle') + '</span>' : (deviceState === 'offline' ? '<span class="status-chip offline"><span class="mini-dot" aria-hidden="true"></span>' + dashLocal('离线', 'Offline') + '</span>' : '<span class="status-chip unknown"><span class="mini-dot" aria-hidden="true"></span>' + dashLocal('未检查', 'Not checked') + '</span>'));
+      var tone = streaming ? 'mirroring' : online ? 'idle' : deviceState;
+      var label = streaming ? dashLocal('投屏中', 'Casting') : online ? dashLocal('空闲', 'Idle')
+        : d.connectionLabel ? (window.ScrcpyGateI18n ? window.ScrcpyGateI18n.t(d.connectionLabel) : d.connectionLabel)
+        : deviceState === 'offline' ? dashLocal('离线', 'Offline') : dashLocal('未检查', 'Not checked');
+      var status = '<span class="status-chip ' + tone + '"><span class="mini-dot" aria-hidden="true"></span>' + escDash(label) + '</span>';
       /* backport: frontend repo — the offline tab reads data-offline */
       // 非在线设备把 ADB 给出的原因放进状态列，否则离线只剩一个红点、看不出为什么。
       var reason = '';
@@ -851,11 +855,11 @@
       var body = document.getElementById('dash-devices-tbody'); if (!body) return;
       items = Array.isArray(items) ? items : [];
       body.innerHTML = items.length ? items.map(dashDeviceRow).join('') : '<tr><td colspan="7"><div class="table-empty">' + icon('smartphone') + '<span>' + dashLocal('暂无设备数据', 'No device data') + '</span></div></td></tr>';
-      var counts = { all: items.length, online: 0, offline: 0, unknown: 0, mirroring: 0, 'alas-err': 0 };
-      items.forEach(function (d) { var state = dashDeviceStatus(d); if (state === 'online') counts.online++; else if (state === 'offline') counts.offline++; else counts.unknown++; if (d.streaming || d.mirroring) counts.mirroring++; if (dashAlasToneForDevice(d) === 'error') counts['alas-err']++; });
+      var counts = { all: items.length, online: 0, offline: 0, checking: 0, unknown: 0, mirroring: 0, 'alas-err': 0 };
+      items.forEach(function (d) { var state = dashDeviceStatus(d); if (state === 'online') counts.online++; else if (state === 'offline') counts.offline++; else if (d.status === 'connecting') counts.checking++; else counts.unknown++; if (state === 'online' && (d.streaming || d.mirroring)) counts.mirroring++; if (dashAlasToneForDevice(d) === 'error') counts['alas-err']++; });
       Object.keys(counts).forEach(function (key) { var el = document.querySelector('[data-count-filter="' + key + '"]'); if (el) el.textContent = counts[key]; });
       setDash('dash-devices-count', dashLocal('共 ', '') + dashFormatCount(items.length) + dashLocal(' 台', ' devices'));
-      setDash('dash-devices-value', dashFormatCount(counts.online) + ' / ' + dashFormatCount(counts.all)); setDash('dash-devices-unit', dashLocal('在线', 'online')); setDash('dash-devices-note', dashFormatCount(counts.offline) + dashLocal(' 台离线', ' offline') + (counts.unknown ? ' · ' + dashFormatCount(counts.unknown) + dashLocal(' 台未检查', ' not checked') : '') + dashLocal(' · 数据来自设备服务', ' · Source: device service'));
+      setDash('dash-devices-value', dashFormatCount(counts.online) + ' / ' + dashFormatCount(counts.all)); setDash('dash-devices-unit', dashLocal('在线', 'online')); setDash('dash-devices-note', dashFormatCount(counts.offline) + dashLocal(' 台离线或不可用', ' offline or unavailable') + (counts.checking ? ' · ' + dashFormatCount(counts.checking) + dashLocal(' 台检查中', ' checking') : '') + (counts.unknown ? ' · ' + dashFormatCount(counts.unknown) + dashLocal(' 台未检查', ' not checked') : '') + dashLocal(' · 数据来自设备服务', ' · Source: device service'));
     }
     function renderDashSessions(items) {
       var body = document.getElementById('dash-sessions-tbody'); if (!body) return;
@@ -988,114 +992,6 @@
         loadDashboard({ force: true, runtime: true });
       }, DASHBOARD_REFRESH_MS);
     }
-    /* ---------- 系统更新（只读）：只显示当前/最新版本与宿主机更新命令 ----------
-       应用本身跑在只读镜像里、没有 Docker 访问权，所以这里刻意不提供下载或
-       「一键更新」按钮：检查走 /api/admin/update-check，应用由宿主机
-       `deploy.sh --update` 完成（先备份、只换镜像、失败回滚）。 */
-    var updateCheckInFlight = false;
-    function updateCommandText(info) {
-      return (info && info.hostCommand) || '—';
-    }
-    function renderUpdateCheck(info) {
-      if (!info) return;
-      setDash('update-current', info.currentVersion || '—');
-      setDash('update-latest', info.latestVersion || '—');
-      var state = document.getElementById('update-state');
-      var text;
-      var highlighted = false;
-      if (!info.ok) {
-        text = dashLocal('无法检查（离线或上游不可达）', 'Check unavailable (offline)');
-      } else if (info.noRelease) {
-        text = dashLocal('暂无已发布版本', 'No published release yet');
-      } else if (info.updateAvailable === true) {
-        text = dashLocal('有可用更新', 'Update available');
-        highlighted = true;
-      } else if (info.updateAvailable === false) {
-        text = dashLocal('已是最新', 'Up to date');
-      } else {
-        text = dashLocal('无法按版本号比较，请核对镜像引用', 'Versions cannot be compared; check the image reference');
-      }
-      if (state) {
-        state.textContent = text;
-        state.classList.toggle('is-new', highlighted);
-      }
-      setDash('update-command', updateCommandText(info));
-      var copyButton = document.getElementById('update-copy');
-      if (copyButton) copyButton.disabled = !info.hostCommand;
-      var hint = document.getElementById('update-hint');
-      if (hint) {
-        if (!info.ok) {
-          hint.textContent = dashLocal('检查失败：', 'Check failed: ') + (info.error || '')
-            + dashLocal('。可稍后点「检查更新」重试；离线部署出现这一行属正常。',
-              '. Retry with “Check for updates” later; this is expected for an offline deployment.');
-        } else if (info.noRelease) {
-          hint.textContent = dashLocal('镜像仓库可达，但尚无稳定版本、latest 或 edge 镜像。',
-            'The registry is reachable, but has no stable version, latest, or edge image.');
-        } else if (info.updateAvailable === true) {
-          hint.textContent = dashLocal('新版本 ', 'New release ')
-            + (info.latestVersion || '') + dashLocal('。在服务器上执行下面的命令应用更新；',
-              '. Apply it on the server with the command below; ')
-            + dashLocal('更新前备份数据库、配套密钥与 .env；失败时尝试恢复原镜像。数据库迁移不会自动回退。',
-              'it backs up the database, matching key, and .env, then attempts image rollback on failure. Database migrations are not rolled back automatically.');
-        } else {
-          hint.textContent = dashLocal('请在对应 bridge 部署目录执行命令。浮动标签需拉取后比较镜像；镜像回滚不会恢复数据库迁移。',
-            'Run the command in the matching bridge deployment directory. Floating tags require pulling to compare images; image rollback does not reverse database migrations.');
-        }
-      }
-      if (window.lucide) { window.lucide.createIcons(); }
-    }
-    function loadUpdateCheck(refresh) {
-      if (updateCheckInFlight) return Promise.resolve();
-      var api = window.ScrcpyGateApi;
-      if (!api || typeof api.isConfigured !== 'function' || !api.isConfigured('system.update')) {
-        setDash('update-state', dashLocal('接口未配置', 'Endpoint not configured'));
-        return Promise.resolve();
-      }
-      updateCheckInFlight = true;
-      setDash('update-state', dashLocal('检查中…', 'Checking…'));
-      return api.configured('system.update', refresh ? { refresh: 1 } : {})
-        .then(function (payload) { renderUpdateCheck(payload); })
-        .catch(function (error) {
-          setDash('update-state', dashLocal('无法检查', 'Check unavailable'));
-          var message = api.errorMessage ? api.errorMessage(error) : '';
-          setDash('update-hint', message || dashLocal('检查更新失败，请稍后重试。', 'Update check failed; retry later.'));
-        })
-        .finally(function () { updateCheckInFlight = false; });
-    }
-    function copyUpdateCommand() {
-      var code = document.getElementById('update-command');
-      var button = document.getElementById('update-copy');
-      if (!code) return;
-      var done = function () {
-        var label = button ? button.querySelector('span') : null;
-        if (!label) return;
-        var original = label.textContent;
-        label.textContent = dashLocal('已复制', 'Copied');
-        window.setTimeout(function () { label.textContent = original; }, 1600);
-      };
-      var text = code.textContent || '';
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(done).catch(function () {});
-        return;
-      }
-      // 没有剪贴板权限时退化成选中文本，用户可自行复制（只读展示不受影响）。
-      try {
-        var range = document.createRange();
-        range.selectNodeContents(code);
-        var selection = window.getSelection();
-        selection.removeAllRanges();
-        selection.addRange(range);
-      } catch (error) {
-        /* ignore */
-      }
-    }
-    (function wireUpdateCheck() {
-      var button = document.getElementById('update-check-btn');
-      if (button) button.addEventListener('click', function () { loadUpdateCheck(true); });
-      var copy = document.getElementById('update-copy');
-      if (copy) copy.addEventListener('click', copyUpdateCommand);
-    })();
-
     function loadDashboard(options) {
       options = options || {};
       if (document.visibilityState && document.visibilityState !== 'visible') {
@@ -1396,6 +1292,5 @@
       }, { passive: true });
     }
     renderDashDevices([]); renderDashSessions([]); loadDashboard({ force: true, runtime: true });
-    loadUpdateCheck(false);
     if (window.ScrcpyGateSession) { window.ScrcpyGateSession.start().catch(function () {}); }
   })();

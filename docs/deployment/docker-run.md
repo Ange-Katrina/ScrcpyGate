@@ -2,7 +2,7 @@
 
 [English](docker-run.md) · [简体中文](docker-run.zh.md) · [Back to README](../../README.md)
 
-The maintained deployment path is [Docker Compose](../../README.md#docker-compose). This page is
+The maintained deployment path is [Docker Compose](guide.md#docker-compose). This page is
 for hosts where Compose is unavailable or unwanted: it mirrors the two compose files with plain
 `docker run` commands. Everything here runs the **same image** and the **same `app.main:app`** —
 only networking and the lifecycle tooling differ.
@@ -154,7 +154,7 @@ docker exec -e SCRCPYGATE_SHOW_GENERATED_PASSWORD=true scrcpygate python -m app.
 
 Health endpoint: `GET /healthz`. If you omitted `INITIAL_ADMIN_PASSWORD` when the admin account
 was first created, the generated password was written to `data/initial_admin_password.txt`
-(mode `0600`) and deleted on the next start; if that file is gone too, the command above is the way
+(mode `0600`) and removed after password change/reset or cleanup after 24 hours; if that file is gone too, the command above is the way
 back in.
 
 ## Mapping back to Compose

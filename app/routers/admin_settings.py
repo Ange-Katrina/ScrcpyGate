@@ -43,6 +43,7 @@ def admin_ui_settings_payload() -> dict:
             "expiryReminderDays": settings["expiry_reminder_days"],
             "stopAlasOnExpiry": settings["stop_alas_on_expiry"],
             "logRetentionDays": settings["log_retention_days"],
+            "runtimeRetentionDays": settings["runtime_retention_days"],
             "accessLogEnabled": settings["access_log_enabled"],
             "accessRetentionDays": settings["access_retention_days"],
             "geoMode": settings["geo_mode"],
@@ -70,6 +71,7 @@ _UI_SETTING_FIELDS = (
     ("expiryReminderDays", "expiry_reminder_days", ("int", 0, 90)),
     ("stopAlasOnExpiry", "stop_alas_on_expiry", "bool"),
     # 日志保存时长：固定档位（0 = 不清理），不是任意天数。
+    ("runtimeRetentionDays", "runtime_retention_days", ("choice", storage.LOG_RETENTION_DAY_OPTIONS)),
     ("logRetentionDays", "log_retention_days", ("choice", storage.LOG_RETENTION_DAY_OPTIONS)),
     # 访问记录（VIS）：采集开关与保留档位，与日志同样是固定档位。
     ("accessLogEnabled", "access_log_enabled", "bool"),
@@ -252,7 +254,6 @@ def _normalize_ui_setting_updates(payload: dict) -> dict:
 # 但 mirror_runtime / mirror_websocket 从不读它，前端也从不发送它（前端那些
 # adaptive* 是 CSS 自适应画面尺寸，同名不同事）。既然没有消费者，就不要把它写进
 # 用户会打开看的配置文件——留在导出里等于一个假开关。
-_VIDEO_IMPORT_BOOL_KEYS = ("video_user_custom_tuning",)
 _VIDEO_IMPORT_INT_KEYS = ("video_bit_rate", "max_size", "max_fps")
 _VIDEO_IMPORT_PROFILE_KEYS = ("video_profile", "video_fullscreen_profile")
 _ALAS_IMPORT_FORBIDDEN_KEYS = ("token", "api_token", "clear_token")
@@ -269,9 +270,6 @@ def _normalize_imported_video(section: dict) -> dict[str, str]:
     numeric value that the runtime would otherwise reject.
     """
     updates: dict[str, str] = {}
-    for key in _VIDEO_IMPORT_BOOL_KEYS:
-        if key in section and section[key] is not None:
-            updates[key] = "true" if parse_bool_strict(section[key]) else "false"
     for key in _VIDEO_IMPORT_INT_KEYS:
         if key in section and section[key] not in (None, ""):
             updates[key] = str(int_value(section[key], key, 0))
@@ -291,6 +289,11 @@ def _normalize_imported_video(section: dict) -> dict[str, str]:
                 field="auto_stop_minutes",
             )
         updates["auto_stop_minutes"] = str(minutes)
+        updates["unwatched_seconds"] = str(minutes * 60)
+    if any(key in section for key in storage.VIEWER_STOP_SETTING_KEYS):
+        from .admin_video import _viewer_stop_updates
+
+        updates.update(_viewer_stop_updates(section, storage.get_settings()))
     if section.get("max_session_minutes") not in (None, ""):
         try:
             session_minutes = int(section["max_session_minutes"])
@@ -388,11 +391,12 @@ def _validate_imported_workbench(section: dict) -> dict[str, str]:
         )
         if raw_layout is None and isinstance(raw_features, dict) and "level1" in raw_features:
             raw_layout = raw_features
-        layout = (
+        if raw_layout is not None:
+            # Validate before applying the same catalog migration used by normal reads.
             workbench_features.normalize_layout(raw_layout, strict=True)
-            if raw_layout is not None
-            else workbench_features.default_layout()
-        )
+            layout = workbench_features.layout_from(raw_layout, stored_switches=switches)
+        else:
+            layout = workbench_features.default_layout()
     except ValueError as exc:
         raise HTTPException(
             status_code=400,
@@ -562,14 +566,15 @@ def _admin_ui_settings_export_payload() -> dict:
         "video_enabled_presets",
         "video_bandwidth_preset",
         "video_max_size_limit",
-        "video_user_custom_tuning",
         "video_fullscreen_profile",
         "auto_stop_minutes",
         # 真正生效的单次投屏时长上限（0 = 不限）。此前导出只带了失效的
         # maxMirrorHours，导致「导出→导入」会把管理员设的时长上限悄悄丢成默认值。
         "max_session_minutes",
     )
-    video = {key: storage.get_settings([key]).get(key) for key in video_keys}
+    video_settings = storage.get_settings()
+    video = {key: video_settings.get(key) for key in video_keys}
+    video.update(storage.viewer_stop_settings(video_settings))
     export_theme = str(settings["ui_theme_mode"])
     if export_theme == "system":
         export_theme = "auto"
@@ -581,6 +586,7 @@ def _admin_ui_settings_export_payload() -> dict:
             "expiryReminderDays": settings["expiry_reminder_days"],
             "stopAlasOnExpiry": settings["stop_alas_on_expiry"],
             "logRetentionDays": settings["log_retention_days"],
+            "runtimeRetentionDays": settings["runtime_retention_days"],
             "accessLogEnabled": settings["access_log_enabled"],
             "accessRetentionDays": settings["access_retention_days"],
             "geoMode": settings["geo_mode"],
@@ -595,7 +601,8 @@ def _admin_ui_settings_export_payload() -> dict:
                 storage.get_setting(workbench_features.SETTING_KEY, "")
             ),
             "layout": workbench_features.layout_from(
-                storage.get_setting(workbench_features.LAYOUT_KEY, "")
+                storage.get_setting(workbench_features.LAYOUT_KEY, ""),
+                stored_switches=storage.get_setting(workbench_features.SETTING_KEY, ""),
             ),
         },
         "exportedAt": int(time.time()),

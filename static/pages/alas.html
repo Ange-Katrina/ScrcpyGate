@@ -233,13 +233,51 @@
   </main>
 
 
+  <dialog id="alasSetup" aria-labelledby="setupTitle">
+    <div class="setup-symbol"><i data-lucide="bot"></i></div>
+    <h2 id="setupTitle">连接 ALAS</h2>
+    <p id="setupIntro">连接后即可在工作台查看运行状态和管理配置。也可以稍后再设置。</p>
+    <div id="setupChoices">
+      <button type="button" class="setup-choice" id="setupDetect">
+        <i data-lucide="scan-search"></i><span><b>检测本机</b><small>查找 ALAS 和 Runtime API，仅检测，不安装</small></span><i data-lucide="chevron-right"></i>
+      </button>
+      <button type="button" class="setup-choice" id="setupManual">
+        <i data-lucide="link"></i><span><b>手动填写</b><small>输入已有服务的地址和 API Token</small></span><i data-lucide="chevron-right"></i>
+      </button>
+    </div>
+    <div id="setupResult" hidden>
+      <p id="setupAddress" dir="ltr"></p>
+      <div id="setupGuide" hidden>
+        <p>如需在宿主机上查找或安装，请在 ScrcpyGate 目录执行以下命令。将示例路径替换为可信的 ALAS 目录，开启助手后重新检测。</p>
+        <code>./deploy.sh --runtime scan</code>
+        <code>./deploy.sh --runtime assist --root /opt/ALAS</code>
+      </div>
+    </div>
+    <form id="setupForm" hidden>
+      <label for="setupUrl">Runtime URL</label>
+      <input id="setupUrl" class="alas-input" required type="url" autocomplete="off" placeholder="http://127.0.0.1:22267">
+      <label for="setupSecret">API Token</label>
+      <input id="setupSecret" class="alas-input" required type="password" autocomplete="new-password" maxlength="512">
+      <p>验证成功后将启用 ALAS 并保存连接设置。</p>
+    </form>
+    <p role="status" aria-live="polite" id="setupNotice"></p>
+    <div class="setup-actions">
+      <button class="btn-ghost" type="button" id="setupBack" hidden>返回</button>
+      <button class="btn-ghost" type="button" id="setupSkip">暂时跳过</button>
+      <button class="btn-primary" id="setupSave" type="submit" form="setupForm" hidden>验证并连接</button>
+      <button class="btn-primary" id="setupInstall" type="button" hidden>安装 Runtime</button>
+      <button class="btn-primary" id="setupFill" type="button" hidden>手动填写</button>
+    </div>
+  </dialog>
   <div class="alas-drawer-mask" id="alasConnMask" hidden></div>
-  <aside class="alas-drawer" id="alasConnDrawer" aria-label="ALAS 连接设置" aria-hidden="true" inert>
+  <section class="alas-drawer" id="alasConnDrawer" role="dialog" aria-modal="true" aria-label="ALAS 连接设置" aria-hidden="true" inert>
     <div class="alas-drawer-head">
       <div><h2>ALAS 连接设置</h2><p>Runtime 地址与访问凭据</p></div>
       <button class="alas-row-action" type="button" data-close-drawer="alasConnDrawer" aria-label="关闭连接设置" title="关闭"><i data-lucide="x"></i></button>
     </div>
     <div class="alas-drawer-body">
+      <button type="button" class="btn-ghost" id="alasSetupBtn"><i data-lucide="wand-sparkles"></i>初始化向导</button>
+      <button type="button" class="btn-ghost" id="alasMatchBtn">按 ADB 地址匹配管理员配置</button>
       <div class="alas-toggle-row">
         <div><strong>启用 ALAS 服务</strong><div class="alas-chips"><span class="chip" id="alasServiceChip">当前已启用</span></div></div>
         <label class="alas-switch"><input type="checkbox" id="alasServiceEnabled"><span class="alas-switch-track"></span></label>
@@ -260,11 +298,10 @@
         </div>
       </div>
       <div class="alas-field">
-        <label for="alasTokenInput">API Token</label>
+        <div class="sg-heading-help"><label for="alasTokenInput">API Token</label><span class="sg-help"><button class="sg-help-trigger" type="button" aria-label="API Token 保存说明" aria-describedby="alas-token-help" aria-expanded="false"><i data-lucide="info" aria-hidden="true"></i></button><span class="sg-help-pop" id="alas-token-help" role="tooltip">已保存的 Token 不会回显；输入新值并保存可更新，留空则保持不变。</span></span></div>
         <div class="alas-input-row">
-          <input class="alas-input" type="password" id="alasTokenInput" placeholder="输入新 Token 以更新，留空保持不变" spellcheck="false" autocomplete="new-password">
+          <input class="alas-input" type="password" id="alasTokenInput" placeholder="输入新 Token 以更新，留空保持不变" spellcheck="false" autocomplete="new-password" aria-describedby="alas-token-help">
         </div>
-        <span class="alas-field-hint">已保存的 Token 不会回显；在此输入新值并点击“保存连接设置”即可更新</span>
         <div class="alas-inline-warning" id="alasTokenKeyWarning" hidden role="status" aria-live="polite">
           <i data-lucide="triangle-alert" aria-hidden="true"></i>
           <span id="alasTokenKeyWarningText">服务端未配置 ALAS Token 加密密钥，保存 Token 会被拒绝；请注入 ALAS_TOKEN_ENCRYPTION_KEY 或运行 python -m app.cli generate-alas-key</span>
@@ -279,10 +316,10 @@
       <button class="btn-ghost" type="button" data-close-drawer="alasConnDrawer">取消</button>
       <button class="btn-primary" id="alasSaveConnBtn" type="button"><i data-lucide="check"></i><span>保存连接设置</span></button>
     </div>
-  </aside>
+  </section>
 
   <div class="alas-drawer-mask" id="alasLinkMask" hidden></div>
-  <aside class="alas-drawer alas-link-drawer" id="alasLinkDrawer" aria-label="配置关联" aria-hidden="true" inert>
+  <section class="alas-drawer alas-link-drawer" id="alasLinkDrawer" role="dialog" aria-modal="true" aria-labelledby="alasLinkTitle" aria-hidden="true" inert>
     <div class="alas-drawer-head">
       <div><h2 id="alasLinkTitle">新增关联</h2><p id="alasLinkSubtitle">为用户连接设备与 ALAS 配置</p></div>
       <button class="alas-row-action" type="button" data-close-drawer="alasLinkDrawer" aria-label="关闭配置关联" title="关闭"><i data-lucide="x"></i></button>
@@ -326,7 +363,7 @@
       <button class="btn-ghost" type="button" data-close-drawer="alasLinkDrawer">取消</button>
       <button class="btn-primary" id="alasLinkSaveBtn" type="button" disabled><i data-lucide="check"></i><span>创建关联</span></button>
     </div>
-  </aside>
+  </section>
 
   <div class="alas-modal-mask" id="alasModalMask" hidden></div>
   <div class="alas-modal" id="alasConfirmModal" role="dialog" aria-modal="true" aria-labelledby="alasConfirmTitle" aria-hidden="true" hidden>

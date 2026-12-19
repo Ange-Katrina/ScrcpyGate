@@ -3,21 +3,87 @@
 from __future__ import annotations
 
 import asyncio
+import re
+import time
+from functools import lru_cache
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 
-from .. import i18n, security, storage
+from .. import device_metrics, i18n, security, storage
 from ..adb_monitor import adb_monitor
 from ..booleans import InvalidBooleanValue, parse_bool_strict
-from ..mirror_manager import manager
+from ..mirror_manager import exposed_snapshot, manager
 from ..mirror_runtime import acquire_control_lock, release_control_lock
 from ..http_helpers import parse_body, video_option_error_message
 from ..services.audit_service import audit_request
-from ..services.domain_helpers import fullscreen_video_options, user_video_options
+from ..services.domain_helpers import fullscreen_video_options, grid_video_options, user_video_options
 from ..services.mirror_service import public_mirror_failure, public_sessions_for_user, resolve_device_or_404
 from ..video_options import VideoOptionError, public_video_options
 
 router = APIRouter()
+
+
+# ALAS module/config/server.py: VALID_PACKAGE and confirmed VALID_CHANNEL_PACKAGE.
+_AZUR_LANE = frozenset({
+    "com.bilibili.azurlane", "com.YoStarEN.AzurLane", "com.YoStarJP.AzurLane",
+    "com.hkmanjuu.azurlane.gp", "com.hkmanjuu.azurlane.gp.mc",
+    "com.tencent.tmgp.bilibili.blhx", "com.yiwu.blhx.yx15",
+    *("com.bilibili.blhx." + suffix for suffix in (
+        "huawei", "honor", "mi", "baidu", "qihoo", "nearme.gamecenter", "vivo",
+        "mz", "dl", "lenovo", "uc", "mzw", "m4399", "bilibiliMove",
+    )),
+})
+
+
+def _azur_lane_focused(output: str) -> bool:
+    # Never match background activities in the dump or a partial package name.
+    for marker in ("mCurrentFocus", "mFocusedApp"):
+        match = re.search(r"(?m)^\s*" + marker + r"\s*=([^\n]*)", output)
+        if match:
+            component = re.search(r"(?:^|\s)([\w.]+)/", match[1])
+            return bool(component and component[1] in _AZUR_LANE)
+    return False
+
+
+@lru_cache(maxsize=128)
+def _wheel_touch_mode(address: str, _time_bucket: int) -> bool:
+    from adb_manager import ADBManager
+
+    ok, output = ADBManager()._run_adb_command(
+        ["shell", "dumpsys window | grep -E 'mCurrentFocus=|mFocusedApp='"],
+        device_id=address, timeout=1,
+    )
+    return ok and _azur_lane_focused(output)
+
+
+@router.get("/api/devices/{device_id}/wheel-mode")
+async def api_wheel_mode(device_id: str, request: Request, response: Response):
+    user = security.require_active_user(request)
+    real_id = await asyncio.to_thread(resolve_device_or_404, device_id)
+    owner = await asyncio.to_thread(storage.get_lock, real_id)
+    if not owner or owner["username"] != user["username"] or not await asyncio.to_thread(
+        storage.user_can, user["username"], real_id, "control"
+    ):
+        raise HTTPException(status_code=403, detail=i18n.translate("server.error.device_denied"))
+    device = await asyncio.to_thread(storage.get_device, real_id)
+    if not device or not device["enabled"]:
+        raise HTTPException(status_code=404, detail=i18n.translate("server.error.device_not_found"))
+    response.headers["Cache-Control"] = "no-store"
+    touch = await asyncio.to_thread(_wheel_touch_mode, str(device["address"] or real_id), int(time.monotonic()))
+    return {"touch": touch}
+
+
+@router.get("/api/devices/{device_id}/metrics")
+async def api_device_metrics(device_id: str, request: Request, response: Response):
+    security.require_admin(request)
+    real_id = await asyncio.to_thread(resolve_device_or_404, device_id)
+    device = await asyncio.to_thread(storage.get_device, real_id)
+    if not device:
+        raise HTTPException(status_code=404, detail=i18n.translate("server.error.device_not_found"))
+    result = await asyncio.to_thread(device_metrics.snapshot, str(device["address"] or real_id))
+    security.require_admin(request)
+    response.headers["Cache-Control"] = "no-store"
+    return result
 
 
 def _optional_bool(payload: dict, key: str) -> bool:
@@ -38,7 +104,7 @@ def _optional_bool(payload: dict, key: str) -> bool:
 
 
 @router.post("/api/devices/{device_id}/mirror/start")
-async def api_mirror_start(device_id: str, request: Request):
+async def api_mirror_start(device_id: str, request: Request, compact: bool = False):
     security.verify_csrf(request)
     user = security.require_active_user(request)
     real_device_id = await asyncio.to_thread(resolve_device_or_404, device_id)
@@ -56,7 +122,12 @@ async def api_mirror_start(device_id: str, request: Request):
         raise HTTPException(status_code=403, detail=i18n.translate("server.error.device_denied"))
     payload = await parse_body(request)
     try:
-        options = await asyncio.to_thread(user_video_options, user["username"], payload or None)
+        if payload.get("profile") == "grid":
+            if set(payload) - {"profile", "max_fps"}:
+                raise VideoOptionError("invalid preview options", "server.video_error.custom_tuning_disabled")
+            options = await asyncio.to_thread(grid_video_options, user["username"], payload.get("max_fps", 1))
+        else:
+            options = await asyncio.to_thread(user_video_options, user["username"], payload or None)
     except VideoOptionError as exc:
         raise HTTPException(status_code=400, detail=video_option_error_message(exc)) from exc
     if _optional_bool(payload, "save_preference"):
@@ -115,12 +186,20 @@ async def api_mirror_start(device_id: str, request: Request):
         target_id=real_device_id,
         metadata={"video": public_video_options(options)},
     )
-    return {
-        "ok": ok,
-        "viewer_token": viewer_token,
-        "sessions": await public_sessions_for_user(user),
-        "stopped": 0,
-    }
+    result = {"ok": ok, "viewer_token": viewer_token, "stopped": 0}
+    if compact:
+        # The workbench only reads the selected session. Avoid enumerating
+        # unrelated devices and looking up every control lock on each start.
+        session = manager.sessions.get(real_device_id)
+        sessions = {}
+        if session and await asyncio.to_thread(storage.user_can, user["username"], real_device_id, "view"):
+            public_id = await asyncio.to_thread(storage.public_device_id, real_device_id)
+            sessions[public_id] = exposed_snapshot(session, public_id)
+        result["sessions"] = sessions
+        result["viewer_stop"] = await asyncio.to_thread(storage.viewer_stop_settings)
+    else:
+        result["sessions"] = await public_sessions_for_user(user)
+    return result
 
 
 @router.put("/api/devices/{device_id}/mirror/settings")

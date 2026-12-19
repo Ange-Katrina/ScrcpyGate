@@ -37,7 +37,7 @@
     });
     // 管理页守卫:非管理员显示无权限遮罩
     var adminPage = document.querySelector('[data-admin-page]');
-    if (adminPage && !isAdmin(user)) {
+    if (adminPage && user && !isAdmin(user)) {
       if (!document.getElementById('sg-admin-guard')) {
         var guard = document.createElement('div');
         guard.id = 'sg-admin-guard';
@@ -94,9 +94,17 @@
   function load(options) {
     options = options || {};
     if (state.promise && !options.force) return state.promise;
-    state.promise = window.ScrcpyGateApi.get('session.current', {
-      timeout: options.timeout
-    }).then(function (payload) {
+    function readSession(retries) {
+      return window.ScrcpyGateApi.get('session.current', { timeout: options.timeout }).catch(function (error) {
+        var status = error && error.detail && error.detail.status;
+        var transient = error && (error.code === 'NETWORK_ERROR' || error.code === 'TIMEOUT' || status >= 500);
+        if (!transient || !retries) throw error;
+        return new Promise(function (resolve) {
+          window.setTimeout(resolve, retries === 2 ? 1000 : 3000);
+        }).then(function () { return readSession(retries - 1); });
+      });
+    }
+    state.promise = readSession(2).then(function (payload) {
       state.user = unwrap(payload);
       state.loaded = true;
       state.error = null;
@@ -106,6 +114,8 @@
     }).catch(function (error) {
       state.loaded = false;
       state.error = error;
+      state.promise = null;
+      state.user = null;
       render(null);
       applyRoleUI(null);
       throw error;

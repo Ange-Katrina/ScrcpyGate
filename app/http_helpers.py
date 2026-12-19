@@ -14,6 +14,7 @@ from fastapi import HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from . import alas, i18n, security, storage
+from .config_defaults import DEFAULTS
 from .alas_embed_content import denied_page_html
 from .alas_embed_policy import config_query_values
 from .account_access import account_connections
@@ -64,6 +65,8 @@ SERVER_ERROR_MESSAGE_KEYS = {
     "invalid_login_guard_config": "server.error.invalid_request",
     "invalid_login_guard_field": "server.error.invalid_request",
     "invalid_login_guard_boolean": "server.error.invalid_boolean",
+    "captcha_after_failures must be below lockout_threshold": "server.error.invalid_guard_threshold",
+    "invalid_login_guard_difficulty": "server.error.invalid_guard_difficulty",
     "invalid_login_guard_value": "server.error.invalid_guard_value",
     "device_view_permission_required": "server.error.device_view_permission_required",
     "account_expired_or_missing": "server.error.account_expired_or_missing",
@@ -84,7 +87,7 @@ SERVER_ERROR_MESSAGE_KEYS = {
 PASSWORD_MIN_LENGTH_ERROR_RE = re.compile(r"^Password must be at least (?P<min>\d+) characters$")
 API_REQUEST_BODY_MAX_BYTES = security.env_int(
     "API_REQUEST_BODY_MAX_BYTES",
-    1024 * 1024,
+    DEFAULTS["API_REQUEST_BODY_MAX_BYTES"],
     1024,
     16 * 1024 * 1024,
 )
@@ -191,6 +194,7 @@ def user_payload(user: dict) -> dict:
         "is_admin": user["role"] == "admin",
         "video_mode": "normal",
         "must_change_password": bool(user.get("must_change_password")),
+        "password_reminder_pending": bool(user.get("password_reminder_pending")),
         "last_login_at": user.get("last_login_at"),
         "last_login_ip": user.get("last_login_ip") or "",
         "enabled": bool(user.get("enabled", 1)),

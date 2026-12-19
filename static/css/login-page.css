@@ -504,10 +504,21 @@
     font-size: 12px; padding: 2px 10px; border-radius: 999px;
     border: 1px solid var(--c-border); color: var(--c-text-sub);
 }
-/* 输入框上方不再重复「用户名 / 密码」标签：语义由 placeholder + aria-label 承担，
-   视觉上只留字段行本身。原先靠「标签 + 字段行」相邻选择器给字段行的 10px 圆角与
-   46px 高度改为直接落在 .login-field 上，字段尺寸保持不变。 */
-.login-card #login-title { font-size:30px; letter-spacing:-.025em; }
+/* Keep field names visible after users enter a value. */
+.login-card {
+    background: var(--card);
+    border-radius: 16px;
+    box-shadow: 0 16px 44px var(--deep-shadow);
+}
+.login-toolbar {
+    background: var(--card);
+    border-radius: 12px;
+    box-shadow: 0 4px 16px var(--deep-shadow);
+}
+body:has(.login-card) { background: var(--carbon-mid); }
+.login-card #login-title { font-size:30px; letter-spacing:0; }
+.login-field-group { display:grid; gap:6px; }
+.login-field-label { color:var(--c-text-sub); font-size:13px; font-weight:600; line-height:1.4; }
 #login-form .login-field { border-radius:10px; min-height:46px; }
 #login-form input { font-size:16px; }
 #pwd-toggle { min-width:44px; min-height:44px; }
@@ -541,3 +552,32 @@
 @keyframes login-pow-check { from { stroke-dashoffset:28; } to { stroke-dashoffset:0; } }
 @media (prefers-reduced-motion:reduce) { .login-pow-button, .login-pow-indicator, .login-pow-indicator path { animation:none !important; transition:none !important; } }
 @media (max-width:360px) { .login-pow-brand { display:none; } }
+
+#login-form .login-remember {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 36px;
+  font-size: 14px;
+  cursor: pointer;
+}
+#login-form #login-remember {
+  appearance: auto;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+#login-title, .login-notice { overflow-wrap:anywhere; }
+.login-notice { margin:12px auto 0; font-size:14px; line-height:1.6; text-align:center; white-space:pre-wrap; }
+#login-proof-time { margin-left:auto; white-space:nowrap; font-size:12px; font-variant-numeric:tabular-nums; }
+.login-pow-button[data-state="verified"] .login-pow-brand { display:none; }
+.login-pow-button[data-state="verified"] { background:color-mix(in srgb,var(--primary) 7%,var(--card)); }
+.login-pow-button[data-state="expired"] { border-style:dashed; }
+.login-pow-brand { min-width:0; max-width:38%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#login-captcha-label { overflow-wrap:anywhere; }
+@media (max-width:480px) {
+  .login-pow-button { padding:12px; gap:8px; min-height:54px; }
+  .login-lock-countdown { font-size:16px; }
+}

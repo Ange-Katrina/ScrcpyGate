@@ -119,10 +119,13 @@
           id: d.id,
           internalId: d.internalId || d.internal_id || d.real_device_id || d.id,
           name: d.name || d.displayName || d.serial || d.id || '未命名设备',
+          codec: d.codec || null,
+          quality: d.quality || null,
           adb: d.adb || d.address || d.endpoint || '',
           note: d.note || d.description || '',
           enabled: d.enabled !== false,
           status: status,
+          connectionLabel: d.connectionLabel,
           latency: d.latency == null ? null : d.latency,
           heartbeat: d.heartbeat || d.lastSeen || '—',
           viewers: Number(d.viewers || d.viewerCount || 0),
@@ -189,9 +192,17 @@
         }, 3000);
       }
 
-      /* ===== 抽屉控制（新增 / 编辑设备） ===== */
+      /* ===== Device dialogs ===== */
+      var deviceDialogOpener = null;
+      var accessDialogOpener = null;
+      function restoreDialogFocus(dialog, opener) {
+        if (!dialog.contains(document.activeElement)) return;
+        if (opener && opener.isConnected && !opener.disabled && !opener.closest('[inert]')) opener.focus({ preventScroll: true });
+        else document.activeElement.blur();
+      }
       function openDrawer() {
         var drawer = $('devDrawer'), mask = $('devDrawerMask');
+        deviceDialogOpener = document.activeElement;
         drawer.classList.add('open');
         mask.classList.add('open');
         drawer.setAttribute('aria-hidden', 'false');
@@ -202,20 +213,23 @@
       }
       function closeDrawer() {
         var drawer = $('devDrawer'), mask = $('devDrawerMask');
+        if (!drawer.classList.contains('open')) return;
+        restoreDialogFocus(drawer, deviceDialogOpener);
         drawer.classList.remove('open');
         mask.classList.remove('open');
         drawer.setAttribute('aria-hidden', 'true');
         drawer.setAttribute('inert', '');
-        setTimeout(function () { mask.hidden = true; }, 190);
+        setTimeout(function () { if (!mask.classList.contains('open')) mask.hidden = true; }, 190);
       }
 
       var accessState = { permissions: [], permissionBaseline: {}, users: [], alas: [], configs: [], activeTab: 'users', grantContext: '' };
       function closeAccessDrawer() {
         var drawer = $('devAccessDrawer'), mask = $('devAccessMask');
-        if (!drawer) return;
+        if (!drawer || !drawer.classList.contains('open')) return;
+        restoreDialogFocus(drawer, accessDialogOpener);
         drawer.classList.remove('open'); mask.classList.remove('open');
         drawer.setAttribute('aria-hidden', 'true'); drawer.setAttribute('inert', '');
-        setTimeout(function () { mask.hidden = true; $('devAccessBtn').focus(); }, 190);
+        setTimeout(function () { if (!mask.classList.contains('open')) mask.hidden = true; }, 190);
       }
       function showAccessError(message) {
         $('devAccessError').textContent = message || '保存失败';
@@ -412,6 +426,7 @@
       function openAccessDrawer() {
         var device = currentAccessDevice();
         if (!device) { toast('请先选择设备', 'error'); return Promise.resolve(); }
+        accessDialogOpener = document.activeElement;
         $('devAccessError').hidden = true;
         $('devAccessTitle').textContent = '权限与绑定';
         $('devAccessSubtitle').textContent = '分别管理用户访问和 ALAS 关联';
@@ -554,8 +569,24 @@
       });
       document.addEventListener('keydown', function (e) {
         if (e.key === 'Escape') {
-          closeDrawer();
-          closeModal('devDeleteModal'); closeModal('devDisableModal');
+          if (!$('devDeleteModal').hidden) closeModal('devDeleteModal');
+          else if (!$('devDisableModal').hidden) closeModal('devDisableModal');
+          else if ($('devAccessDrawer').classList.contains('open')) closeAccessDrawer();
+          else closeDrawer();
+        }
+        if (e.key === 'Tab') {
+          var dialog = $('devAccessDrawer').classList.contains('open') ? $('devAccessDrawer') :
+            ($('devDrawer').classList.contains('open') ? $('devDrawer') : null);
+          if (!dialog || !$('devDeleteModal').hidden || !$('devDisableModal').hidden) return;
+          var nodes = Array.prototype.filter.call(dialog.querySelectorAll('button, input, select, textarea, [tabindex]'), function (node) {
+            return !node.disabled && !node.hidden && node.tabIndex >= 0 && node.getClientRects().length;
+          });
+          if (!nodes.length) return;
+          var first = nodes[0], last = nodes[nodes.length - 1];
+          if (!dialog.contains(document.activeElement) || (e.shiftKey ? document.activeElement === first : document.activeElement === last)) {
+            e.preventDefault();
+            (e.shiftKey ? last : first).focus();
+          }
         }
       });
 
@@ -565,6 +596,7 @@
         var text = dashboard.statusLabel ? dashboard.statusLabel(st) : (
           st === 'disabled' ? '已禁用' : (st === 'online' ? '在线' : (st === 'offline' ? '离线' : (st === 'connecting' ? '连接中' : (st === 'check-fail' ? '检测失败' : '未检查'))))
         );
+        if (d.connectionLabel) text = tr(d.connectionLabel);
         if (st === 'disabled') { return { chip: 'dev-chip-disabled', text: text }; }
         if (st === 'online') { return { chip: 'dev-chip-online', text: text }; }
         if (st === 'offline') { return { chip: 'dev-chip-offline', text: text }; }
@@ -596,8 +628,8 @@
         $('devStatusOnline').textContent = s.online + ' / ' + s.total + ' 台';
         $('devStatusStreaming').textContent = s.streaming + ' 台设备';
         $('devStatusViewers').textContent = s.viewers + ' 个客户端';
-        var attention = s.offline + s.disabled + s.connecting + s.checkFail;
-        $('devStatusAttention').textContent = attention + ' 台需处理' + (s.unknown ? ' · ' + s.unknown + ' 台未检查' : '');
+        var attention = s.offline + s.disabled + s.checkFail;
+        $('devStatusAttention').textContent = attention + ' 台需处理' + (s.connecting ? ' · ' + s.connecting + ' ' + tr('检查中') : '') + (s.unknown ? ' · ' + s.unknown + ' 台未检查' : '');
         $('devStatusAttentionWrap').classList.toggle('warning', attention > 0);
         $('devStatusSync').textContent = lastSyncText === '从未' ? '从未' : '今天 ' + lastSyncText;
       }
@@ -607,9 +639,9 @@
         var m = statusMeta(d);
         if (d.status === 'online' && d.streaming) { return '<span class="dev-status-chip dev-chip-online"><span class="mini-dot"></span>' + esc(tr('投屏中')) + '</span>'; }
         if (d.status === 'online') { return '<span class="dev-status-chip dev-chip-online"><span class="mini-dot"></span>' + esc(m.text) + '</span>'; }
-        if (d.status === 'check-fail' && !d.adb) { return '<span class="dev-status-chip dev-chip-unconfigured"><span class="mini-dot"></span>' + esc(tr('未配置')) + '</span>'; }
+        if (d.status === 'check-fail' && !d.adb && !d.connectionLabel) { return '<span class="dev-status-chip dev-chip-unconfigured"><span class="mini-dot"></span>' + esc(tr('未配置')) + '</span>'; }
         if (d.noPermission) { return '<span class="dev-status-chip dev-chip-noperm"><span class="mini-dot"></span>' + esc(tr('无权限')) + '</span>'; }
-        return '<span class="dev-status-chip ' + m.chip + '"><span class="mini-dot"></span>' + m.text + '</span>';
+        return '<span class="dev-status-chip ' + m.chip + '"><span class="mini-dot"></span>' + esc(m.text) + '</span>';
       }
       function renderList() {
         var list = $('devList');
@@ -666,9 +698,9 @@
       function renderDetail() {
         var d = selectedId ? devById(selectedId) : null;
         if (!d) {
+          $('devFactCodec').title = $('devFactRate').title = '';
           $('devDetailAvatar').textContent = '—';
           $('devDetailName').textContent = '请选择设备';
-          $('devDetailMeta').textContent = '—';
           $('devDetailChips').innerHTML = '';
           $('devEditBtn').disabled = true;
           $('devToggleBtn').disabled = true;
@@ -677,7 +709,7 @@
           $('devReleaseCtrlBtn').disabled = true;
           $('devStopStreamBtn').disabled = true;
           $('devDeleteBtn').disabled = true;
-          ['devFactOnline','devFactLatency','devFactViewers','devFactController','devFactStreaming','devFactEnabled','devFactAlas','devFactError'].forEach(function (id) { $(id).textContent = '—'; });
+          ['devFactCodec','devFactRate','devFactTarget','devFactLimit','devFactAdb','devFactHeartbeat','devFactOnline','devFactLatency','devFactViewers','devFactController','devFactStreaming','devFactEnabled','devFactAlas','devFactError'].forEach(function (id) { $(id).textContent = '—'; });
           $('devWarningBand').hidden = true;
           $('devSessionSummary').textContent = '—';
           $('devSessionList').innerHTML = '<div class="dev-session-empty">' + icon('monitor-play') + '<div>请先在左侧选择设备</div></div>';
@@ -686,7 +718,7 @@
         }
         var m = statusMeta(d);
         var chips = '';
-        chips += '<span class="chip ' + (m.chip === 'dev-chip-online' ? 'ok' : (m.chip === 'dev-chip-offline' ? 'danger' : (m.chip === 'dev-chip-disabled' ? 'warn' : (m.chip === 'dev-chip-connecting' ? 'info' : (m.chip === 'dev-chip-checkfail' ? 'danger' : ''))))) + '">' + m.text + '</span>';
+        chips += '<span class="chip ' + (m.chip === 'dev-chip-online' ? 'ok' : (m.chip === 'dev-chip-offline' ? 'danger' : (m.chip === 'dev-chip-disabled' ? 'warn' : (m.chip === 'dev-chip-connecting' ? 'info' : (m.chip === 'dev-chip-checkfail' ? 'danger' : ''))))) + '">' + esc(m.text) + '</span>';
         if (d.streaming) { chips += '<span class="chip cyan"><span class="mini-dot"></span>投屏中</span>'; }
         else if (d.status === 'online') { chips += '<span class="chip">空闲</span>'; }
         if (d.noPermission) { chips += '<span class="chip">无权限</span>'; }
@@ -694,7 +726,19 @@
 
         $('devDetailAvatar').textContent = devInit(d);
         $('devDetailName').textContent = d.name;
-        $('devDetailMeta').textContent = 'ADB ' + (d.adb || '未配置') + ' · 最近心跳 ' + (d.heartbeat || '—');
+        var encoder = d.streaming && d.quality && d.quality.encoder;
+        var sources = {preset:'画质预设', global:'全局码率上限', device:'设备码率上限', encoder:'编码器声明上限'};
+        fact('devFactTarget', encoder ? d.quality.requestedMbps + ' → ' + encoder.bitrate / 1000000 + ' Mbps' : '—');
+        fact('devFactLimit', encoder && sources[encoder.limit_source] ? tr(sources[encoder.limit_source]) : '—');
+        var codec = d.codec;
+        var kind = !codec || codec.hardware == null ? '' : ' · ' + tr(codec.hardware ? '硬件编码' : '软件编码');
+        fact('devFactCodec', codec ? codec.name + kind : '—');
+        $('devFactCodec').title = codec ? codec.name + kind : '';
+        var modes = codec ? [codec.cbr && 'CBR', codec.vbr && 'VBR'].filter(Boolean) : [];
+        fact('devFactRate', codec ? [codec.min / 1000000 + '–' + codec.max / 1000000 + ' Mbps'].concat(modes).join(' · ') : '—');
+        $('devFactRate').title = codec ? Object.keys(codec.sizes).filter(function(k){ return codec.sizes[k]; }).join(' · ') : '';
+        fact('devFactAdb', d.adb || '未配置');
+        fact('devFactHeartbeat', d.heartbeat || '—');
         $('devDetailChips').innerHTML = chips;
 
         var isDisabled = d.status === 'disabled';
@@ -798,7 +842,8 @@
           connCheckText = nowTime();
           lastSyncText = nowTime();
           renderAll();
-          toast('连接检测完成', 'success');
+          if (d.status === 'online') toast('连接检测完成', 'success');
+          else toast(statusMeta(d).text, 'error');
         }).catch(function (error) { refreshError(apiError(error)); }).finally(function () { setLoading(btn, false); });
       }
 
@@ -827,7 +872,8 @@
           if (result && typeof result === 'object') Object.assign(d, normalizeDevice(Object.assign({}, d, result)));
           lastSyncText = nowTime();
           renderAll();
-          toast('设备状态已刷新', 'success');
+          if (d.status === 'online') toast('设备状态已刷新', 'success');
+          else toast(statusMeta(d).text, 'error');
         }).catch(function (error) { refreshError(apiError(error)); }).finally(function () { setLoading(btn, false); });
       }
 

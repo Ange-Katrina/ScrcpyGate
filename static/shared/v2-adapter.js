@@ -40,6 +40,7 @@
     controlCurrentUser: '',
     scrcpyInput: null,
     keyboardOn: false,
+    keyboardInputMode: 'local',
     jmuxer: null,
     videoEl: null,
     videoRotation: 0,
@@ -95,9 +96,12 @@
     rawV2Transport: '',
     rawV2PacketUnit: '',
     rawV2ProtocolVersion: 0,
+    videoRateStartedAt: 0,
+    videoRateFirstAt: 0,
+    videoRateHistory: [],
     videoRateBytes: 0,      // 当前统计窗口内收到的视频字节数
     videoRateFrames: 0,     // 当前统计窗口内收到的帧数（算实测帧率）
-    videoFps: 0,            // 平滑后的实测帧率
+    videoFps: 0,            // 最近一个窗口的接收帧率
     browserDeviceId: '',    // 本浏览器的稳定设备标识（localStorage）
     videoRaw: [],           // 原始数据层（ws-in / ws-out / packet / api / state / env）
     videoRawSeq: 0,
@@ -112,12 +116,8 @@
     firstFrameRecoveryCount: 0,
     videoFrameRevealTimer: null,
     videoFrameCallbackId: null,
-    videoRevealBaseline: null,
-    videoRevealFallbackTicks: 0,
-    videoRevealHoldTimer: null,
-    videoRevealFirstFrameAt: null,
-    videoRevealMaxWaitTimer: null,
     staleVideoEl: null,
+    videoTransition: null,
     staleVideoRetireTimer: null,
     videoOrientation: '',
     pendingControlMove: null,
@@ -129,27 +129,18 @@
       viewer_hidden_stop_enabled: true,
       viewer_hidden_stop_minutes: 5,
       viewer_blur_stop_enabled: false,
-      viewer_blur_stop_minutes: 5,
+      viewer_blur_stop_minutes: 10,
       viewer_stop_settings_synced: false
     },
-    viewerStopMode: null,
-    viewerStopStartedAt: 0,
-    viewerStopWarningAt: 0,
-    viewerStopDeadlineAt: 0,
-    viewerStopTimer: null,
-    viewerStopWarningShown: false,
     viewerStopTerminal: false,
-    viewerStopSettingsLoaded: false,
-    authInvalid: false,
-    windowFocused: typeof document.hasFocus === 'function' ? document.hasFocus() : true
+    authInvalid: false
   };
 
-  var VIEWER_STOP_WARNING_MS = 60 * 1000;
   var VIEWER_STOP_DEFAULTS = {
     viewer_hidden_stop_enabled: true,
     viewer_hidden_stop_minutes: 5,
     viewer_blur_stop_enabled: false,
-    viewer_blur_stop_minutes: 5,
+    viewer_blur_stop_minutes: 10,
     viewer_stop_settings_synced: false
   };
   // Keep MSE catch-up from turning normal append jitter into a seek loop.
@@ -190,17 +181,6 @@
     state.latencyTuning = latencyTuningFor(key);
     return state.latencyTuning;
   }
-  // 稳定性优先：解码器刚启动（或刚重建）时可能先输出一帧绿色/残缺画面。
-  // 关键帧到达后至少再等这么多帧，并额外保持一小段时间，才把画面显示出来。
-  var VIDEO_REVEAL_MIN_FRAMES = 2;
-  var VIDEO_REVEAL_HOLD_MS = 120;
-  // 静态画面可能长时间不产生新帧；超过这个等待上限就照常显示，避免卡在等待态。
-  var VIDEO_REVEAL_MAX_WAIT_MS = 600;
-  // 设备端转屏会让画面尺寸/朝向突变；用过渡把它变成平滑的旋转动画。
-  var VIDEO_LAYOUT_ANIMATION_MS = 300;
-  var VIDEO_LAYOUT_TRANSITION = 'width ' + VIDEO_LAYOUT_ANIMATION_MS + 'ms cubic-bezier(.22,1,.36,1),'
-    + 'height ' + VIDEO_LAYOUT_ANIMATION_MS + 'ms cubic-bezier(.22,1,.36,1),'
-    + 'transform ' + VIDEO_LAYOUT_ANIMATION_MS + 'ms cubic-bezier(.22,1,.36,1),opacity 80ms linear';
   // 重建解码器期间保留上一帧，避免黑屏断开。
   var VIDEO_STALE_FADE_MS = 180;
   // 保留的上一帧最迟保留这么久：新解码器迟迟拿不到关键帧时，宁可露出黑屏也不能
@@ -256,7 +236,7 @@
       if (!isFinite(numeric)) return null;
       return Math.floor(Math.abs(numeric) >= 1000000000000 ? numeric / 1000 : numeric);
     }
-    var m = String(value).match(/^(\d{4})-(\d{2})-(\d{2})/);
+    var m = String(value).match(/^(\d{4})-(\d{2})-(\d{2})$/);
     if (m) return Math.floor(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() / 1000);
     var d = new Date(String(value).replace(' ', 'T'));
     return isNaN(d.getTime()) ? null : Math.floor(d.getTime() / 1000);
@@ -283,12 +263,15 @@
   }
   function timeRangeBounds(timeRange, from, to) {
     var out = { fromTs: null, toTs: null };
-    var toTs = to ? toEpoch(to) + 86399 : null;
-    if (timeRange === '24h') { out.fromTs = nowTs() - 86400; out.toTs = toTs; }
-    else if (timeRange === 'today') { out.fromTs = toEpoch(dateStr(nowTs())); out.toTs = toTs; }
-    else if (timeRange === '7d') { out.fromTs = nowTs() - 7 * 86400; out.toTs = toTs; }
-    else if (timeRange === '30d') { out.fromTs = nowTs() - 30 * 86400; out.toTs = toTs; }
-    else if (timeRange === 'custom') { out.fromTs = from ? toEpoch(from) : null; out.toTs = to ? toEpoch(to) + 86399 : null; }
+    if (timeRange === '24h') out.fromTs = nowTs() - 86400;
+    else if (timeRange === 'today') out.fromTs = toEpoch(dateStr(nowTs()));
+    else if (timeRange === '7d') out.fromTs = nowTs() - 7 * 86400;
+    else if (timeRange === '30d') out.fromTs = nowTs() - 30 * 86400;
+    else if (timeRange === 'custom') {
+      out.fromTs = toEpoch(from);
+      out.toTs = toEpoch(to);
+      if (out.fromTs != null && out.toTs != null && out.fromTs > out.toTs) throw unsupportedError('结束时间不能早于开始时间');
+    }
     return out;
   }
   function withinTimeBounds(ts, bounds) {
@@ -332,6 +315,9 @@
     var startedAt = Date.now();
     var method = String(opts.method || 'GET').toUpperCase();
     var body = opts.body;
+    // Credential forms must never enter optional mirroring diagnostic exports.
+    var privateForm = /^\/api\/(?:auth|account|admin\/(?:users|alas|geo\/(?:credentials|downloads)))(?:\/|\?|$)/.test(path);
+    var recordedBody = privateForm || body === undefined ? null : body;
     return Api.request(path, {
       method: method,
       query: opts.query,
@@ -345,7 +331,7 @@
         method: method,
         url: path,
         query: opts.query || null,
-        body: body === undefined ? null : body,
+        body: recordedBody,
         ok: true,
         status: Number(payload && payload.status_code) || 200,
         ms: Date.now() - startedAt,
@@ -358,11 +344,11 @@
         method: method,
         url: path,
         query: opts.query || null,
-        body: body === undefined ? null : body,
+        body: recordedBody,
         ok: false,
         status: httpStatus(error),
         ms: Date.now() - startedAt,
-        error: String((error && (error.message || error.detail)) || error)
+        error: privateForm ? null : String((error && (error.message || error.detail)) || error)
       });
       throw error;
     });
@@ -596,8 +582,8 @@
       userAgent: rec.user_agent || rec.userAgent || '',
       schemaVersion: rec.schema_version || rec.schemaVersion,
       metadata: rec.metadata && typeof rec.metadata === 'object' ? rec.metadata : {},
-      sequenceId: rec.sequence_id || rec.sequenceId,
-      previousHash: rec.previous_hash || rec.previousHash || '',
+      sequenceId: rec.sequence_id || rec.sequenceId || rec.id,
+      previousHash: rec.prev_hash || rec.previous_hash || rec.previousHash || '',
       eventHash: rec.event_hash || rec.eventHash || '',
       dedupeKey: rec.dedupe_key || rec.dedupeKey || '',
       raw: raw,
@@ -665,14 +651,20 @@
   function bpsToMbps(bps) { return Math.round((Number(bps) || 0) / 100000) / 10; }
   function profileWidth(maxSize) { return Number(maxSize) || 1280; }
   function profileHeight(maxSize) { return Math.round(profileWidth(maxSize) * 9 / 16); }
-  // max_size 限制的是最长边,画质标签按短边命名(1280 -> 720p),与画质设置页的档位名称一致。
-  function profileLabel(maxSize) { var height = profileHeight(maxSize); return height > 0 ? height + 'p' : ''; }
+  // Tier labels describe the configured cap, not the actual encoded dimensions.
+  function profileLabel(maxSize) {
+    var edge = profileWidth(maxSize);
+    for (var i = 0; i < RESOLUTION_CAPS.length; i++) {
+      if (RESOLUTION_CAPS[i].value === edge) return RESOLUTION_CAPS[i].label;
+    }
+    return '长边上限 ' + edge + 'px';
+  }
   // 预设帧率由服务端限制在 15..240(与画质页三个输入框的 min/max 一致),所以 0 只可能
-  // 来自字段缺失或早期数据。这里只在"没有帧率"时兜底为 24,不再把 0 显示成一个帧率。
-  function presetFps(value) { var fps = Number(value); return isFinite(fps) && fps > 0 ? fps : 24; }
+  // 来自字段缺失或早期数据。这里只在"没有帧率"时兜底为 30,不再把 0 显示成一个帧率。
+  function presetFps(value) { var fps = Number(value); return isFinite(fps) && fps > 0 ? fps : 30; }
   function profileDisplayName(profile, details) {
     var key = String(profile || '').trim();
-    var labels = { smooth: '流畅', balanced: '均衡', sharp: '高清', low_latency: '低延迟' };
+    var labels = { grid: '宫格预览', smooth: '流畅', balanced: '均衡', sharp: '高清', low_latency: '低延迟' };
     if (details && details.label) return String(details.label);
     if (labels[key]) return labels[key];
     if (!key || key === 'custom') return '自定义';
@@ -694,7 +686,12 @@
     return {
       name: profileDisplayName(video.profile, video),
       id: video.profile || '',
-      meta: profileLabel(video.max_size) + ' · ' + bpsToMbps(video.video_bit_rate) + ' Mbps'
+      encoder: video.encoder || null,
+      requestedMbps: Number(video.video_bit_rate) / 1000000,
+      requestedSize: Number(video.max_size),
+      requestedFps: Number(video.max_fps),
+      meta: profileLabel(video.encoder && video.encoder.max_size || video.max_size) + ' · ' +
+        (video.encoder ? video.encoder.bitrate / 1000000 : bpsToMbps(video.video_bit_rate)) + ' Mbps'
     };
   }
   function streamModeToPage(mode) {
@@ -813,7 +810,7 @@
     adoptViewerStopSettings(viewerStop);
     var defaultPreset = prefs.default_preset_id || prefs.default_preset || (admin && (admin.default_preset_id || admin.default_preset)) || '';
     var maxSize = Number(effective.max_size) || 1280;
-    var fps = Number(effective.max_fps) || 24;
+    var fps = Number(effective.max_fps) || 30;
     var enabledModes = prefs.enabled_stream_modes || (admin && admin.enabled_stream_modes) || ['raw'];
     if (!Array.isArray(enabledModes)) {
       enabledModes = String(enabledModes || 'raw').split(',').map(function (mode) { return mode.trim(); }).filter(Boolean);
@@ -825,8 +822,6 @@
     // Emergency is a runtime-only fallback and must never look like a
     // selectable preset in the management editor.
     if (selected === 'custom' || selected === 'auto' || String(selected).toLowerCase() === 'emergency') selected = '';
-    var idleMinutes = parseInt(adminSettings.auto_stop_minutes, 10);
-    if (isNaN(idleMinutes) || idleMinutes < 0) idleMinutes = 15;
     var sessionMinutes = parseInt(adminSettings.max_session_minutes, 10);
     if (isNaN(sessionMinutes) || sessionMinutes < 0) sessionMinutes = 0;
     // 显示单位：整小时用小时档，其余用分钟档，保证回显与保存往返一致。
@@ -848,16 +843,24 @@
       defaultMode: streamModeToPage(effective.scrcpy_stream_mode || 'raw'),
       fullscreenQuality: prefs.fullscreen_profile || '',
       defaultPreset: defaultPreset,
-      allowCustomTuning: prefs.allow_custom_tuning !== false,
-      idleStopMin: String(idleMinutes),
-      idleStopUnit: 'min',
+      unwatched_seconds: viewerStop.unwatched_seconds,
+      viewer_focus_enabled: viewerStop.viewer_focus_enabled,
+      viewer_focus_grace_seconds: viewerStop.viewer_focus_grace_seconds,
+      viewer_focus_timeout_seconds: viewerStop.viewer_focus_timeout_seconds,
+      viewer_focus_reset_seconds: viewerStop.viewer_focus_reset_seconds,
+      viewer_idle_minutes: viewerStop.viewer_idle_minutes,
+      control_idle_minutes: viewerStop.control_idle_minutes,
+      viewer_warning_seconds: viewerStop.viewer_warning_seconds,
+      viewer_grid_idle_enabled: viewerStop.viewer_grid_idle_enabled,
+      viewer_control_renew_enabled: viewerStop.viewer_control_renew_enabled,
+      disconnect_seconds: viewerStop.disconnect_seconds,
       sessionLimitH: String(sessionValue),
       sessionLimitUnit: sessionUnit,
       viewerHiddenStopEnabled: viewerStop.viewer_hidden_stop_enabled,
       viewerHiddenStopMin: viewerStop.viewer_hidden_stop_minutes,
       viewerBlurStopEnabled: viewerStop.viewer_blur_stop_enabled,
       viewerBlurStopMin: viewerStop.viewer_blur_stop_minutes,
-      viewerStopSettingsSynced: viewerStop.viewer_stop_settings_synced
+      viewerStopSettingsSynced: false
     };
     var catalog = prefs.preset_catalog || (admin && admin.preset_catalog) || null;
     var items = presetItems(profiles, labels, custom, catalog);
@@ -872,6 +875,7 @@
       config.bitrate = selectedItem.bitrate;
     }
     return {
+      limits: prefs.limits || (admin && admin.limits) || {},
       presets: { items: items },
       builtinPresets: items.filter(function (p) { return p.builtin; }),
       customPresets: items.filter(function (p) { return !p.builtin; }),
@@ -888,13 +892,11 @@
       defaultPreset: defaultPreset,
       default_preset: defaultPreset,
       default_preset_id: defaultPreset,
-      allowCustomTuning: prefs.allow_custom_tuning !== false,
       enabled_presets: Array.isArray(prefs.enabled_presets) ? prefs.enabled_presets.slice() : BUILTIN_PRESETS.slice(),
       bandwidth_preset: prefs.bandwidth_preset || '',
       bandwidth_profile: prefs.bandwidth_profile || null,
       bandwidth_profile_id: prefs.bandwidth_profile_id || '',
       max_size_limit: Number(prefs.max_size_limit || 1920),
-      user_custom_tuning: prefs.allow_custom_tuning === true,
       viewer_hidden_stop_enabled: viewerStop.viewer_hidden_stop_enabled,
       viewer_hidden_stop_minutes: viewerStop.viewer_hidden_stop_minutes,
       viewer_blur_stop_enabled: viewerStop.viewer_blur_stop_enabled,
@@ -914,13 +916,21 @@
 
   /* ---------------- 设备/会话 ---------------- */
 
-  function deviceStatusOf(d) {
-    if (d.enabled === false) return 'disabled';
-    var s = String(d.adb_state || d.status_label || 'unknown').toLowerCase();
-    if (s === 'connected' || s === 'online' || s === 'ready') return 'online';
-    if (s === 'checking' || s === 'connecting') return 'connecting';
-    if (s === 'disconnected' || s === 'offline' || s === 'missing') return 'offline';
-    return 'check-fail';
+  // Group for filters, tri-state availability for controls, precise label for display.
+  function deviceConnection(d) {
+    var raw = String(d.adb_state || d.state || d.status_label || d.status || 'unknown').trim().toLowerCase();
+    function result(status, label) {
+      var pending = status === 'connecting' || status === 'unknown';
+      return { status: status, online: pending ? null : status === 'online', connectionLabel: label };
+    }
+    if (d.enabled === false || raw === 'disabled') return result('disabled', '已禁用');
+    if (['device', 'connected', 'online', 'ready'].includes(raw)) return result('online', '在线');
+    if (['checking', 'connecting'].includes(raw)) return result('connecting', '检查中');
+    if (['network_unreachable', 'unreachable', 'timeout'].includes(raw)) return result('offline', '无法连接');
+    if (['disconnected', 'offline', 'missing'].includes(raw)) return result('offline', '离线');
+    if (raw === 'unauthorized') return result('check-fail', 'ADB 未授权');
+    if (raw === 'unknown' && !d.last_checked_at && !d.last_error) return result('unknown', '未检查');
+    return result('check-fail', '检测失败');
   }
   function lockUsername(sess) {
     var lock = sess && sess.control_lock;
@@ -966,9 +976,9 @@
       name: d.name || d.display_name || 'Device',
       displayName: d.display_name || d.name,
       enabled: d.enabled !== false,
-      status: deviceStatusOf(d),
-      online: deviceStatusOf(d) === 'online',
+      ...deviceConnection(d),
       adb: adb,
+      codec: (admin && admin.codec) || d.codec || null,
       address: adb,
       latency: latency,
       heartbeat: fmtTs(d.last_seen_at || d.last_checked_at),
@@ -1093,12 +1103,16 @@
       return list;
   }
 
-  function fetchDevicesEnriched(baseOnly) {
+  function fetchDevicesEnriched(baseOnly, options) {
     // One snapshot is the normal path. The old three-request enrichment remains
     // a compatibility fallback only for older deployments that return 404/405.
     var current = window.ScrcpyGateSession && window.ScrcpyGateSession.current && window.ScrcpyGateSession.current();
     var knownRole = state.userRole || (current && (current.roleKey === 'admin' || current.role === '管理员' || current.isAdmin === true ? 'admin' : 'user'));
-    var snapshot = apiGet('/api/workbench/snapshot').then(function (payload) {
+    options = options || {};
+    function readDevices(path) {
+      return apiRequest(path, { cache: options.cache, force: options.force });
+    }
+    var snapshot = readDevices('/api/workbench/snapshot').then(function (payload) {
       // The snapshot is authoritative on a cold load. Reading the session
       // cache before it resolves used to hide the admin supplement on the
       // first render and then force a second refresh to recover it.
@@ -1125,9 +1139,9 @@
       var emptyAdminSupplement = function () { return [{ devices: [] }, { sessions: [] }, { assignments: [] }]; };
       var loadAdminSupplement = function () {
         return Promise.all([
-          apiGet('/api/admin/devices').catch(function () { return { devices: [] }; }),
-          apiGet('/api/admin/sessions').catch(function () { return { sessions: [] }; }),
-          apiGet('/api/admin/alas/permissions').catch(function () { return { assignments: [] }; })
+          readDevices('/api/admin/devices').catch(function () { return { devices: [] }; }),
+          readDevices('/api/admin/sessions').catch(function () { return { sessions: [] }; }),
+          readDevices('/api/admin/alas/permissions').catch(function () { return { assignments: [] }; })
         ]);
       };
       var adminSupplement = function () {
@@ -1139,7 +1153,7 @@
           return state.userRole === 'admin' ? loadAdminSupplement() : emptyAdminSupplement();
         }).catch(function () { return emptyAdminSupplement(); });
       };
-      return Promise.all([apiGet('/api/devices'), adminSupplement()]).then(function (results) {
+      return Promise.all([readDevices('/api/devices'), adminSupplement()]).then(function (results) {
         return mergeDevicePayload(results[0], results[1]);
       });
     });
@@ -1197,7 +1211,7 @@
           id: publicId,
           name: d.name || d.display_name || String(publicId),
           model: '—',
-          online: deviceStatusOf(d) === 'online'
+          ...deviceConnection(d)
         };
       });
       var configNames = Array.isArray(configCatalogPayload.configs) ? configCatalogPayload.configs.slice() : [];
@@ -1220,7 +1234,7 @@
             var publicId = p.public_device_id || (ref && ref.publicId) || p.device_id;
             var matchedName = ref && ref.name;
             if (deviceIds.indexOf(publicId) < 0) deviceIds.push(publicId);
-            devices.push({ id: publicId, name: matchedName || String(p.device_id), model: '—', online: true });
+            devices.push({ id: publicId, name: matchedName || String(p.device_id), model: '—', online: null });
             devicePermissions.push({ deviceId: publicId, canView: true, canControl: !!p.can_control });
           });
         }
@@ -1234,10 +1248,10 @@
             configs.push({
               id: b.config_name,
               name: b.config_name,
-              online: b.can_run !== false,
+              online: b.can_run === true,
               // 用户页「编辑」里的 ALAS 关联要能回读当前绑的设备与权限。
               deviceId: String(b.device_id || ''),
-              canRun: b.can_run !== false,
+              canRun: b.can_run === true,
               canEdit: !!b.can_edit,
               isDefault: !!b.is_default
             });
@@ -1246,10 +1260,13 @@
         return {
           id: u.username,
           username: u.username,
+          qq: u.qq || '',
           name: u.username,
           displayName: u.username,
           role: u.role,
           enabled: u.enabled !== false,
+          passwordReminderPending: settingBoolean(u.password_reminder_pending, false),
+          mustChangePassword: settingBoolean(u.must_change_password, false),
           /* 服务端下发的是 0/1（或字符串 "0"/"false"），统一折算成布尔再给页面，
              否则 `0 !== false` 会把「隐藏 ALAS」当成开启。 */
           alasVisible: settingBoolean(
@@ -1287,7 +1304,7 @@
 
   /* ---------------- 日志 ---------------- */
 
-  function adaptAuditList(payload, query) {
+  function adaptAuditList(payload) {
     // 兼容后端按时间正序返回单页的历史契约；界面与游标追加统一保持最新事件优先。
     payload = payload && typeof payload === 'object' ? payload : {};
     var serverLogs = (payload.logs || []).slice().reverse();
@@ -1295,19 +1312,7 @@
     if (!serverLogs.length && Array.isArray(payload.items)) serverLogs = payload.items.slice().reverse();
     var pageInfo = payload.page || payload.pagination || {};
     var summary = payload.summary || {};
-    var bounds = timeRangeBounds(query.timeRange, query.from, query.to);
-    var filtered = serverLogs
-      .map(adaptAuditRecord)
-      .filter(function (a) {
-        if (!withinTimeBounds(a.ts, bounds)) return false;
-        if (query.q && !hasText(a.operator + ' ' + a.action + ' ' + a.message + ' ' + a.target + ' ' + a.ip, query.q)) return false;
-        if (query.eventType && query.eventType !== 'all' && a.eventType !== query.eventType) return false;
-        if (query.result && query.result !== 'all' && a.result !== query.result) return false;
-        if (query.actor && a.operator !== query.actor) return false;
-        if (query.ip && a.ip.indexOf(query.ip) < 0) return false;
-        if (query.target && a.target.indexOf(query.target) < 0) return false;
-        return true;
-      });
+    var filtered = serverLogs.map(adaptAuditRecord);
     var actors = {};
     filtered.forEach(function (a) {
       if (a.operator && !actors[a.operator]) actors[a.operator] = { id: a.operator, username: a.operator };
@@ -1315,7 +1320,7 @@
     return {
       audits: filtered,
       logs: filtered,
-      total: filtered.length,
+      total: pageInfo.total,
       totalAll: summary.total != null ? summary.total : filtered.length,
       auditTotal: summary.total != null ? summary.total : filtered.length,
       abnormalCount: summary.high_risk != null ? summary.high_risk : undefined,
@@ -1324,7 +1329,7 @@
       bySeverity: summary.by_severity || {},
       hasMore: !!pageInfo.has_more,
       nextCursor: pageInfo.next_cursor,
-      facets: { actors: Object.keys(actors).map(function (k) { return actors[k]; }) },
+      facets: payload.facets || { actors: Object.keys(actors).map(function (k) { return actors[k]; }) },
       updatedAt: new Date().toLocaleString()
     };
   }
@@ -1333,7 +1338,7 @@
     var entries = payload.entries || [];
     var meta = payload.meta || {};
     var bounds = timeRangeBounds(query.timeRange, query.from, query.to);
-    var filtered = entries
+    var filtered = entries.slice().reverse()
       .map(adaptRuntimeEntry)
       .filter(function (e) {
         if (!withinTimeBounds(e.timestamp, bounds)) return false;
@@ -1369,6 +1374,9 @@
     }
     return {
       logs: slice,
+      matched: filtered,
+      fileId: meta.file_id,
+      nextEnd: meta.next_end,
       total: filtered.length,
       totalAll: meta.returned_entries != null ? meta.returned_entries : filtered.length,
       logsTotal: meta.returned_entries != null ? meta.returned_entries : filtered.length,
@@ -1445,10 +1453,11 @@
     return 'unchecked';
   }
 
-  function adaptAlasOverview() {
+  function adaptAlasOverview(opts) {
+    opts = opts || {};
     return Promise.all([
       apiGet('/api/admin/alas/permissions'),
-      apiGet('/api/admin/alas'),
+      apiRequest('/api/admin/alas', { query: opts.refresh ? { refresh: '1' } : {}, force: !!opts.refresh }),
       apiGet('/api/admin/permissions')
     ]).then(function (results) {
       var perm = results[0];
@@ -1480,8 +1489,12 @@
           deviceIds: deviceIds
         };
       });
+      var byPublicId = new Map(((results[2] && results[2].devices) || []).map(function (d) {
+        return [String(d.public_id || d.device_id || d.id), d];
+      }));
       var devices = (perm.devices || []).map(function (d) {
-        return { id: d.device_id, deviceId: d.device_id, name: d.name, online: d.enabled !== false };
+        var current = byPublicId.get(String(d.device_id)) || d;
+        return { id: d.device_id, deviceId: d.device_id, name: d.name, ...deviceConnection(current) };
       });
       var runtimeConfigs = (status.runtime_configs || []).map(function (name) { return String(name); });
       function openUrl(name, deviceId) {
@@ -1496,8 +1509,9 @@
       });
       function configStatusOf(name) {
         var own = statusByConfig[name];
-        if (own) return { status: own.status || 'unknown', task: own.task || '' };
-        return { status: status.status || 'unknown', task: '' };
+        if (!own && status.config === name) own = status;
+        if (!own) return { status: 'unknown', task: '', error: '' };
+        return { status: dashboardAlasEntry(own, null, null).code, task: own.task || '', error: own.error || '' };
       }
       var configSeen = {};
       var configs = [];
@@ -1517,6 +1531,7 @@
           bound: true,
           runtime: own.status,
           status: own.status,
+          stopReason: own.error,
           openUrl: openUrl(a.config_name, a.device_id || '')
         });
       });
@@ -1538,6 +1553,7 @@
           deviceId: '',
           runtime: own.status,
           status: own.status,
+          stopReason: own.error,
           openUrl: openUrl(name, '')
         });
       });
@@ -1558,8 +1574,8 @@
           def: !!a.is_default,
           default: !!a.is_default,
           isDefault: !!a.is_default,
-          run: a.can_run !== false,
-          canRun: a.can_run !== false,
+          run: a.can_run === true,
+          canRun: a.can_run === true,
           edit: !!a.can_edit,
           canEdit: !!a.can_edit,
           updatedAt: fmtTs(a.updated_at),
@@ -1591,8 +1607,8 @@
         // 服务端 ALAS Token 加密密钥状态（仅布尔与来源）：缺失时页面提前提示，
         // 而不是等保存 Token 时收到 400。旧服务端没有该字段时为 null，页面不提示。
         tokenKey: settings.token_key || settings.tokenKey || null,
-        lastCheckText: new Date().toLocaleString(),
-        syncTimeText: new Date().toLocaleString(),
+        lastCheckText: status.checked_at ? fmtTs(status.checked_at) : '—',
+        syncedAt: status.checked_at ? fmtTs(status.checked_at) : '—',
         statusLabel: statusLabel,
         status: statusLabel,
         summary: summary
@@ -1605,19 +1621,6 @@
   function videoSurface() { return document.getElementById('video-surface'); }
   function videoCanvas() { return document.getElementById('raw-v2-surface'); }
 
-  function animateVideoLayout() {
-    // 设备端转屏时让画框与画面平滑过渡，而不是瞬间跳变。
-    var panel = document.getElementById('mirror-panel');
-    var targets = [panel, state.videoEl, state.staleVideoEl].filter(function (el) { return !!el; });
-    var saved = targets.map(function (el) { return el.style ? el.style.transition : ''; });
-    targets.forEach(function (el) { if (el.style) el.style.transition = VIDEO_LAYOUT_TRANSITION; });
-    window.setTimeout(function () {
-      targets.forEach(function (el, index) {
-        if (el && el.style) el.style.transition = saved[index] || '';
-      });
-    }, VIDEO_LAYOUT_ANIMATION_MS + 60);
-  }
-
   function emitVideoSize(width, height, authoritative) {
     var rawWidth = Number(width);
     var rawHeight = Number(height);
@@ -1629,7 +1632,6 @@
     state.videoWidth = normalizedWidth;
     state.videoHeight = normalizedHeight;
     var orientation = normalizedWidth >= normalizedHeight ? 'landscape' : 'portrait';
-    if (changed && state.videoOrientation && state.videoOrientation !== orientation) animateVideoLayout();
     state.videoOrientation = orientation;
     if (!changed) return;
     try {
@@ -1823,6 +1825,8 @@
     el.style.transition = 'opacity 80ms linear';
     updateVideoRotationLayout();
     var refreshVideoGeometry = function () {
+      // A retired decoder can still dispatch resize/metadata while it drains.
+      if (state.videoEl !== el) return;
       if (Number(el.videoWidth) > 0 && Number(el.videoHeight) > 0) {
         var sizeKey = Number(el.videoWidth) + 'x' + Number(el.videoHeight);
         if (state.videoRecordLastSize !== sizeKey) {
@@ -1833,16 +1837,17 @@
       }
       updateVideoRotationLayout();
       syncScrcpyInputGeometry();
+      if (state.videoTransition) {
+        var landscape = Number(el.videoWidth) >= Number(el.videoHeight);
+        var turn = state.videoTransition.landscape !== landscape ? (landscape ? -90 : 90) : 0;
+        state.videoTransition.moveTo(el, turn);
+      }
     };
     el.addEventListener('loadedmetadata', refreshVideoGeometry);
     el.addEventListener('resize', refreshVideoGeometry);
-    el.addEventListener('playing', function () {
-      if (state.videoEl !== el) return;
-      // `playing` means playback was scheduled, not that a decoded frame has
-      // reached the compositor.  requestVideoFrameCallback is the reliable
-      // hand-off; the timer fallback covers older WebViews/Safari versions.
-      scheduleVideoFrameReveal(el);
-    });
+    // A static stream may have already presented its only frame before playing.
+    el.addEventListener('loadeddata', function () { scheduleVideoFrameReveal(el); });
+    el.addEventListener('playing', function () { scheduleVideoFrameReveal(el); });
     surface.insertBefore(el, surface.firstChild);
     state.videoEl = el;
     updateVideoRotationLayout();
@@ -1892,12 +1897,11 @@
           lag_s: Math.round(lag * 100) / 100,
           threshold_s: tuning.seekThresholdSeconds
         });
-        // 回跳目标之前的那个 IDR 可能已经被 JMuxer 按 maxDelay 裁掉，直接回跳会让
-        // 解码器一时找不到参考帧（表现为无提示的黑屏）。顺手让服务端立刻补一个
-        // IDR，并把喂包拦到关键帧为止，把黑屏窗口从「等自然关键帧（可达数秒）」
-        // 压到「等这次补帧（实测毫秒级）」。
-        requestFreshKeyframe('latency_seek');
-        try { el.currentTime = Math.max(0, end - tuning.recoverySeconds); } catch (e) {
+        // Seeking within MSE changes playback position, not the incoming
+        // H.264 reference chain. Keep feeding consecutive delta frames.
+        try {
+          el.currentTime = Math.max(el.buffered.start(el.buffered.length - 1), end - tuning.recoverySeconds);
+        } catch (e) {
           state.videoLatencyRecovering = false;
         }
       }
@@ -1932,8 +1936,7 @@
   }
 
   function staleVideoRetireReady() {
-    // 新解码器已经拿到关键帧、可以出画面了。仅凭「揭示兜底」的 600ms 超时不足以
-    // 判断这一点：解码器没有参考帧时不会输出任何画面，此时撤掉旧画面就是黑屏。
+    // 跳帧恢复时仍需等到参考帧可用再撤掉旧画面。
     return state.rawV2KeyframeSeen && !state.rawV2AwaitingKeyframe;
   }
 
@@ -1958,24 +1961,13 @@
       window.clearTimeout(state.videoFrameRevealTimer);
       state.videoFrameRevealTimer = null;
     }
-    if (state.videoRevealHoldTimer) {
-      window.clearTimeout(state.videoRevealHoldTimer);
-      state.videoRevealHoldTimer = null;
-    }
-    if (state.videoRevealMaxWaitTimer) {
-      window.clearTimeout(state.videoRevealMaxWaitTimer);
-      state.videoRevealMaxWaitTimer = null;
-    }
-    clearStaleVideoRetireTimer();
-    state.videoRevealBaseline = null;
-    state.videoRevealFallbackTicks = 0;
-    state.videoRevealFirstFrameAt = null;
     var oldVideo = state.videoEl;
     if (oldVideo && state.videoFrameCallbackId !== null && typeof oldVideo.cancelVideoFrameCallback === 'function') {
       try { oldVideo.cancelVideoFrameCallback(state.videoFrameCallbackId); } catch (e) {}
     }
     state.videoFrameCallbackId = null;
     if (state.jmuxer) {
+      if (sharedRawV2 && sharedRawV2.cancelStartup) sharedRawV2.cancelStartup(state.jmuxer);
       try { state.jmuxer.destroy(); } catch (e) {}
       state.jmuxer = null;
     }
@@ -1983,6 +1975,8 @@
       destroyScrcpyInput();
     }
     if (!keepElement) {
+      if (state.videoTransition) state.videoTransition.dispose();
+      state.videoTransition = null;
       if (state.videoEl && state.videoEl.parentNode) state.videoEl.parentNode.removeChild(state.videoEl);
       removeStaleVideoElement();
     }
@@ -1999,14 +1993,17 @@
 
   function markVideoFrameReady(el) {
     if (state.videoEl !== el || state.videoFrameReady || !state.watchActive) return;
-    if (Number(el.readyState || 0) < 2) {
-      scheduleVideoFrameReveal(el);
-      return;
+    if (!state.rawV2KeyframeSeen || el.readyState < 2 || !el.videoWidth || !el.videoHeight) return;
+    if (state.videoFrameRevealTimer !== null) {
+      window.clearTimeout(state.videoFrameRevealTimer);
+      state.videoFrameRevealTimer = null;
     }
     state.videoFrameReady = true;
     state.videoPlaying = true;
+    state.firstFrameRecoveryCount = 0;
     clearFirstFrameWatchdog();
     el.style.opacity = '1';
+    if (state.videoTransition) state.videoTransition.reveal();
     if (staleVideoRetireReady()) {
       retireStaleVideoElement(el);
     } else {
@@ -2021,80 +2018,88 @@
     emitVideoLifecycle('scrcpygate:videoplaying');
   }
 
-  function revealAfterStability(el) {
-    // 稳定性优先：确认关键帧已到达、解码器又稳定输出了若干帧之后，再额外保持
-    // 一个短窗口才显示，宁可多几十毫秒延迟也不闪首帧绿屏。
-    if (state.videoEl !== el || state.videoFrameReady || !state.watchActive) return;
-    if (state.videoRevealHoldTimer) return;
-    state.videoRevealHoldTimer = window.setTimeout(function () {
-      state.videoRevealHoldTimer = null;
+  function scheduleVideoFrameReveal(el) {
+    if (!el || state.videoEl !== el || state.videoFrameReady || !state.watchActive) return;
+    // Arm before the first feed. The compositor can present a single frame
+    // before playing fires, or suppress callbacks on a hidden video surface.
+    if (state.videoFrameCallbackId === null && typeof el.requestVideoFrameCallback === 'function') {
+      try {
+        state.videoFrameCallbackId = el.requestVideoFrameCallback(function () {
+          if (state.videoEl !== el) return;
+          state.videoFrameCallbackId = null;
+          markVideoFrameReady(el);
+        });
+      } catch (e) { state.videoFrameCallbackId = null; }
+    }
+    if (el.readyState < 2 || state.videoFrameRevealTimer !== null) return;
+    state.videoFrameRevealTimer = window.setTimeout(function () {
+      if (state.videoEl !== el) return;
+      state.videoFrameRevealTimer = null;
       markVideoFrameReady(el);
-    }, VIDEO_REVEAL_HOLD_MS);
+    }, 80);
   }
 
-  function scheduleVideoFrameReveal(el) {
-    if (state.videoEl !== el || state.videoFrameReady || !state.watchActive) return;
-    if (typeof el.requestVideoFrameCallback === 'function') {
-      if (state.videoFrameCallbackId !== null) return;
-      try {
-        state.videoFrameCallbackId = el.requestVideoFrameCallback(function (_now, metadata) {
-          state.videoFrameCallbackId = null;
-          if (state.videoEl !== el || state.videoFrameReady || !state.watchActive) return;
-          if (!state.rawV2KeyframeSeen) {
-            scheduleVideoFrameReveal(el);
-            return;
-          }
-          if (state.videoRevealFirstFrameAt === null) {
-            state.videoRevealFirstFrameAt = Date.now();
-            // 静态画面不会产生新帧，requestVideoFrameCallback 也就不会再触发；
-            // 用独立定时器兜底，避免画面永远卡在等待态。
-            if (state.videoRevealMaxWaitTimer) window.clearTimeout(state.videoRevealMaxWaitTimer);
-            state.videoRevealMaxWaitTimer = window.setTimeout(function () {
-              state.videoRevealMaxWaitTimer = null;
-              if (state.videoEl === el && !state.videoFrameReady && state.watchActive && state.rawV2KeyframeSeen) {
-                revealAfterStability(el);
-              }
-            }, VIDEO_REVEAL_MAX_WAIT_MS);
-          }
-          var waitedLongEnough = Date.now() - state.videoRevealFirstFrameAt >= VIDEO_REVEAL_MAX_WAIT_MS;
-          var presented = Number(metadata && metadata.presentedFrames);
-          if (isFinite(presented)) {
-            if (state.videoRevealBaseline === null) state.videoRevealBaseline = presented;
-            if (!waitedLongEnough && presented - state.videoRevealBaseline < VIDEO_REVEAL_MIN_FRAMES) {
-              scheduleVideoFrameReveal(el);
-              return;
-            }
-          } else {
-            state.videoRevealFallbackTicks += 1;
-            if (!waitedLongEnough && state.videoRevealFallbackTicks < VIDEO_REVEAL_MIN_FRAMES) {
-              scheduleVideoFrameReveal(el);
-              return;
-            }
-          }
-          revealAfterStability(el);
-        });
-        return;
-      } catch (e) {
-        state.videoFrameCallbackId = null;
+  // Sample one bounded window per interaction burst. Never record coordinates.
+  var touchProbe = null;
+  function droppedFrames(el) {
+    try {
+      var count = el.getVideoPlaybackQuality().droppedVideoFrames;
+      return Number.isFinite(count) ? count : null;
+    } catch (e) { return null; }
+  }
+
+  function recordTouchCadence() {
+    var el = state.videoEl;
+    if (!el || touchProbe || document.hidden || !videoRecordAllowed() ||
+        typeof el.requestVideoFrameCallback !== 'function') return;
+    var start = performance.now();
+    var droppedStart = droppedFrames(el);
+    var previous = state.rawV2SequenceSeen ? state.rawV2Sequence : null;
+    var stats = { missing_sequences: 0, browser_dropped: null, seeks: 0, fed: 0,
+      received: 0, display_callbacks: 0, receive_gap_ms: 0, display_gap_ms: 0,
+      server_gap_ms: null, cadence: !!(state.jmuxer && state.jmuxer.useServerCadence) };
+    var lastDisplay = start, lastReceive = start, lastServer = 0;
+    var probe = touchProbe = function (packet) {
+      var now = performance.now();
+      stats.received++;
+      if (previous !== null && !packet.discontinuity) {
+        var distance = (packet.sequence - previous) >>> 0;
+        // The publisher wraps 0xffffffff to 1, skipping zero.
+        if (distance && distance < 0x80000000)
+          stats.missing_sequences += Math.max(0, distance - (packet.sequence < previous ? 2 : 1));
       }
+      previous = packet.sequence;
+      stats.receive_gap_ms = Math.max(stats.receive_gap_ms, Math.round(now - lastReceive));
+      lastReceive = now;
+      if (lastServer && packet.publishedMs >= lastServer)
+        stats.server_gap_ms = Math.max(stats.server_gap_ms || 0, packet.publishedMs - lastServer);
+      lastServer = packet.publishedMs;
+    };
+    probe.stats = stats;
+    function onSeek() { stats.seeks++; }
+    el.addEventListener('seeking', onSeek);
+    function frame() {
+      if (touchProbe !== probe || state.videoEl !== el) return;
+      var now = performance.now();
+      stats.display_callbacks++;
+      if (stats.display_callbacks === 1) stats.first_display_ms = Math.round(now - start);
+      stats.display_gap_ms = Math.max(stats.display_gap_ms, Math.round(now - lastDisplay));
+      lastDisplay = now;
+      el.requestVideoFrameCallback(frame);
     }
-    if (state.videoFrameRevealTimer) return;
-    state.videoFrameRevealTimer = window.setTimeout(function () {
-      state.videoFrameRevealTimer = null;
-      if (state.videoEl !== el || state.videoFrameReady || !state.watchActive) return;
-      if (Number(el.readyState || 0) >= 2 && state.rawV2KeyframeSeen) {
-        if (state.videoRevealFirstFrameAt === null) state.videoRevealFirstFrameAt = Date.now();
-        var waitedLongEnough = Date.now() - state.videoRevealFirstFrameAt >= VIDEO_REVEAL_MAX_WAIT_MS;
-        state.videoRevealFallbackTicks += 1;
-        if (!waitedLongEnough && state.videoRevealFallbackTicks < VIDEO_REVEAL_MIN_FRAMES) {
-          scheduleVideoFrameReveal(el);
-          return;
-        }
-        revealAfterStability(el);
-      } else {
-        scheduleVideoFrameReveal(el);
-      }
-    }, 50);
+    window.setTimeout(function () {
+      touchProbe = null;
+      el.removeEventListener('seeking', onSeek);
+      var droppedEnd = droppedFrames(el);
+      if (droppedStart !== null && droppedEnd !== null && droppedEnd >= droppedStart)
+        stats.browser_dropped = droppedEnd - droppedStart;
+      if (state.videoEl === el && !document.hidden && state.watchActive)
+        videoRecord('touch_cadence', 'info', '触控后 2 秒 · 收到 ' + stats.received +
+          ' 帧 · 提交 ' + stats.fed + ' 帧 · 序号缺失 ' + stats.missing_sequences +
+          ' · 浏览器丢帧 ' + (stats.browser_dropped === null ? '—' : stats.browser_dropped) +
+          ' · 跳转 ' + stats.seeks + ' 次', stats);
+    }, 2000);
+    el.requestVideoFrameCallback(frame);
   }
 
   function ensurePlayer() {
@@ -2118,7 +2123,7 @@
     var el = ensureVideoElement();
     if (!el) return false;
     var sessionVideo = state.session && state.session.video ? state.session.video : {};
-    var configuredFps = Number(sessionVideo.max_fps);
+    var configuredFps = Number((sessionVideo.encoder && sessionVideo.encoder.max_fps) || sessionVideo.max_fps);
     var fps = isFinite(configuredFps) && configuredFps > 0
       ? Math.max(1, Math.min(120, Math.round(configuredFps)))
       : 24;
@@ -2169,6 +2174,9 @@
       return false;
     }
     if (state.controlOwnership) bindScrcpyInput(state.deviceId);
+    try {
+      state.jmuxer.useServerCadence = window.sessionStorage.getItem('sg.serverCadence') === '1';
+    } catch (e) { /* Storage may be disabled. Keep the default timing. */ }
     return true;
   }
 
@@ -2190,17 +2198,11 @@
     state.videoPlaying = false;
     state.rawV2ConfigGeneration = 0;
     state.rawV2ConfigGenerationSeen = false;
-    state.videoRevealBaseline = null;
-    state.videoRevealFallbackTicks = 0;
-    state.videoRevealFirstFrameAt = null;
-    if (state.videoRevealMaxWaitTimer) {
-      window.clearTimeout(state.videoRevealMaxWaitTimer);
-      state.videoRevealMaxWaitTimer = null;
-    }
       state.videoWidth = 0;
       state.videoHeight = 0;
       state.videoDimensionsAuthoritative = false;
     if (clearTransport) {
+      state.videoOrientation = '';
       state.rawV2Transport = '';
       state.rawV2PacketUnit = '';
       state.rawV2ProtocolVersion = 0;
@@ -2269,9 +2271,21 @@
       feed_count: state.jmuxerFeedCount || 0
     });
     var previous = state.videoEl;
+    var transition = window.ScrcpyGateVideoTransition;
+    var snapshot = transition && transition.capture(previous);
+    if (snapshot) {
+      if (state.videoTransition) state.videoTransition.dispose();
+      state.videoTransition = snapshot;
+    }
     destroyPlayer(true);
     var ok = ensurePlayer();
-    if (previous && previous.parentNode) {
+    // Normal rotation stays visually connected, but a decoder that never
+    // presents a new frame must still enter the existing bounded recovery.
+    if (ok) scheduleFirstFrameWatchdog();
+    if (state.videoTransition) {
+      removeStaleVideoElement();
+      if (previous && previous.parentNode) previous.parentNode.removeChild(previous);
+    } else if (previous && previous.parentNode) {
       // 保留上一帧：新解码器就绪前继续显示旧画面，避免重建期间黑屏。
       removeStaleVideoElement();
       state.staleVideoEl = previous;
@@ -2364,20 +2378,31 @@
     state.rawV2SequenceSeen = true;
     state.rawV2ConfigGeneration = configGeneration;
     state.rawV2ConfigGenerationSeen = true;
-    if (packet.width > 0 && packet.height > 0) {
+    if (packet.discontinuity || generationChanged) {
+      // A new SPS/PPS is a normal decoder boundary (rotation/quality), not a
+      // lost viewing connection. Transport failures retain their recovery UI.
+      var wasVisible = state.videoFrameReady || state.videoPlaying;
+      if (wasVisible && !generationChanged) emitVideoLifecycle('scrcpygate:videodrop');
+      if (!recreateVideoPlayer(packet.discontinuity ? 'discontinuity' : 'config_change')) {
+        schedulePlayerRecovery();
+        return false;
+      }
+    }
+    // scrcpy codec metadata is sent once at startup; after a rotation only the
+    // decoded dimensions are current. Do not overwrite those on every packet.
+    if (packet.width > 0 && packet.height > 0 &&
+        (generationChanged || packet.discontinuity || !state.videoDimensionsAuthoritative)) {
       var canvas = videoCanvas();
       if (canvas) { canvas.width = packet.width; canvas.height = packet.height; }
       emitVideoSize(packet.width, packet.height, true);
       updateVideoRotationLayout();
       syncScrcpyInputGeometry(packet.width, packet.height);
     }
-    if (packet.discontinuity || generationChanged) {
-      var wasVisible = state.videoFrameReady || state.videoPlaying;
-      if (wasVisible) emitVideoLifecycle('scrcpygate:videodrop');
-      if (!recreateVideoPlayer(packet.discontinuity ? 'discontinuity' : 'config_change')) {
-        schedulePlayerRecovery();
-        return false;
-      }
+    if ((packet.discontinuity || generationChanged) && state.videoTransition) {
+      var oldOrientation = state.videoTransition.landscape ? 'landscape' : 'portrait';
+      var turn = oldOrientation !== state.videoOrientation
+        ? (state.videoOrientation === 'landscape' ? -90 : 90) : 0;
+      state.videoTransition.moveTo(state.videoEl, turn);
     }
     return true;
   }
@@ -2400,6 +2425,17 @@
         ? minutes : fallback;
     };
     var settings = {
+      viewer_focus_enabled: boolValue(value('viewer_focus_enabled', false), false),
+      viewer_focus_grace_seconds: Number(value('viewer_focus_grace_seconds', 30)),
+      viewer_focus_timeout_seconds: Number(value('viewer_focus_timeout_seconds', 300)),
+      viewer_focus_reset_seconds: Number(value('viewer_focus_reset_seconds', 10)),
+      viewer_idle_minutes: Number(value('viewer_idle_minutes', 0)),
+      control_idle_minutes: Number(value('control_idle_minutes', 0)),
+      viewer_warning_seconds: Number(value('viewer_warning_seconds', 60)),
+      viewer_grid_idle_enabled: boolValue(value('viewer_grid_idle_enabled', true), true),
+      viewer_control_renew_enabled: boolValue(value('viewer_control_renew_enabled', true), true),
+      disconnect_seconds: Number(value('disconnect_seconds', 15)),
+      unwatched_seconds: Number(value('unwatched_seconds', 30)),
       viewer_hidden_stop_enabled: boolValue(value('viewer_hidden_stop_enabled', VIEWER_STOP_DEFAULTS.viewer_hidden_stop_enabled), true),
       viewer_hidden_stop_minutes: minutesValue(value('viewer_hidden_stop_minutes', VIEWER_STOP_DEFAULTS.viewer_hidden_stop_minutes), 5),
       viewer_blur_stop_enabled: boolValue(value('viewer_blur_stop_enabled', VIEWER_STOP_DEFAULTS.viewer_blur_stop_enabled), false),
@@ -2420,183 +2456,45 @@
       : (payload.preferences || payload.settings || payload.data || null);
     if (!source || source.viewer_hidden_stop_enabled === undefined) return;
     state.viewerStopSettings = normalizedViewerStopSettings(source);
-    state.viewerStopSettingsLoaded = true;
-    if (state.watchActive) evaluateViewerStopPolicy(Date.now());
+    if (state.watchActive && window.ViewerPolicy) window.ViewerPolicy.update(state.viewerStopSettings);
   }
 
-  function pageIsHidden() {
-    return document.visibilityState === 'hidden' || document.hidden === true;
-  }
-
-  function viewerStopMode() {
-    if (pageIsHidden()) return 'hidden';
-    if (state.windowFocused === false) return 'blur';
-    return null;
-  }
-
-  function viewerStopPolicy(mode) {
-    if (mode === 'hidden') {
-      return {
-        enabled: state.viewerStopSettings.viewer_hidden_stop_enabled === true,
-        minutes: Number(state.viewerStopSettings.viewer_hidden_stop_minutes) || 5
-      };
-    }
-    if (mode === 'blur') {
-      return {
-        enabled: state.viewerStopSettings.viewer_blur_stop_enabled === true,
-        minutes: Number(state.viewerStopSettings.viewer_blur_stop_minutes) || 5
-      };
-    }
-    return { enabled: false, minutes: 0 };
-  }
-
-  function cancelViewerStopTimer() {
-    if (state.viewerStopTimer) {
-      window.clearTimeout(state.viewerStopTimer);
-      state.viewerStopTimer = null;
-    }
-  }
-
-  function emitViewerStopCancelled(mode) {
-    try {
-      document.dispatchEvent(new CustomEvent('scrcpygate:viewer-stop-cancelled', {
-        detail: { mode: mode || '', cancelledAt: Date.now() }
-      }));
-    } catch (e) {}
-  }
-
-  function resetViewerStopTracking(announceCancellation) {
-    var previousMode = state.viewerStopMode;
-    var wasWarning = state.viewerStopWarningShown;
-    cancelViewerStopTimer();
-    state.viewerStopMode = null;
-    state.viewerStopStartedAt = 0;
-    state.viewerStopWarningAt = 0;
-    state.viewerStopDeadlineAt = 0;
-    state.viewerStopWarningShown = false;
-    if (announceCancellation && wasWarning) emitViewerStopCancelled(previousMode);
-  }
-
-  function emitViewerStopWarning(mode) {
-    if (state.viewerStopWarningShown) return;
-    state.viewerStopWarningShown = true;
-    try {
-      document.dispatchEvent(new CustomEvent('scrcpygate:viewer-stop-warning', {
-        detail: {
-          mode: mode,
-          warningAt: state.viewerStopWarningAt,
-          deadlineAt: state.viewerStopDeadlineAt,
-          remainingSeconds: Math.max(0, Math.ceil((state.viewerStopDeadlineAt - Date.now()) / 1000))
-        }
-      }));
-    } catch (e) {}
-  }
-
-  function stopViewerForPolicy() {
-    if (state.viewerStopTerminal || !state.watchActive) return Promise.resolve({ ok: true, alreadyStopped: true });
+  function stopViewerForPolicy(mode) {
+    if (!state.watchActive) return;
     var deviceId = state.deviceId;
     var clientId = state.session && state.session.client_id || '';
-    var viewerToken = state.viewerToken || '';
-    var mode = state.viewerStopMode || '';
-    state.viewerStopTerminal = true;
-    state.watchActive = false;
-    resetViewerStopTracking(false);
-    clearCurrentSession(deviceId, clientId);
-    try {
-      document.dispatchEvent(new CustomEvent('scrcpygate:viewer-stopped', {
-        detail: { deviceId: deviceId || '', clientId: clientId, mode: mode, reason: 'viewer_stop_policy' }
-      }));
-    } catch (e) {}
-    if (!deviceId || (!clientId && !viewerToken)) return Promise.resolve({ ok: true, stopped: false });
-    return apiPost('/api/devices/' + encodeURIComponent(deviceId) + '/mirror/stop-self', {
-      client_id: clientId,
-      viewer_token: viewerToken
-    }).catch(function () { return { ok: false, stopped: false }; });
+    var token = state.viewerToken;
+    resetWatchBinding();
+    document.dispatchEvent(new CustomEvent('scrcpygate:viewer-stopped', {
+      detail:{deviceId:deviceId, clientId:clientId, mode:mode, reason:'viewer_stop_policy'}
+    }));
+    // A connection awaiting hello might still hold an unattached reservation.
+    if (!clientId && token && deviceId) {
+      handlerViewerStop({body:{deviceId:deviceId, clientId:clientId, viewerToken:token}}).catch(function () {});
+    }
   }
 
-  function evaluateViewerStopPolicy(now) {
-    now = Number(now) || Date.now();
-    if (!state.watchActive || state.viewerStopTerminal || state.authInvalid) {
-      resetViewerStopTracking(false);
-      return;
+  function linkViewerControl() {
+    if (state.session && state.session.client_id && state.controlSocketDevice === state.deviceId) {
+      controlSend({type:'bind_viewer', id:state.session.client_id});
     }
-    var mode = viewerStopMode();
-    var policy = viewerStopPolicy(mode);
-    // A throttled background timer can fire only after the page becomes
-    // visible again. Recompute the previous mode's absolute deadline before
-    // clearing its state so a hidden/blurred viewer cannot evade stop-self by
-    // returning after the deadline.
-    if (mode !== state.viewerStopMode && state.viewerStopMode && state.viewerStopStartedAt) {
-      var previousMode = state.viewerStopMode;
-      var previousPolicy = viewerStopPolicy(previousMode);
-      if (previousPolicy.enabled) {
-        state.viewerStopWarningAt = state.viewerStopStartedAt + previousPolicy.minutes * 60 * 1000;
-        state.viewerStopDeadlineAt = state.viewerStopWarningAt + VIEWER_STOP_WARNING_MS;
-        if (now >= state.viewerStopDeadlineAt) {
-          emitViewerStopWarning(previousMode);
-          stopViewerForPolicy();
-          return;
-        }
-      }
-    }
-    if (mode !== state.viewerStopMode) {
-      var wasWarning = state.viewerStopWarningShown;
-      var previousMode = state.viewerStopMode;
-      cancelViewerStopTimer();
-      state.viewerStopMode = mode;
-      state.viewerStopStartedAt = 0;
-      state.viewerStopWarningAt = 0;
-      state.viewerStopDeadlineAt = 0;
-      state.viewerStopWarningShown = false;
-      if (wasWarning) emitViewerStopCancelled(previousMode);
-    }
-    if (!mode || !policy.enabled) {
-      cancelViewerStopTimer();
-      state.viewerStopStartedAt = 0;
-      state.viewerStopWarningAt = 0;
-      state.viewerStopDeadlineAt = 0;
-      state.viewerStopWarningShown = false;
-      return;
-    }
-    if (!state.viewerStopStartedAt) {
-      state.viewerStopStartedAt = now;
-      state.viewerStopWarningAt = now + policy.minutes * 60 * 1000;
-      state.viewerStopDeadlineAt = state.viewerStopWarningAt + VIEWER_STOP_WARNING_MS;
-    } else {
-      state.viewerStopWarningAt = state.viewerStopStartedAt + policy.minutes * 60 * 1000;
-      state.viewerStopDeadlineAt = state.viewerStopWarningAt + VIEWER_STOP_WARNING_MS;
-    }
-    if (now >= state.viewerStopDeadlineAt) {
-      emitViewerStopWarning(mode);
-      stopViewerForPolicy();
-      return;
-    }
-    if (now >= state.viewerStopWarningAt) {
-      emitViewerStopWarning(mode);
-    }
-    cancelViewerStopTimer();
-    var nextAt = state.viewerStopWarningShown ? state.viewerStopDeadlineAt : state.viewerStopWarningAt;
-    state.viewerStopTimer = window.setTimeout(function () {
-      state.viewerStopTimer = null;
-      evaluateViewerStopPolicy(Date.now());
-    }, Math.max(0, nextAt - now));
   }
 
-  function loadViewerStopSettings() {
-    return apiGet('/api/video/preferences').then(function (payload) {
-      adoptViewerStopSettings(payload);
-      return payload;
+  function startViewer(deviceId, body) {
+    return apiRequest('/api/devices/' + encodeURIComponent(deviceId) + '/mirror/start', {
+      method: 'POST', query: { compact: true }, body: body
     });
   }
 
   /* ---------------- 实测码率(客户端按收到的视频字节统计) ---------------- */
 
   var VIDEO_RATE_WINDOW_MS = 1000;
+  var VIDEO_RATE_HISTORY_MS = 5000;
 
-  function emitVideoRate(mbps) {
+  function emitVideoRate(mbps, average) {
     try {
       document.dispatchEvent(new CustomEvent('scrcpygate:videorate', {
-        detail: { mbps: Number(mbps) || 0 }
+        detail: { mbps: Number(mbps) || 0, average: average || null }
       }));
     } catch (e) {}
   }
@@ -2636,38 +2534,50 @@
   }
 
   function resetVideoRateMeter() {
+    state.videoRateStartedAt = 0;
+    state.videoRateFirstAt = 0;
+    state.videoRateHistory = [];
     state.videoRateBytes = 0;
     state.videoRateFrames = 0;
     if (state.videoRateTimer) {
       window.clearInterval(state.videoRateTimer);
       state.videoRateTimer = null;
     }
-    if (state.videoRateMbps) {
-      state.videoRateMbps = 0;
-      emitVideoRate(0);
-    }
+    state.videoRateMbps = 0;
+    emitVideoRate(0);
     state.videoFps = 0;
     emitVideoFps(0);
   }
 
   function flushVideoRate() {
-    var bytes = state.videoRateBytes;
-    var frames = state.videoRateFrames;
-    state.videoRateBytes = 0;
-    state.videoRateFrames = 0;
     if (!state.videoSocket) {
       resetVideoRateMeter();
       return;
     }
-    var mbps = Math.round((bytes * 8 / 1000000) * 10) / 10;
-    // 指数平滑:编码器是 VBR,逐秒原始值抖动大,平滑后读数更稳定。
-    state.videoRateMbps = state.videoRateMbps > 0
-      ? Math.round((state.videoRateMbps * 0.4 + mbps * 0.6) * 10) / 10
-      : mbps;
-    emitVideoRate(state.videoRateMbps);
-    // 实测帧率：同一个 1 秒窗口里收到的帧数（Raw v2 一个访问单元 = 一帧；legacy 一个包 = 一帧）。
-    var fps = Math.max(0, Number(frames) || 0);
-    state.videoFps = state.videoFps > 0 ? Math.round(state.videoFps * 0.4 + fps * 0.6) : fps;
+    // 后台标签页会延迟定时器；按实际接收时长计算，跳过紧随其后的短窗口。
+    var end = performance.now();
+    var durationMs = end - state.videoRateStartedAt;
+    if (durationMs < VIDEO_RATE_WINDOW_MS * 0.5) return;
+    state.videoRateStartedAt = end;
+    var liveMbps = state.videoRateBytes * 8 / (durationMs * 1000);
+    state.videoRateMbps = Math.round(liveMbps * 10) / 10;
+    state.videoFps = Math.round(state.videoRateFrames * 1000 / durationMs);
+    state.videoRateBytes = 0;
+    state.videoRateFrames = 0;
+    // 窗口内只保留到达时间和长度，不持有视频缓冲区。按实际时间截取最近 5 秒。
+    var history = state.videoRateHistory;
+    var span = Math.min(VIDEO_RATE_HISTORY_MS, end - state.videoRateFirstAt);
+    var bytes = 0, frames = 0;
+    for (var i = history.length - 1; i >= 0 && history[i].at >= end - VIDEO_RATE_HISTORY_MS; i--) {
+      bytes += history[i].bytes;
+      frames += history[i].frames;
+    }
+    history.splice(0, i + 1);
+    emitVideoRate(liveMbps, {
+      seconds: span / 1000,
+      fps: frames * 1000 / span,
+      mbps: bytes * 8 / (span * 1000)
+    });
     emitVideoFps(state.videoFps);
     // 记录里不要每秒一条码率：至少间隔 60s，或变化 ≥1 Mbps 且已过 15s 才记（帧率一并带上）。
     var now = Date.now();
@@ -2682,12 +2592,29 @@
     }
   }
 
-  function noteVideoBytes(count) {
+  // Legacy sends one NAL per message, sometimes prefixed by SPS/PPS.
+  // Count only the first slice (first_mb_in_slice = Exp-Golomb 0, leading bit 1).
+  function legacyStartsFrame(bytes) {
+    for (var i = 2; i + 2 < bytes.length; i++) {
+      if (bytes[i] !== 1 || bytes[i-1] || bytes[i-2]) continue;
+      var type = bytes[i+1] & 31;
+      if (type === 1 || type === 5) return !!(bytes[i+2] & 128);
+    }
+    return false;
+  }
+
+  function noteVideoBytes(count, startsFrame) {
     var bytes = Number(count) || 0;
     if (bytes <= 0) return;
+    var now = performance.now();
+    var history = state.videoRateHistory;
+    while (history.length && history[0].at < now - VIDEO_RATE_HISTORY_MS) history.shift();
+    var frames = startsFrame === false ? 0 : 1;
+    history.push({ at: now, bytes: bytes, frames: frames });
     state.videoRateBytes += bytes;
-    state.videoRateFrames = (state.videoRateFrames || 0) + 1;
+    state.videoRateFrames += frames;
     if (!state.videoRateTimer) {
+      state.videoRateStartedAt = state.videoRateFirstAt = now;
       state.videoRateTimer = window.setInterval(flushVideoRate, VIDEO_RATE_WINDOW_MS);
     }
   }
@@ -2702,11 +2629,14 @@
     state.videoSocketDevice = deviceId;
     state.deviceId = deviceId;
     state.viewerToken = viewerToken || '';
+    // A reconnect gets a new client ID in hello. Never pair the previous ID with this token.
+    if (state.session) state.session.client_id = '';
     state.watchActive = true;
     if (!state.authInvalid) state.viewerStopTerminal = false;
     state.firstFrameRecoveryCount = 0;
     resetRawV2State(true);
-    evaluateViewerStopPolicy(Date.now());
+    window.ViewerPolicy.join('single', function () { return state.videoSocket; }, stopViewerForPolicy, state.viewerStopSettings);
+    if (!state.watchActive) return;
     var query = '';
     var queryParts = [];
     if (state.viewerToken) queryParts.push('viewer_token=' + encodeURIComponent(state.viewerToken));
@@ -2723,6 +2653,8 @@
     ws.onopen = function () {
       if (state.videoSocket !== ws) return;
       ws._openedAt = Date.now();
+      window.ViewerPolicy.sync();
+      if (state.videoSocket !== ws) return;
       emitVideoLifecycle('scrcpygate:videoopen');
     };
     ws.onmessage = function (event) {
@@ -2736,6 +2668,9 @@
         // 原始层：控制面消息原文（派生事件只保留结论，原文才能看到被摘要掉的字段）。
         rawRecord('ws-in', String(msg.type || 'unknown'), msg);
         if (msg.type === 'hello') {
+          if (msg.policy) adoptViewerStopSettings(msg.policy);
+          if (state.videoSocket !== ws) return;
+          window.ViewerPolicy.limit('single', msg.limit_seconds);
           emitVideoLifecycle('scrcpygate:videohello');
           scheduleFirstFrameWatchdog();
           state.rawV2Transport = String(msg.video_transport || '');
@@ -2744,6 +2679,7 @@
           if (msg.session) state.session = Object.assign({}, msg.session, { client_id: msg.client_id || '' });
           emitViewerUpdate(state.session, deviceId);
           // 画面（含中断后的重连）一旦握手成功，就核对一次控制权是否还在自己手上。
+          linkViewerControl();
           revalidateControlOwnership();
           // 多端投屏记录：握手后对齐会话（晚到者补邀请、发起端刷新页面后拿回主导权）。
           attachMirrorRecord();
@@ -2764,9 +2700,19 @@
             generation: msg.generation,
             was_visible: wasVisible
           });
+          resetVideoRateMeter();
+          if (msg.video && state.session) {
+            state.session.video = msg.video;
+            emitViewerUpdate(state.session, deviceId);
+          }
           resetRawV2State(false);
           destroyPlayer();
           if (wasVisible) emitVideoLifecycle('scrcpygate:videodrop');
+        } else if (msg.type === 'viewer_limit') {
+          window.ViewerPolicy.limit('single', msg.limit_seconds);
+        } else if (msg.type === 'viewer_policy') {
+          window.ViewerPolicy.limit('single', msg.limit_seconds);
+          adoptViewerStopSettings(msg.policy);
         } else if (msg.type === 'mirror_status' || msg.type === 'session_update') {
           if (msg.session) state.session = Object.assign({}, state.session || {}, msg.session);
           emitViewerUpdate(state.session, deviceId);
@@ -2813,7 +2759,7 @@
       }
       var bytes = new Uint8Array(event.data);
       if (state.rawV2Transport === 'legacy-annexb') {
-        noteVideoBytes(bytes.byteLength);
+        noteVideoBytes(bytes.byteLength, legacyStartsFrame(bytes));
         rawRecord('packet', 'annexb', { bytes: bytes.byteLength, gap_ms: state.rawV2LastFedAt ? (Date.now() - state.rawV2LastFedAt) : null });
         state.rawV2LastFedAt = Date.now();
         if (!ensurePlayer()) { schedulePlayerRecovery(); return; }
@@ -2822,12 +2768,15 @@
           videoRecord('keyframe', 'info', '收到首个关键帧（legacy 通道）', { bytes: bytes.byteLength });
           emitVideoLifecycle('scrcpygate:videokeyframe');
         }
+        state.rawV2AwaitingKeyframe = false;
+        if (!state.videoFrameReady) scheduleVideoFrameReveal(state.videoEl);
         try { state.jmuxer.feed({ video: bytes, duration: 0 }); } catch (e) {}
         return;
       }
       try {
         var packet = parseRawV2Packet(bytes);
         if (!acceptRawV2Packet(packet)) return;
+        if (touchProbe) touchProbe(packet);
         noteVideoBytes(packet.payload.byteLength);
         // 原始层：每个 Raw v2 包的包头（序号/类型/长度/代数/帧间隔），不含像素数据。
         // 派生事件只记「异常」，这里把每一帧的元数据都留下，便于对齐服务端日志与
@@ -2851,8 +2800,8 @@
         // 此时继续喂 P 帧会让解码器找不到参考帧而输出黑/绿屏；重建后的新解码器
         // 更是必须从关键帧开始。命中时保持当前画面不变，并按需向服务端要一个新
         // 关键帧（服务端会立刻让设备补一个 IDR，通常几十毫秒）。
-        if (state.rawV2KeyframeSeen && !packet.keyframe) {
-          var expectedSequence = (state.rawV2LastFedSequence + 1) >>> 0;
+        if (state.rawV2KeyframeSeen && !state.rawV2AwaitingKeyframe && !packet.keyframe) {
+          var expectedSequence = ((state.rawV2LastFedSequence + 1) >>> 0) || 1;
           if (state.rawV2LastFedSequenceSeen && packet.sequence !== expectedSequence) {
             state.rawV2AwaitingKeyframe = true;
             videoRecord('gap', 'warn', '画面跳号，丢弃到下一关键帧', {
@@ -2882,11 +2831,16 @@
           }
           emitVideoLifecycle('scrcpygate:videokeyframe');
         }
-        state.rawV2LastFedSequence = packet.sequence;
-        state.rawV2LastFedSequenceSeen = true;
-        // Raw v2/protocol packets are complete access units. Tell jMuxer so
-        // it does not wait for the next NAL to flush one extra frame.
-        try { state.jmuxer.feed({ video: packet.payload, duration: 0, isLastVideoFrameComplete: true }); state.jmuxerFeedCount = (state.jmuxerFeedCount || 0) + 1; } catch (e) {
+        try {
+          if (packet.keyframe) scheduleVideoFrameReveal(state.videoEl);
+          if (sharedRawV2 && sharedRawV2.feedAccessUnit) sharedRawV2.feedAccessUnit(state.jmuxer, state.videoEl, packet);
+          else state.jmuxer.feed({ video: packet.payload, duration: 0, isLastVideoFrameComplete: true });
+          state.rawV2LastFedSequence = packet.sequence;
+          state.rawV2LastFedSequenceSeen = true;
+          if (touchProbe) touchProbe.stats.fed++;
+          state.jmuxerFeedCount = (state.jmuxerFeedCount || 0) + 1;
+        } catch (e) {
+          requestFreshKeyframe('feed_failed');
           rawRecord('player', 'feed_failed', { error: String((e && e.message) || e), sequence: packet.sequence });
         }
       } catch (e) {
@@ -2934,6 +2888,14 @@
         return;
       }
       // 权限撤销或服务端明确终止当前观看时，不再自动重连；普通网络抖动仍走退避重连。
+      if (event && event.code === 4410 && closeReason === 'session_limit') {
+        stopViewerForPolicy('limit');
+        return;
+      }
+      if (event && event.code === 4412 && /^viewer_(hidden|blur|idle)$/.test(closeReason)) {
+        stopViewerForPolicy(closeReason.slice(7));
+        return;
+      }
       if (event && [4403, 4410, 4411, 4412].indexOf(event.code) >= 0) {
         if (event.code === 4403 && window.ScrcpyGateAccess) window.ScrcpyGateAccess.check();
         giveUpVideoWatch();
@@ -2945,8 +2907,9 @@
       }
       emitVideoLifecycle('scrcpygate:videodrop');
       if (window.ScrcpyGateAccess) {
+        var disconnectedGeneration = watchBindingGeneration;
         window.ScrcpyGateAccess.check().then(function (result) {
-          if (state.videoSocket || !state.watchActive || state.videoSocketDevice !== deviceId) return;
+          if (disconnectedGeneration !== watchBindingGeneration || state.videoSocket || !state.watchActive || state.videoSocketDevice !== deviceId) return;
           if (result.blocked) { giveUpVideoWatch(); return; }
           attemptVideoReconnect();
         });
@@ -2967,11 +2930,12 @@
       state.playerRecoveryTimer = null;
     }
     if (state.videoSocket) {
-      try { state.videoSocket.close(); } catch (e) {}
+      try { state.videoSocket.close(1000); } catch (e) {}
       state.videoSocket = null;
       state.videoSocketDevice = '';
     }
     if (destroy) {
+      if (window.ViewerPolicy) window.ViewerPolicy.leave('single');
       resetRawV2State(true);
       state.watchActive = false;
       state.videoRetryCount = 0;
@@ -2987,7 +2951,9 @@
     var quality = adaptQuality(s.video);
     if (quality) {
       try {
-        document.dispatchEvent(new CustomEvent('scrcpygate:quality', { detail: quality }));
+        document.dispatchEvent(new CustomEvent('scrcpygate:quality', {
+          detail: Object.assign({}, quality, { deviceId: deviceId || state.deviceId || '' })
+        }));
       } catch (e) {}
     }
     try {
@@ -3679,7 +3645,6 @@
     state.watchActive = false;
     state.videoRetryCount = 0;
     closeControlSocket();
-    resetViewerStopTracking(false);
     clearCurrentSession(deviceId, '');
     emitVideoLifecycle('scrcpygate:videofailed');
     if (!state.videoSocket) {
@@ -3690,11 +3655,11 @@
 
   function invalidateAuthentication(announceEvent) {
     if (state.authInvalid) return;
+    watchBindingGeneration++;
     state.authInvalid = true;
     state.viewerStopTerminal = true;
     state.watchActive = false;
     cancelVideoReconnect();
-    resetViewerStopTracking(false);
     var deviceId = state.deviceId;
     closeVideoSocket(true);
     closeControlSocket();
@@ -3712,7 +3677,13 @@
   }
 
   function attemptVideoReconnect() {
-    if (!state.watchActive || state.viewerStopTerminal || state.authInvalid || state.videoSocket || !state.deviceId) return;
+    var generation = watchBindingGeneration;
+    var deviceId = state.deviceId;
+    function current() {
+      return generation === watchBindingGeneration && deviceId && deviceId === state.deviceId &&
+        state.watchActive && !state.viewerStopTerminal && !state.authInvalid && !state.videoSocket;
+    }
+    if (!current()) return;
     if (state.videoRetryCount >= VIDEO_RETRY_DELAYS.length) {
       giveUpVideoWatch();
       return;
@@ -3723,20 +3694,22 @@
     cancelVideoReconnect();
     state.videoRetryTimer = window.setTimeout(function () {
       state.videoRetryTimer = null;
-      if (!state.watchActive || state.viewerStopTerminal || state.authInvalid || state.videoSocket || !state.deviceId) return;
+      if (!current()) return;
       // 重连统一走 mirror/start:对运行中会话幂等(不重启流),会话已停时重新拉起,
       // 且总是签发新的 viewer_token(旧 token 15s 过期且一次性消费,不可复用)。
-      apiPost('/api/devices/' + encodeURIComponent(state.deviceId) + '/mirror/start', {}).then(function (payload) {
-        if (!state.watchActive || state.viewerStopTerminal || state.authInvalid || state.videoSocket) return;
+      startViewer(deviceId, {}).then(function (payload) {
+        if (!current()) return releaseStaleViewer(deviceId, payload);
         if (payload && payload.ok) {
-          openVideoSocket(state.deviceId, payload.viewer_token || '');
+          adoptViewerStopSettings(payload.viewer_stop);
+          if (!current()) return releaseStaleViewer(deviceId, payload);
+          openVideoSocket(deviceId, payload.viewer_token || '');
         } else if (state.videoRetryCount >= VIDEO_RETRY_DELAYS.length) {
           giveUpVideoWatch();
         } else {
           attemptVideoReconnect();
         }
       }).catch(function (error) {
-        if (!state.watchActive) return;
+        if (!current()) return;
         var status = error && error.detail && error.detail.status;
         if (status === 401) {
           invalidateAuthentication();
@@ -3761,21 +3734,10 @@
     if (event && event.persisted) window.location.reload();
   });
 
-  // Page Visibility is the primary policy signal. Window blur is tracked
-  // separately and can never replace a hidden-page policy while hidden.
   document.addEventListener('visibilitychange', function () {
-    evaluateViewerStopPolicy(Date.now());
-    if (document.visibilityState === 'visible' && state.watchActive && !state.viewerStopTerminal && !state.authInvalid && !state.videoSocket) {
+    if (!document.hidden && state.watchActive && !state.viewerStopTerminal && !state.authInvalid && !state.videoSocket) {
       attemptVideoReconnect();
     }
-  });
-  window.addEventListener('blur', function () {
-    state.windowFocused = false;
-    evaluateViewerStopPolicy(Date.now());
-  });
-  window.addEventListener('focus', function () {
-    state.windowFocused = true;
-    evaluateViewerStopPolicy(Date.now());
   });
   document.addEventListener('scrcpygate:auth-invalid', function () {
     invalidateAuthentication(false);
@@ -3799,6 +3761,7 @@
   function setControlOwnership(ok, owner, reason) {
     var hadOwnership = !!state.controlOwnership;
     state.controlOwnership = !!ok;
+    if (!ok && window.ViewerPolicy) window.ViewerPolicy.control(0);
     if (hadOwnership !== state.controlOwnership) {
       videoRecord('control', state.controlOwnership ? 'info' : 'warn',
         state.controlOwnership ? '取得设备控制权' : '失去设备控制权',
@@ -3806,7 +3769,7 @@
     }
     try {
       document.dispatchEvent(new CustomEvent('scrcpygate:controlstate', {
-        detail: { active: state.controlOwnership, owner: owner ? String(owner) : '' }
+        detail: { active: state.controlOwnership, owner: owner ? String(owner) : '', deviceId: state.controlSocketDevice || state.deviceId || '' }
       }));
     } catch (e) {}
     if (!ok) {
@@ -3856,7 +3819,7 @@
     state.keyboardOn = !!active;
     try {
       document.dispatchEvent(new CustomEvent('scrcpygate:keyboard', {
-        detail: { active: state.keyboardOn }
+        detail: { active: state.keyboardOn, deviceId: state.controlSocketDevice || state.deviceId || '' }
       }));
     } catch (e) {}
   }
@@ -3893,7 +3856,7 @@
       setControlOwnership(false);
     }, 8000);
     state.pendingControl = request;
-    if (!controlSend({ type: 'acquire_control', force: false })) {
+    if (!controlSend({ type: 'acquire_control', force: false, only_if_free: true })) {
       window.clearTimeout(request.timer);
       if (state.pendingControl === request) state.pendingControl = null;
       setControlOwnership(false);
@@ -3944,6 +3907,7 @@
         var msg;
         try { msg = JSON.parse(event.data); } catch (e) { return; }
         if (msg.type === 'hello') {
+          linkViewerControl();
           // 控制通道握手带着服务端权威的 lease：不是自己或已无 lease 就不能再显示「有控制权」。
           if (!state.controlCurrentUser) state.controlCurrentUser = currentUsername();
           var helloLock = msg.lock || null;
@@ -3987,7 +3951,12 @@
           }
           return;
         }
+        if (msg.type === 'control_countdown') {
+          window.ViewerPolicy.control(msg.seconds);
+          return;
+        }
         if (msg.type === 'control_released') {
+          if (msg.reason === 'control_idle') document.dispatchEvent(new CustomEvent('scrcpygate:control-idle'));
           setControlOwnership(false);
           if (state.pendingControl && state.pendingControl.kind === 'release') {
             var pendingRelease = state.pendingControl;
@@ -4108,6 +4077,7 @@
     if (state.scrcpyInput.invalidateGeometry) state.scrcpyInput.invalidateGeometry();
   }
 
+  // Input focus is transient; keyboard actions and control teardown own the toolbar mode.
   function bindScrcpyInput(deviceId) {
     var ScrcpyInputClass = window.ScrcpyInput || (typeof ScrcpyInput !== 'undefined' ? ScrcpyInput : null);
     if (!ScrcpyInputClass) return null;
@@ -4126,27 +4096,50 @@
     try {
       state.scrcpyInput = new ScrcpyInputClass(function (data) {
         var socket = state.controlSocket;
-        if (!state.controlOwnership || !socket || socket.readyState !== 1) return;
+        if (!state.controlOwnership || !socket || socket.readyState !== 1) return false;
         var bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : null;
         var isTouchMove = bytes && bytes[0] === 2 && bytes[1] === 2;
         var bufferedAmount = Number(socket.bufferedAmount || 0);
         if (isTouchMove) {
           state.pendingControlMove = data;
           flushPendingControlMove(bufferedAmount);
-          return;
+          return true;
         }
         // Give a pending move a chance before the next important event, but
         // never delay the key, text, touch-down, or touch-up packet itself.
         flushPendingControlMove();
+        // A backpressured move must never be replayed after UP or a new DOWN.
+        if (bytes && bytes[0] === 2) state.pendingControlMove = null;
+        if (!state.controlOwnership || state.controlSocket !== socket) return false;
         try {
           socket.send(data);
+          if (bytes && bytes[0] === 2 && bytes[1] === 0) {
+            try { recordTouchCadence(); } catch (ignored) {}
+          }
+          return true;
         } catch (e) {
           setControlOwnership(false);
           emitControlFailure(e && e.message ? e.message : '控制通道发送失败');
+          return false;
         }
-      }, target, size.width, size.height, false, function (active) {
-        emitKeyboardState(active);
-      });
+      }, target, size.width, size.height, false, null, emitControlFailure);
+      var input = state.scrcpyInput;
+      input.resolveWheelMode = function () {
+        var socket = state.controlSocket;
+        function stillControls() {
+          return state.scrcpyInput === input && state.controlSocket === socket && socket &&
+            socket.readyState === 1 && state.controlOwnership && state.controlSocketDevice === deviceId;
+        }
+        if (!stillControls()) return Promise.resolve(null);
+        return apiRequest('/api/devices/' + encodeURIComponent(deviceId) + '/wheel-mode',
+          { timeout: 1200, cache: false }).then(function (mode) {
+          if (!stillControls()) return null;
+          return mode && mode.touch === true;
+        }).catch(function (error) {
+          return !stillControls() || [401, 403, 404].includes(httpStatus(error)) ? null : false;
+        });
+      };
+      state.scrcpyInput.setKeyboardInputMode(state.keyboardInputMode);
       if (state.scrcpyInput.setViewportRotation) state.scrcpyInput.setViewportRotation(state.videoRotation);
       if (state.scrcpyInput.setFullscreenMode) state.scrcpyInput.setFullscreenMode(state.fullscreenMode);
     } catch (e) {
@@ -4189,36 +4182,32 @@
     });
   }
 
-  /* 获取控制权（WebSocket 通道）。
-     - 通道建不起来（握手被拒/网络抖动）：等 400ms 重试一次，再失败就抛可读原因。
-     - 服务端回 ok:false 且持有者就是自己：说明同一账号在别的标签页/浏览器里留下了没过期的锁
-       （服务端按 username + client_id 判定，本连接既不能续租也不能抢占）。先走 HTTP 释放
-       （管理员是 force 释放）再重试一次 acquire，避免用户看到「点获取控制没反应」。 */
-  function controlAcquireWs(deviceId, retriedOwnLock) {
+  // An occupied lease, even for this account in another tab, requires explicit takeover.
+  function controlAcquireWs(deviceId, onlyIfFree, retried) {
+    var generation = watchBindingGeneration;
+    function current() {
+      return generation === watchBindingGeneration && (!onlyIfFree ||
+        (state.watchActive && String(state.deviceId) === String(deviceId) && !state.controlOwnership));
+    }
+    if (!current()) return Promise.resolve(null);
     return openControlSocket(deviceId, currentUsername()).then(function (ws) {
+      if (!current()) return null;
       if (!ws) {
-        if (!retriedOwnLock) {
+        if (!retried) {
           return new Promise(function (resolve) { window.setTimeout(resolve, 400); }).then(function () {
-            return controlAcquireWs(deviceId, true);
+            return current() ? controlAcquireWs(deviceId, onlyIfFree, true) : null;
           });
         }
         return Promise.reject(new Error('控制通道未连接（可能是网络或权限问题）'));
       }
+      if (ws !== state.controlSocket || state.pendingControl) return null;
       return new Promise(function (resolve, reject) {
         state.pendingControl = { kind: 'acquire', resolve: resolve, reject: reject, timer: window.setTimeout(function () {
           state.pendingControl = null;
           reject(new Error('控制请求超时（设备未响应）'));
         }, 8000) };
-        controlSend({ type: 'acquire_control', force: false });
+        controlSend({ type: 'acquire_control', force: false, only_if_free: onlyIfFree });
       }).then(function (r) {
-        var me = currentUsername();
-        if (!retriedOwnLock && r && r.ok === false && r.owner && me && String(r.owner) === String(me)) {
-          // 非管理员释放自己的陈旧锁会被服务端按 client_id 拒绝：忽略释放失败，
-          // 让重试的结果（ok / owner）走原来的映射，不额外抛错。
-          return controlReleaseHttp(deviceId).catch(function () {}).then(function () {
-            return controlAcquireWs(deviceId, true);
-          });
-        }
         return { session: Object.assign({}, state.session || {}, { id: deviceId, controller: r && r.ok ? 'self' : (r && r.owner ? 'other' : 'free') }) };
       });
     });
@@ -4292,7 +4281,7 @@
 
   function handlerDevicesList(opts) {
     var query = (opts && opts.query) || {};
-    return fetchDevicesEnriched(query.permission === 'watch').then(function (list) {
+    return fetchDevicesEnriched(query.permission === 'watch', opts).then(function (list) {
       if (query.permission === 'watch') {
         list = list.filter(function (d) { return d.permission !== false; });
       }
@@ -4521,9 +4510,10 @@
   }
 
   // 无条件解绑当前观看:关闭视频与控制通道并清空会话/设备状态。
+  var watchBindingGeneration = 0;
   function resetWatchBinding() {
+    watchBindingGeneration++;
     state.viewerStopTerminal = true;
-    resetViewerStopTracking(false);
     closeVideoSocket(true);
     closeControlSocket();
     state.session = null;
@@ -4541,7 +4531,14 @@
     resetWatchBinding();
   }
 
+  function releaseStaleViewer(deviceId, payload) {
+    if (!payload || !payload.viewer_token) return;
+    return handlerViewerStop({ body: { deviceId: deviceId, viewerToken: payload.viewer_token } })
+      .catch(function () {}); // Unclaimed reservations also expire server-side.
+  }
+
   function handlerSessionsStop(opts) {
+    var generation = watchBindingGeneration;
     var params = (opts && opts.params) || {};
     var deviceId = params.deviceId || (opts && opts.body && opts.body.deviceId) || state.deviceId;
     var clientId = params.clientId || params.client_id || (opts && opts.body && (opts.body.clientId || opts.body.client_id));
@@ -4549,7 +4546,7 @@
       if (!deviceId) return Promise.reject(unsupportedError('缺少观看会话所属设备'));
       return apiPost('/api/admin/devices/' + encodeURIComponent(deviceId) + '/viewers/' + encodeURIComponent(clientId) + '/disconnect', {})
         .then(function (payload) {
-          clearCurrentSession(deviceId, clientId);
+          if (generation === watchBindingGeneration) clearCurrentSession(deviceId, clientId);
           return payload || { ok: true };
         });
     }
@@ -4560,35 +4557,37 @@
       client_id: state.session && state.session.client_id || '',
       viewer_token: state.viewerToken || ''
     };
+    // Cancel pending starts immediately. A late stop response must not detach the next viewer.
+    if (!stopDevice) {
+      if (state.deviceId && String(deviceId) !== String(state.deviceId)) return Promise.resolve({ ok: true, stale: true });
+      var pending = body.client_id || body.viewer_token ? apiPost(endpoint, body) : Promise.resolve({ ok: true });
+      resetWatchBinding();
+      return pending.catch(function (error) {
+        // The socket close may already have removed this viewer.
+        if (httpStatus(error) === 404) return { ok: true, alreadyStopped: true };
+        throw error;
+      });
+    }
     return apiPost(endpoint, body).then(function (payload) {
-      clearCurrentSession(deviceId, '');
+      if (generation === watchBindingGeneration) clearCurrentSession(deviceId, '');
       return payload || { ok: true };
     });
   }
 
   // 宫格视图专用：只申请观看令牌 / 只结束自己的观看，不触碰单画面会话状态。
-  // 宫格缩略档位：每秒 1 帧、640px 短边、码率上限 0.5 Mbps。观感等同于每秒
-  // 刷新一次的截图，但比 adb screencap（每次约 2 MB）省一到两个数量级的带宽。
-  var THUMBNAIL_VIDEO_OPTIONS = {
-    profile: 'custom',
-    max_size: 640,
-    max_fps: 1,
-    video_bit_rate: 500000
-  };
-
   function handlerViewerStart(opts) {
     var body = (opts && opts.body) || {};
     var deviceId = body.deviceId || (opts && opts.params && opts.params.deviceId);
     if (!deviceId) return Promise.reject(new Error('请先选择设备'));
     var request = {};
     if (body.thumbnail === true) {
-      request = Object.assign({}, THUMBNAIL_VIDEO_OPTIONS);
+      request = { profile: 'grid' };
       var requestedFps = Number(body.thumbnailFps);
       if (isFinite(requestedFps) && requestedFps > 0) {
         request.max_fps = Math.max(1, Math.min(30, Math.round(requestedFps)));
       }
     }
-    return apiPost('/api/devices/' + encodeURIComponent(deviceId) + '/mirror/start', request).then(function (payload) {
+    return startViewer(deviceId, request).then(function (payload) {
       return payload || { ok: true };
     });
   }
@@ -4609,39 +4608,37 @@
   function handlerSessionsCreate(opts) {
     var body = (opts && opts.body) || {};
     var deviceId = body.deviceId || (opts && opts.params && opts.params.deviceId);
-    // 换设备时先彻底结束上一台设备的观看与控制,避免旧设备的通道继续存活。
+    if (!deviceId) return Promise.reject(new Error('请先选择设备'));
+    // 换设备或手动重试时，旧的自动重连不能再接管新会话。
     var previousDevice = state.videoSocketDevice || state.deviceId || '';
-    if (previousDevice && String(previousDevice) !== String(deviceId || '')) resetWatchBinding();
-    var policyRequest = state.viewerStopSettingsLoaded
-      ? Promise.resolve()
-      : loadViewerStopSettings().catch(function (error) {
-        var status = error && error.detail && error.detail.status;
-        if (status === 401) throw error;
-        return null;
-      });
-    return policyRequest.then(function () {
-      return apiPost('/api/devices/' + encodeURIComponent(deviceId) + '/mirror/start', {});
-    }).then(function (payload) {
-      var sess = null;
-      if (payload && payload.sessions) {
-        var keys = Object.keys(payload.sessions);
-        if (keys.length) sess = payload.sessions[keys[0]];
+    if (previousDevice && (!state.videoSocket || String(previousDevice) !== String(deviceId))) resetWatchBinding();
+    var generation = ++watchBindingGeneration;
+    return startViewer(deviceId, {}).then(function (payload) {
+      if (generation !== watchBindingGeneration) {
+        releaseStaleViewer(deviceId, payload);
+        return { ok: false, stale: true };
       }
+      requireSuccessful(payload, '投屏启动失败');
+      if (!payload || !payload.ok) throw new Error('投屏启动失败');
+      adoptViewerStopSettings(payload.viewer_stop);
+      if (generation !== watchBindingGeneration) {
+        releaseStaleViewer(deviceId, payload);
+        return { ok: false, stale: true };
+      }
+      var sess = payload.sessions && payload.sessions[deviceId];
       var adapted = {
         id: deviceId,
         deviceId: deviceId,
         controller: sess && sess.control_lock && sess.control_lock.username
-          ? (String(sess.control_lock.username) === String(currentUsername()) ? 'self' : 'other')
+          ? (state.controlOwnership && String(state.controlSocketDevice) === String(deviceId) ? 'self' : 'other')
           : 'free',
         running: !!(sess && sess.running),
         remainingSeconds: payload && payload.remaining_seconds != null ? payload.remaining_seconds : undefined
       };
       state.session = adapted;
       state.deviceId = deviceId;
-      if (payload && payload.ok) {
-        openVideoSocket(deviceId, payload.viewer_token || '');
-      }
-      return { ok: !!(payload && payload.ok), session: adapted, viewer_token: payload && payload.viewer_token };
+      openVideoSocket(deviceId, payload.viewer_token || '');
+      return { ok: true, session: adapted, viewer_token: payload.viewer_token };
     });
   }
 
@@ -4650,11 +4647,24 @@
     var body = (opts && opts.body) || {};
     var action = body.action;
     var deviceId = body.deviceId || params.deviceId || params.id || state.deviceId;
+    var inputActions = ['keyboard', 'keyboard_input_mode', 'send_text', 'back', 'home', 'tasks',
+      'volume_up', 'volume_down', 'notification_panel', 'settings_panel', 'collapse_panels'];
+    if (inputActions.indexOf(action) >= 0) {
+      if (!state.controlOwnership) return Promise.reject(new Error('请先获取控制权'));
+      if (!deviceId || String(deviceId) !== String(state.controlSocketDevice || '')) {
+        return Promise.reject(new Error('控制设备已变化，请重新获取控制权'));
+      }
+      if (!state.controlSocket || state.controlSocket.readyState !== 1) {
+        return Promise.reject(new Error('控制通道不可用，请重新获取控制权'));
+      }
+    }
     if (action === 'stop-device-stream') {
       var current = window.ScrcpyGateSession && window.ScrcpyGateSession.current && window.ScrcpyGateSession.current();
       var isAdmin = !!current && (current.roleKey === 'admin' || current.role === '管理员' || current.isAdmin === true);
       if (!isAdmin) return Promise.reject(new Error('管理员权限 required'));
+      var stopGeneration = watchBindingGeneration;
       return apiPost('/api/devices/' + encodeURIComponent(deviceId) + '/mirror/stop', {}).then(function (payload) {
+        if (stopGeneration !== watchBindingGeneration) return { stale: true };
         clearCurrentSession(deviceId, '');
         try { document.dispatchEvent(new CustomEvent('scrcpygate:session-stopped', { detail: { deviceId: deviceId, admin: true } })); } catch (e) {}
         return Object.assign({ session: null }, payload || {});
@@ -4675,12 +4685,35 @@
       emitKeyboardState(!!body.enabled);
       return Promise.resolve({ ok: true, session: state.session });
     }
-    if (action === 'back' || action === 'home' || action === 'tasks') {
-      var keycode = action === 'back' ? 4 : (action === 'home' ? 3 : 187);
-      if (!state.controlOwnership || !state.scrcpyInput || !state.scrcpyInput.sendKeyCodePress) {
-        return Promise.reject(new Error('请先获取控制权'));
+    if (action === 'keyboard_input_mode') {
+      if (!state.controlOwnership) return Promise.reject(new Error('请先获取控制权'));
+      var modeInput = bindScrcpyInput(deviceId);
+      if (!modeInput) return Promise.reject(new Error('控制输入不可用'));
+      modeInput.setKeyboardInputMode(body.mode);
+      state.keyboardInputMode = body.mode;
+      return Promise.resolve({ ok: true, session: state.session });
+    }
+    if (action === 'send_text') {
+      // 工作台「文本输入」：中文等非 ASCII 文本无法经 scrcpy 文本注入送达设备，
+      // 由输入层分流到设备剪贴板 + 粘贴键（见 ScrcpyInput.sendText）。
+      if (!state.controlOwnership) return Promise.reject(new Error('请先获取控制权'));
+      var sendInput = bindScrcpyInput(deviceId);
+      var sendValue = body.text == null ? '' : String(body.text);
+      if (!sendValue) return Promise.reject(new Error('请输入要发送的文本'));
+      if (!sendInput || !sendInput.sendText) return Promise.reject(new Error('控制输入不可用'));
+      try {
+        if (sendInput.sendText(sendValue) === false) throw new Error('控制通道不可用，文本未发送');
+      } catch (e) { return Promise.reject(e); }
+      return Promise.resolve({ ok: true, session: state.session });
+    }
+    if (['back', 'home', 'tasks', 'volume_up', 'volume_down', 'notification_panel', 'settings_panel', 'collapse_panels'].indexOf(action) >= 0) {
+      var actionInput = bindScrcpyInput(deviceId);
+      if (!actionInput || !actionInput.sendDeviceAction) {
+        return Promise.reject(new Error('控制输入不可用'));
       }
-      try { state.scrcpyInput.sendKeyCodePress(keycode); } catch (e) { return Promise.reject(e); }
+      try {
+        if (!actionInput.sendDeviceAction(action)) throw new Error('控制指令未发送，请检查控制连接');
+      } catch (e) { return Promise.reject(e); }
       return Promise.resolve({ ok: true, session: state.session });
     }
     return Promise.resolve({ ok: true, session: state.session });
@@ -4690,7 +4723,7 @@
     var params = (opts && opts.params) || {};
     var deviceId = params.deviceId || params.id || state.deviceId;
     if (!deviceId) return Promise.reject(new Error('请先选择设备'));
-    return controlAcquireWs(deviceId);
+    return controlAcquireWs(deviceId, params.onlyIfFree === true);
   }
 
   function handlerControlTakeover(opts) {
@@ -4743,7 +4776,6 @@
         bandwidth_preset: (admin && admin.bandwidth_preset) || '',
         bandwidth_profile: (admin && admin.bandwidth_profile) || null,
         bandwidth_profile_id: (admin && admin.bandwidth_profile_id) || '',
-        allow_custom_tuning: !!(admin && admin.user_custom_tuning)
       });
       return buildQualityPayload(prefs, admin);
     });
@@ -4791,7 +4823,7 @@
       c.resMode = String(item.width) + 'x' + String(item.height);
       c.customW = Number(item.width) || maxSize;
       c.customH = Number(item.height) || profileHeight(maxSize);
-      c.fps = Number(item.fps) || Number(effective.max_fps) || 24;
+      c.fps = Number(item.fps) || Number(effective.max_fps) || 30;
       c.bitrate = Number(item.bitrate) || bpsToMbps(effective.video_bit_rate);
       config.selectedPresetId = item.id;
       config.presetId = item.id;
@@ -4829,12 +4861,16 @@
     var body = (opts && opts.body) || {};
     var deviceId = body.deviceId || body.device_id || state.deviceId;
     if (!deviceId) return Promise.reject(unsupportedError('请先选择设备'));
-    var videoBody = qualityVideoBody(body);
+    if (!body.presetId) return Promise.reject(unsupportedError('请选择画质预设'));
+    var videoBody = { profile: String(body.presetId) };
+    if (body.defaultMode) videoBody.scrcpy_stream_mode = pageModeToServer(body.defaultMode);
     videoBody.client_id = body.clientId || body.client_id || (state.session && state.session.client_id) || '';
     return apiPut('/api/devices/' + encodeURIComponent(deviceId) + '/mirror/settings', videoBody)
       .then(function (payload) { return requireSuccessful(payload, '画质应用失败'); })
       .then(function (applied) {
+        if (state.deviceId && String(deviceId) !== String(state.deviceId)) return { stale: true };
         return handlerQualityConfig().then(function (config) {
+          if (state.deviceId && String(deviceId) !== String(state.deviceId)) return { stale: true };
           adoptEffectiveQuality(config, applied.effective || applied.preferences);
           config.applyResult = applied;
           config.applied = applied;
@@ -4851,9 +4887,9 @@
     if (body.presets && typeof body.presets === 'object' && !Array.isArray(body.presets)) {
       adminUpdates.presets = body.presets;
     }
-    var uqKeys = ['default_preset', 'default_preset_id', 'video_default_preset', 'enabled_presets', 'bandwidth_preset', 'bandwidth_profile', 'bandwidth_profile_id', 'max_size_limit', 'user_custom_tuning'];
+    var uqKeys = ['default_preset', 'default_preset_id', 'video_default_preset', 'enabled_presets', 'bandwidth_preset', 'bandwidth_profile', 'bandwidth_profile_id', 'max_size_limit'];
     uqKeys.forEach(function (k) { if (body[k] !== undefined) adminUpdates[k] = body[k]; });
-    ['viewer_hidden_stop_enabled', 'viewer_hidden_stop_minutes', 'viewer_blur_stop_enabled', 'viewer_blur_stop_minutes', 'viewer_stop_settings_synced'].forEach(function (k) {
+    ['viewer_focus_enabled', 'viewer_focus_grace_seconds', 'viewer_focus_timeout_seconds', 'viewer_focus_reset_seconds', 'viewer_idle_minutes', 'control_idle_minutes', 'viewer_warning_seconds', 'viewer_grid_idle_enabled', 'viewer_control_renew_enabled', 'disconnect_seconds', 'unwatched_seconds', 'viewer_hidden_stop_enabled', 'viewer_hidden_stop_minutes', 'viewer_blur_stop_enabled', 'viewer_blur_stop_minutes', 'viewer_stop_settings_synced'].forEach(function (k) {
       if (body[k] !== undefined) adminUpdates[k] = body[k];
     });
     if (body.viewerHiddenStopEnabled !== undefined) adminUpdates.viewer_hidden_stop_enabled = body.viewerHiddenStopEnabled;
@@ -4869,12 +4905,7 @@
       if (body.legacyAvail === true) modes.push('legacy');
       adminUpdates.enabled_stream_modes = modes.length ? modes : ['raw'];
     }
-    var hasIdle = body.idleStopMin !== undefined && body.idleStopMin !== '' && !isNaN(Number(body.idleStopMin));
     var hasSession = body.sessionLimitH !== undefined && body.sessionLimitH !== '' && !isNaN(Number(body.sessionLimitH));
-    if (hasIdle) {
-      var idleVal = Number(body.idleStopMin);
-      adminUpdates.auto_stop_minutes = body.idleStopUnit === 'sec' ? Math.round(idleVal / 60) : Math.round(idleVal);
-    }
     if (hasSession) {
       var sessionVal = Number(body.sessionLimitH);
       adminUpdates.max_session_minutes = body.sessionLimitUnit === 'h' ? Math.round(sessionVal * 60) : Math.round(sessionVal);
@@ -4964,31 +4995,57 @@
     var query = (opts && opts.query) || {};
     var limit = Number(query.limit) || 40;
     var offset = Number(query.offset) || 0;
-    // 列表视图默认只取 600 行, 按请求量自适应(导出等大批量场景仍取服务端上限),
-    // 降低服务端逐行解析成本, 提升日志页与自动刷新时的响应速度。
-    var serverQuery = { lines: Math.min(2000, Math.max(300, limit * 4)) };
-    if (query.severity && query.severity !== 'all') {
-      var sev = query.severity === 'warn' ? 'warning' : query.severity;
-      if (['debug', 'info', 'warning', 'error', 'critical'].indexOf(sev) >= 0) serverQuery.min_severity = sev;
+    var serverQuery = { lines: 2000, segment: query.segment || 0 };
+    if (query.end) {
+      serverQuery.end = query.end;
+      serverQuery.identity = query.identity;
     }
     return apiGet('/api/admin/runtime-logs', serverQuery).then(function (payload) {
       return adaptRuntimeLogs(payload, query, offset, limit);
     });
   }
 
+  function auditServerFilters(query) {
+    var bounds = timeRangeBounds(query.timeRange, query.from, query.to);
+    var filters = {};
+    if (bounds.fromTs !== null) filters.from_ts = bounds.fromTs;
+    if (bounds.toTs !== null) filters.to_ts = bounds.toTs;
+    if (query.q) filters.keyword = query.q;
+    if (query.eventType) filters.category = query.eventType;
+    if (query.actor && query.actor !== 'all') filters.actor = query.actor;
+    if (query.device && query.device !== 'all') filters.device_id = query.device;
+    if (query.ip) filters.source_ip = query.ip;
+    if (query.target) filters.target = query.target;
+    if (query.result && query.result !== 'all') filters.outcome = query.result;
+    return filters;
+  }
+
+  var auditFacetsRequest = null;
+  var auditFacetsAt = 0;
+  function fetchAuditFacets() {
+    if (!auditFacetsRequest || Date.now() - auditFacetsAt > 60000) {
+      auditFacetsAt = Date.now();
+      auditFacetsRequest = apiGet('/api/admin/logs/facets').catch(function () {
+        auditFacetsRequest = null;
+        return null;
+      });
+    }
+    return auditFacetsRequest;
+  }
+
   function handlerLogsAudit(opts) {
     var query = (opts && opts.query) || {};
     var limit = Number(query.limit) || 40;
-    var bounds = timeRangeBounds(query.timeRange, query.from, query.to);
-    var needsLocalFiltering = !!(query.q || query.target || (query.eventType && query.eventType !== 'all'));
-    var serverQuery = { limit: needsLocalFiltering ? 200 : Math.min(200, Math.max(1, limit)) };
+    var serverQuery = Object.assign({}, query.savedFilters || auditServerFilters(query), { limit: Math.min(200, Math.max(1, limit)) });
     if (query.before !== undefined && query.before !== null && query.before !== '') serverQuery.before = query.before;
-    if (bounds.fromTs !== null) serverQuery.from_ts = bounds.fromTs;
-    if (bounds.toTs !== null) serverQuery.to_ts = bounds.toTs;
-    if (query.actor && query.actor !== 'all' && query.actor !== 'none') serverQuery.actor = query.actor;
-    if (query.result && query.result !== 'all') serverQuery.outcome = query.result === 'fail' ? 'failure' : query.result;
-    return apiGet('/api/admin/logs', serverQuery).then(function (payload) {
-      return adaptAuditList(payload, query);
+    return Promise.all([apiGet('/api/admin/logs', serverQuery), fetchAuditFacets()]).then(function (results) {
+      var payload = results[0];
+      if (results[1]) payload.facets = results[1];
+      var result = adaptAuditList(payload);
+      delete serverQuery.limit;
+      result.filters = serverQuery;
+      if (result.audits.length) result.filters.before = Number(result.audits[0].id) + 1;
+      return result;
     });
   }
 
@@ -5058,16 +5115,16 @@
     var body = (opts && opts.body) || {};
     var filters = body.filters || {};
     if (body.type === 'audit') {
-      var bounds = timeRangeBounds(filters.timeRange, filters.from, filters.to);
       // 统一走 JSON 分支取回完整事件,再由客户端合成目标格式:
       // 避免 text/csv 附件响应在个别浏览器(headless Chrome)被吞成 204 空响应。
-      var reqBody = { format: 'json' };
-      if (filters.actor) reqBody.actor = filters.actor;
-      if (filters.result && filters.result !== 'all') reqBody.outcome = filters.result === 'fail' ? 'failure' : filters.result;
-      if (bounds.fromTs !== null) reqBody.from_ts = bounds.fromTs;
-      if (bounds.toTs !== null) reqBody.to_ts = bounds.toTs;
+      var reqBody = Object.assign({ format: 'json' }, filters);
+      reqBody.all_time = filters.from_ts == null && filters.to_ts == null;
+      if ((filters.to_ts != null && filters.from_ts == null) || (filters.from_ts != null && (filters.to_ts || nowTs()) - filters.from_ts > 31 * 86400))
+        return Promise.reject(unsupportedError('自定义导出最长 31 天，请缩小范围或使用完整日志'));
       return apiPost('/api/admin/logs/export', reqBody).then(function (payload) {
         var events = payload && Array.isArray(payload.events) ? payload.events : [];
+        if (payload && payload.truncated) throw unsupportedError('结果过多，请缩小时间范围后导出');
+        if (events.length !== body.count) throw unsupportedError('审计记录已变化，请刷新后重新导出');
         if (body.format === 'csv') {
           return { content: auditToCsv(events), filename: 'scrcpygate-audit.csv' };
         }
@@ -5080,14 +5137,18 @@
         return { content: JSON.stringify(events, null, 2), filename: 'scrcpygate-audit.json' };
       });
     }
-    return handlerLogsList({ query: Object.assign({}, filters, { limit: 2000, offset: 0 }) }).then(function (adapted) {
-      var lines = (adapted.logs || []).map(function (e) {
-        return [e.time, '[' + e.level + ']', e.sourceLabel, e.userLabel, e.summary].join(' | ');
-      });
-      var content = lines.join('\n') || '(无记录)';
-      if (body.format === 'json') content = JSON.stringify(adapted.logs || [], null, 2);
-      return { content: content, filename: 'scrcpygate-runtime.' + (body.format === 'json' ? 'json' : 'txt') };
-    });
+    var rows = body.rows || [];
+    var content = rows.map(function (e) { return e.raw; }).join('\n');
+    var ext = 'txt';
+    if (body.format === 'json') { ext = 'json'; content = JSON.stringify(rows, null, 2); }
+    if (body.format === 'csv') {
+      ext = 'csv';
+      var cols = ['time', 'level', 'source', 'user', 'device', 'summary', 'raw'];
+      content = '\ufeff' + [cols.join(',')].concat(rows.map(function (row) {
+        return cols.map(function (key) { return auditCsvEscape(auditCsvCell(row[key])); }).join(',');
+      })).join('\r\n');
+    }
+    return Promise.resolve({ content: content, filename: 'scrcpygate-runtime.' + ext });
   }
 
   function handlerLogsIntegrity() {
@@ -5099,10 +5160,11 @@
         state: ok ? 'passed' : 'failed',
         resultLabel: ok ? '通过' : '未通过',
         checkedAt: new Date().toLocaleString(),
-        range: '未检查',
+        range: '全部保留的审计记录',
         verifiedCount: r && r.checked != null ? r.checked : 0,
-        failedCount: ok ? 0 : 1,
-        issues: []
+        reason: r.error || '',
+        auditId: r.audit_id,
+        pruned: r.pruned_count
       };
     });
   }
@@ -5118,6 +5180,7 @@
       role: body.role === 'admin' ? 'admin' : 'user',
       must_change_password: body.forcePasswordChange === true
     };
+    if (body.qq !== undefined) req.qq = body.qq;
     if (body.password) req.password = body.password;
     if (body.enabled !== undefined) req.enabled = body.enabled !== false;
     if (body.alasVisible !== undefined || body.alas_visible !== undefined) {
@@ -5134,6 +5197,7 @@
     var params = (opts && opts.params) || {};
     var body = (opts && opts.body) || {};
     var req = { username: params.id || body.username };
+    if (body.qq !== undefined) req.qq = body.qq;
     if (body.role !== undefined) req.role = body.role === 'admin' ? 'admin' : 'user';
     if (body.expiry !== undefined) req.expires_at = body.expiry ? expiryEpoch(body.expiry) : null;
     if (body.password) req.password = body.password;
@@ -5141,15 +5205,21 @@
     if (body.alasVisible !== undefined || body.alas_visible !== undefined) {
       req.alas_visible = (body.alasVisible !== undefined ? body.alasVisible : body.alas_visible) !== false;
     }
-    return apiPut('/api/admin/users', req).then(function () {
-      return fetchUsersEnriched();
+    return apiPut('/api/admin/users', req).then(function (saved) {
+      return fetchUsersEnriched().then(function (users) {
+        users.push_setup = saved && saved.push_setup;
+        return users;
+      });
     });
   }
 
   function handlerUsersDelete(opts) {
     var params = (opts && opts.params) || {};
-    return apiDelete('/api/admin/users/' + encodeURIComponent(params.id || '')).then(function () {
-      return fetchUsersEnriched();
+    return apiRequest('/api/admin/users/' + encodeURIComponent(params.id || ''), {method:'DELETE', body:opts.body}).then(function (deleted) {
+      return fetchUsersEnriched().then(function (users) {
+        users.push_cleanup = deleted && deleted.push_cleanup;
+        return users;
+      });
     });
   }
 
@@ -5159,10 +5229,20 @@
     return apiPut('/api/admin/users', {
       username: params.id,
       password: body.password,
+      current_password: body.current_password,
       must_change_password: body.forcePasswordChange === true
     }).then(function (r) {
       return r || { ok: true };
     });
+  }
+
+  function handlerUsersPasswordReminder(opts) {
+    var params = (opts && opts.params) || {};
+    return apiPost('/api/admin/users/' + encodeURIComponent(params.id || '') + '/password-reminder', {});
+  }
+
+  function handlerAccountPasswordReminderDismiss() {
+    return apiPost('/api/account/password-reminder/dismiss', {});
   }
 
   function handlerDevicePermissionUpdate(opts) {
@@ -5183,7 +5263,7 @@
       config_name: body.configName || body.config_name,
       device_id: body.deviceId || body.device_id,
       enabled: body.enabled !== false,
-      can_run: body.canRun !== undefined ? !!body.canRun : true,
+      can_run: body.canRun === true,
       can_edit: body.canEdit !== undefined ? !!body.canEdit : false,
       grant_view: body.grantView === true,
       confirm_move: body.confirmMove === true
@@ -5239,7 +5319,7 @@
             return {
               config_name: name,
               device_id: binding.device_id || null,
-              can_run: binding.can_run !== false,
+              can_run: binding.can_run === true,
               can_edit: binding.can_edit === true,
               is_default: binding.is_default === true || (index === 0 && !Object.keys(names).some(function (key) { return names[key].is_default; }))
             };
@@ -5352,7 +5432,7 @@
             username: username,
             config_name: configName,
             enabled: true,
-            can_run: existing ? existing.can_run !== false : true,
+            can_run: !!existing && existing.can_run === true,
             can_edit: existing ? existing.can_edit === true : false,
             is_default: configName === defaultName,
             device_id: existing && existing.device_id ? existing.device_id : undefined
@@ -5382,8 +5462,8 @@
     });
   }
 
-  function handlerAlasOverview() {
-    return adaptAlasOverview();
+  function handlerAlasOverview(opts) {
+    return adaptAlasOverview({ refresh: !!(opts && opts.query && opts.query.refresh) });
   }
 
   function handlerAlasSettingsUpdate(opts) {
@@ -5420,7 +5500,7 @@
     var req = {
       username: body.userId || (rel && rel.username),
       config_name: body.configId || (rel && rel.configName),
-      can_run: body.canRun !== undefined ? !!body.canRun : true,
+      can_run: body.canRun === true,
       can_edit: body.canEdit !== undefined ? !!body.canEdit : false
     };
     if (body.deviceId !== undefined) req.device_id = body.deviceId || null;
@@ -5437,7 +5517,7 @@
     var req = {
       username: body.userId,
       config_name: body.configId,
-      can_run: body.canRun !== undefined ? !!body.canRun : true,
+      can_run: body.canRun === true,
       can_edit: body.canEdit !== undefined ? !!body.canEdit : false
     };
     if (body.deviceId !== undefined) req.device_id = body.deviceId || null;
@@ -5473,7 +5553,7 @@
         var req = {
           username: userId || rel.username,
           config_name: rel.configName,
-          can_run: r.canRun !== undefined ? !!r.canRun : true,
+          can_run: r.canRun === true,
           can_edit: r.canEdit !== undefined ? !!r.canEdit : false,
           is_default: !!r.isDefault
         };
@@ -5510,8 +5590,9 @@
     });
   }
 
-  function handlerAlasConfigStatus() {
-    return apiGet('/api/admin/alas').then(function (admin) {
+  function handlerAlasConfigStatus(opts) {
+    var config = opts && opts.params && opts.params.id || '';
+    return apiRequest('/api/admin/alas', { query: { config: config, refresh: '1' }, force: true }).then(function (admin) {
       return admin.status || { ok: false, status: 'unknown' };
     });
   }
@@ -5530,7 +5611,7 @@
           config_name: c.config_name,
           displayName: c.config_name,
           task: '自动化任务',
-          can_run: c.can_run !== false,
+          can_run: c.can_run === true,
           can_edit: c.can_edit === true,
           is_default: c.is_default === true,
           // 管理员没有绑定时后端会回退到 Runtime 配置目录，这不是绑定关系；
@@ -5550,7 +5631,7 @@
     if (query.config) serverQuery.config = query.config;
     if (query.device_id) serverQuery.device_id = query.device_id;
     return apiGet('/api/alas/status', serverQuery).then(function (payload) {
-      var status = payload.status || 'stopped';
+      var status = payload.status || 'unknown';
       var labels = { running: '运行中', error: '异常', unbound: '未绑定', stopped: '已停止', disabled: '已禁用', disconnected: '已断开' };
       return {
         state: status,
@@ -5559,6 +5640,7 @@
         detail: payload.error || '',
         message: payload.error || '',
         stopReason: null,
+        can_run: payload.can_run,
         ok: payload.ok !== false,
         configured: payload.configured !== false
       };
@@ -5603,16 +5685,17 @@
     var cached = state.deviceRefMap[publicId] || {};
     return apiPost('/api/admin/devices/' + encodeURIComponent(internalIdFor(publicId)) + '/adb/test', {}).then(function (r) {
       var d = r || {};
-      var rawState = String(d.adb_state || d.state || '').toLowerCase();
-      var status = d.ok === true || rawState === 'device' || rawState === 'connected' ? 'online' : deviceStatusOf({ enabled: true, adb_state: rawState || 'unknown' });
+      var connection = deviceConnection(Object.assign({}, d, {
+        adb_state: d.adb_state || d.state || (d.ok === true ? 'online' : 'check-fail')
+      }));
       var failed = d.ok === false || !!String(d.last_error || '').trim();
       return {
         device: {
           id: publicId,
           internalId: cached.internalId || internalIdFor(publicId),
-          status: status,
-          online: status === 'online',
+          ...connection,
           adb: d.address || cached.address || '',
+          codec: d.codec || null,
           latency: d.latency_ms != null ? d.latency_ms : null,
           heartbeat: fmtTs(d.last_checked_at),
           lastError: failed ? (d.last_error || d.error || d.detail || null) : null,
@@ -5691,6 +5774,7 @@
   var NOTIFICATION_TITLES = {
     account_expiring: ['账户即将到期', 'Account expiring soon'],
     account_expired: ['账户已到期', 'Account expired'],
+    login_environment_changed: ['登录环境发生变化', 'Sign-in environment changed'],
     account_updated: ['账户信息已更新', 'Account updated'],
     permission_changed: ['权限已变更', 'Permissions changed'],
     session_disconnected: ['投屏会话已断开', 'Casting session ended'],
@@ -5741,6 +5825,10 @@
         return (expires ? 'Expired on ' + expires : 'Expired') + ' — device and ALAS access has stopped';
       }
       return (expires ? '已于 ' + expires + ' 到期' : '已到期') + '，设备投屏与 ALAS 权限已失效';
+    }
+    if (kind === 'login_environment_changed') {
+      var change = data.device ? (en ? 'Different browser' : '浏览器标识发生变化') : (en ? 'Different IP address' : '登录 IP 发生变化');
+      return change + (en ? '. If unexpected, change your password and sign out other devices.' : '。如非本人操作，请修改密码并退出其他设备。');
     }
     if (kind === 'account_updated') {
       var changed = (data.changed || []).map(function (key) {
@@ -5843,17 +5931,12 @@
     return apiPost('/api/auth/login', {
       username: body.username,
       password: body.password,
+      remember: body.remember === true,
       proof: body.proof || undefined
     }).then(function (payload) {
       updateCsrfMeta(payload && payload.csrf_token);
       return payload;
     });
-  }
-
-  function handlerAuthChallenge(opts) {
-    var params = (opts && opts.params) || {};
-    var user = encodeURIComponent(params.user || '');
-    return apiGet('/api/auth/challenge?user=' + user).then(function (payload) { return payload || {}; });
   }
 
   function handlerLoginGuard(opts) {
@@ -5898,7 +5981,8 @@
     var days = settings.logRetentionDays;
     days = days == null ? 90 : Number(days);
     if (!isFinite(days) || days < 0) days = 0;
-    return { logRetentionDays: Math.floor(days) };
+    return { logRetentionDays: Math.floor(days), runtimeRetentionDays: settings.runtimeRetentionDays,
+      accessRetentionDays: settings.accessRetentionDays };
   }
 
   function handlerLogRetention() {
@@ -5907,41 +5991,12 @@
 
   function handlerLogRetentionUpdate(opts) {
     var body = (opts && opts.body) || {};
-    if (body.logRetentionDays === undefined) return handlerUnsupported('没有需要保存的日志保留设置');
-    return apiPut('/api/admin/settings', { logRetentionDays: Number(body.logRetentionDays) })
+    var updates = {};
+    ['logRetentionDays', 'runtimeRetentionDays', 'accessRetentionDays'].forEach(function (key) {
+      if (body[key] !== undefined) updates[key] = Number(body[key]);
+    });
+    return apiPut('/api/admin/settings', updates)
       .then(function (payload) { return logRetentionPayload(payload); });
-  }
-
-  /* 系统更新检查（只读）：后台只显示当前/最新版本与宿主机更新命令，
-     不提供下载或应用按钮——应用更新由宿主机 deploy.sh --update 完成。 */
-  function updateCheckPayload(payload) {
-    var data = (payload && payload.data && typeof payload.data === 'object') ? payload.data : (payload || {});
-    var latest = data.latest && typeof data.latest === 'object' ? data.latest : null;
-    return {
-      ok: data.ok === true,
-      reachable: data.reachable !== false && data.ok === true,
-      noRelease: data.noRelease === true || data.no_release === true,
-      checkedAt: data.checkedAt == null ? (data.checked_at == null ? null : Number(data.checked_at)) : Number(data.checkedAt),
-      cached: data.cached === true,
-      currentVersion: String(((data.current || {}).version) || 'dev'),
-      currentImage: String(((data.current || {}).image) || ''),
-      image: String(data.image || ''),
-      repository: String(data.repository || ''),
-      latestVersion: latest ? String(latest.version || latest.tag || '') : '',
-      latestSource: latest ? String(latest.source || '') : '',
-      latestPublishedAt: latest ? String(latest.published_at || '') : '',
-      latestUrl: latest ? String(latest.url || '') : '',
-      updateAvailable: data.updateAvailable === undefined ? data.update_available : data.updateAvailable,
-      hostCommand: String(data.hostCommand || data.host_command || ''),
-      releaseUrl: String(data.releaseUrl || data.release_url || ''),
-      error: String(data.error || '')
-    };
-  }
-
-  function handlerSystemUpdate(opts) {
-    var query = {};
-    if (opts && (opts.refresh || (opts.query && opts.query.refresh))) query.refresh = 1;
-    return apiGet('/api/admin/update-check', query).then(function (payload) { return updateCheckPayload(payload); });
   }
 
   /* 访问记录（VIS）：IP 汇总 + 明细 + 线索 + 观测健康 + 导出。
@@ -6166,10 +6221,15 @@
       ok: true,
       running: data.running === true,
       jobState: String(data.job_state || 'idle'),
+      downloadSettings: data.download_settings || { source: 'github', editions: ['GeoLite2-City'], proxy_mode: 'system' },
+      events: Array.isArray(data.events) ? data.events : [],
       credentialSource: String(data.credential_source || "none"),
       credentialsManaged: data.credentials_managed === true,
       credentialsSaved: data.credentials_saved === true,
       credentialsError: String(data.credentials_error || ""),
+      credentialVerification: String(data.credential_verification || 'unverified'),
+      credentialCheckedTs: Number(data.credential_checked_ts || 0),
+      credentialVerifiedTs: Number(data.credential_verified_ts || 0),
       accountIdPresent: data.account_id_present === true,
       enabled: data.enabled !== false,
       licenseKeyPresent: data.license_key_present === true,
@@ -6178,6 +6238,8 @@
       intervalHours: Number(data.interval_hours || 0),
       jitterSeconds: Number(data.jitter_seconds || 0),
       minManualIntervalSeconds: Number(data.min_manual_interval_seconds || 0),
+      retryAfterSeconds: Number(data.retry_after_seconds || 0),
+      retryIntervalSeconds: Number(data.retry_interval_seconds || 30),
       maxDownloadsPerDay: Number(data.max_downloads_per_day || 0),
       downloadsToday: Number(data.downloads_today || 0),
       attemptsToday: Number(data.attempts_today || 0),
@@ -6185,14 +6247,32 @@
       blockedReason: String(data.blocked_reason || ''),
       lastSuccessTs: Number(data.last_success_ts || 0),
       lastError: String(data.last_error || ''),
+      lastHttpError: data.last_http_error || {},
       lastErrorTs: Number(data.last_error_ts || 0),
       nextDueTs: Number(data.next_due_ts || 0),
       removedOldDatabases: Number(data.removed_old_databases || 0),
       oldDatabaseMaxAgeDays: Number(data.old_database_max_age_days || 0),
       databaseAvailable: database.available === true,
       databaseFile: String(database.file || ''),
+      databaseType: String(database.type || ''),
+      cityAvailable: database.city_available === true,
+      progress: (function (raw) {
+        var source = raw && typeof raw === 'object' ? raw : {};
+        return {
+          stage: String(source.stage || 'idle'),
+          edition: String(source.edition || ''),
+          index: Number(source.index || 0),
+          count: Number(source.count || 0),
+          percent: Math.max(0, Math.min(100, Number(source.percent || 0))),
+          downloadedBytes: Number(source.downloaded_bytes || 0),
+          totalBytes: Number(source.total_bytes || 0)
+        };
+      })(data.progress),
       databaseEpoch: Number(database.epoch || 0),
       databaseSizeBytes: Number(database.size_bytes || 0),
+      databases: Array.isArray(data.databases) ? data.databases : [],
+      uploadMaxBytes: Number(data.upload_max_bytes || 268435456),
+      uploadArchiveMaxBytes: Number(data.upload_archive_max_bytes || 134217728),
       databaseError: String(database.error || ''),
       mode: String(policy.mode || 'off'),
       forcedOff: policy.forced_off === true,
@@ -6288,7 +6368,7 @@
     return apiPut('/api/account/password', {
       current_password: body.current,
       new_password: body.password || body.new_password,
-      confirm_password: body.password || body.new_password
+      confirm_password: body.confirm
     });
   }
 
@@ -6306,10 +6386,10 @@
 
   var HANDLERS = {
     'auth.login': handlerAuthLogin,
-    'auth.challenge': handlerAuthChallenge,
     'auth.logout': handlerAuthLogout,
     'session.current': handlerSessionCurrent,
     'account.password': handlerAccountPassword,
+    'account.password-reminder.dismiss': handlerAccountPasswordReminderDismiss,
     'login.guard': handlerLoginGuard,
     'login.guard.update': handlerLoginGuardUpdate,
     'login.guard.unlock': handlerLoginGuardUnlock,
@@ -6317,7 +6397,6 @@
     'account.policy.update': handlerAccountPolicyUpdate,
     'logs.retention': handlerLogRetention,
     'logs.retention.update': handlerLogRetentionUpdate,
-    'system.update': handlerSystemUpdate,
     'access.summary': handlerAccessSummary,
     'access.records': handlerAccessRecords,
     'access.hints': handlerAccessHints,
@@ -6330,8 +6409,16 @@
     'ban.events': handlerBanEvents,
     'geo.credentials.save': function (opts) { return apiPut('/api/admin/geo/credentials', (opts && opts.body) || {}); },
     'geo.credentials.clear': function () { return apiDelete('/api/admin/geo/credentials'); },
+    'geo.schedule.save': function (opts) { return apiPut('/api/admin/geo/schedule', (opts && opts.body) || {}); },
+    'geo.downloads.save': function (opts) { return apiPut('/api/admin/geo/downloads', (opts && opts.body) || {}); },
+    'geo.database.delete': function (opts) { return apiDelete('/api/admin/geo/databases/' + encodeURIComponent((opts && opts.params && opts.params.edition) || '')); },
     'geo.status': handlerGeoStatus,
     'geo.check': handlerGeoCheck,
+    'geo.upload': function (opts) {
+      // File bodies bypass mirroring diagnostics; keep shared auth/CSRF/error handling.
+      return Api.request('/api/admin/geo/upload', { method: 'POST', body: opts.file,
+        query: { edition: opts.edition, format: opts.format }, timeout: 660000 });
+    },
     'geo.simulate': handlerGeoSimulate,
     'geo.preview': handlerGeoPreview,
     'geo.settings.update': handlerGeoSettingsUpdate,
@@ -6379,6 +6466,7 @@
     'devices.update': handlerDevicesUpdate,
     'devices.delete': handlerDevicesDelete,
     'users.list': handlerUsersList,
+    'users.password-reminder': handlerUsersPasswordReminder,
     'users.create': handlerUsersCreate,
     'users.update': handlerUsersUpdate,
     'users.delete': handlerUsersDelete,
@@ -6394,7 +6482,32 @@
     'alerts.list': handlerAdminAlerts,
     'alerts.resolve': handlerAdminAlertResolve,
     'logs.export': handlerLogsExport,
+    'logs.storage': function () {
+      return Api.request('/api/admin/logs/storage', { method: 'GET', force: true, cache: false });
+    },
+    'logs.cleanup': function (opts) {
+      return Api.request('/api/admin/logs/cleanup', { method: 'POST', body: opts.body });
+    },
+    'logs.export.full': function (opts) {
+      var runtimeOnly = !!(opts && opts.query && opts.query.runtime_only);
+      return Api.request('/api/admin/logs/export-full' + (runtimeOnly ? '?runtime_only=true' : ''), { method: 'POST', body: {}, timeout: 180000 })
+        .then(function (payload) {
+          if (!payload || payload.encoding !== 'base64' || typeof payload.content !== 'string') throw new Error('Invalid log archive response');
+          var parts = [];
+          for (var offset = 0; offset < payload.content.length; offset += 65536) {
+            var binary = window.atob(payload.content.slice(offset, offset + 65536));
+            var bytes = new Uint8Array(binary.length);
+            for (var index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+            parts.push(bytes);
+          }
+          return { blob: new Blob(parts, { type: 'application/octet-stream' }), filename: runtimeOnly ? 'scrcpygate-logs-runtime.zip' : 'scrcpygate-logs-full.zip' };
+        });
+    },
     'logs.integrity': handlerLogsIntegrity,
+    'alas.setup': function (opts) {
+      return apiRequest('/api/admin/alas/setup', { method: opts.body ? 'POST' : 'GET', body: opts.body,
+        force: true, cache: false, coalesce: false, timeout: opts.body && ['install', 'start'].indexOf(opts.body.action) >= 0 ? 110000 : 25000 });
+    },
     'alas.overview': handlerAlasOverview,
     'alas.settings.update': handlerAlasSettingsUpdate,
     'alas.config.action': handlerAlasConfigAction,
@@ -6404,6 +6517,9 @@
     'alas.relations.bulkUpdate': handlerAlasRelationBulk,
     'alas.connection.check': handlerAlasConnectionCheck,
     'alas.config.status': handlerAlasConfigStatus,
+    'alas.grid.status': function () {
+      return apiRequest('/api/admin/overview/alas', { force: true, cache: false });
+    },
     // 打开 ALAS 管理页时扫一次：按 ALAS 配置里的模拟器 ADB 地址补齐缺失的管理员关联。
     'alas.autoBind': function () {
       return apiPost('/api/admin/alas/auto-bind', {}).then(function (payload) { return payload || { ok: true }; });
@@ -6465,6 +6581,7 @@
 
   window.ScrcpyGateV2 = {
     state: state,
+    resolutionCapLabel: profileLabel,
     fmtTs: fmtTs,
     timeRangeBounds: timeRangeBounds,
     withinTimeBounds: withinTimeBounds,
@@ -6549,6 +6666,7 @@
     // 本浏览器的稳定设备标识（同一台设备进出记录/登录会话都用它）。
     browserDeviceId: browserDeviceId,
     deviceIdentity: { browserId: browserDeviceId },
+    suspendWatchForSwitch: resetWatchBinding,
     setVideoRotation: setVideoRotation,
     setFullscreenMode: setFullscreenMode,
     refreshVideoLayout: updateVideoRotationLayout,

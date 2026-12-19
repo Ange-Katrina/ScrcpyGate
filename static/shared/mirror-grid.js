@@ -51,9 +51,173 @@
     var order = [];
     var slots = [];
     var controls = null;
+    var alasTimer = null;
+    var metricsTimer = null;
+    var METRICS_INTERVAL = 15000;
+    var alasBusy = false;
+    var alasPromise = null;
+    var refreshPromise = null;
+    var alasLastAttempt = 0;
+    var alasGeneration = 0;
+    var alasVisible = true;
     var lastTileWidth = 0;          // 最近一次实际生效的卡片宽度
     var lastTileRequestedWidth = 0; // 滑块请求的宽度
     var batchToken = 0;             // 批量操作令牌（一键全部投屏/停止/刷新）
+
+    function refreshAlas(force) {
+      var list = document.getElementById('mg-alas-list');
+      var summary = document.getElementById('mg-alas-summary');
+      if (!list || !summary || !active || !alasVisible || document.hidden) return Promise.resolve(true);
+      if (alasBusy) return alasPromise || Promise.resolve(true);
+      if (force !== true && Date.now() - alasLastAttempt < 5000) return Promise.resolve(true);
+      alasLastAttempt = Date.now();
+      alasBusy = true;
+      var generation = alasGeneration;
+      summary.textContent = tr('检查中');
+      summary.classList.toggle('is-visually-hidden', !!list.children.length);
+      alasPromise = global.ScrcpyGateApi.configured('alas.grid.status', { cache: false }).then(function (payload) {
+        if (generation !== alasGeneration || !active) return;
+        var data = payload || {};
+        var items = Array.isArray(data.config_statuses) ? data.config_statuses : [];
+        var labels = { running: '运行中', stopped: '已停止', idle: '空闲', waiting: '等待中',
+          error: '异常', disconnected: '连接中断', disabled: '已禁用', unknown: '未检查', starting: '启动中', stopping: '停止中' };
+        list.innerHTML = items.map(function (item) {
+          var state = Object.prototype.hasOwnProperty.call(labels, item.status) ? item.status : 'unknown';
+          var checked = Number(item.checked_at);
+          var stale = state !== 'disabled' && state !== 'unknown' && (!(checked > 0) || Date.now() / 1000 - checked > 90);
+          var failed = state !== 'disabled' && (item.ok === false || !!item.error || state === 'error');
+          var tone = failed ? 'error' : stale ? 'pending' : state === 'running' ? 'running' : (state === 'unknown' || state === 'waiting' || state === 'starting' || state === 'stopping') ? 'pending' : 'muted';
+          var statusLabel = tr(failed ? state === 'error' ? labels.error : '检查失败' : stale || state === 'unknown' ? '未知' : labels[state]);
+          var name = String(item.config || '—');
+          var task = !failed && !stale && ['running', 'starting', 'stopping', 'waiting'].indexOf(state) !== -1 ? String(item.task || '') : '';
+          var description = name + ' · ' + statusLabel + (task ? ' · ' + task : '') + (item.error ? ' · ' + String(item.error) : '');
+          return '<div class="mg-alas-item" role="listitem" tabindex="0" data-tone="' + tone + '" title="' + escHtml(description) + '" aria-label="' + escHtml(description) + '">' +
+            '<strong><span class="mg-alas-name">' + escHtml(name) + '</span><span class="mg-alas-state"> · ' + escHtml(statusLabel) + '</span></strong>' +
+            '<span class="mg-alas-task">' + escHtml(task || tr('无任务')) + '</span></div>';
+        }).join('');
+        var running = items.filter(function (item) { return item.status === 'running' && item.ok !== false && !item.error && Number(item.checked_at) > Date.now() / 1000 - 90; }).length;
+        var hasError = data.error || items.some(function (item) { return item.ok === false || !!item.error; });
+        summary.textContent = data.status === 'disabled' ? tr('ALAS 已禁用') : hasError ? tr('部分状态不可用，请重试') : items.length ? noticeText('{0} 个配置 · {1} 个运行中', [items.length, running]) : tr('暂无 ALAS 配置');
+        summary.classList.toggle('is-visually-hidden', items.length > 0 && !hasError);
+        return !hasError;
+      }).catch(function () {
+        if (generation !== alasGeneration || !active) return;
+        list.textContent = '';
+        summary.classList.remove('is-visually-hidden');
+        summary.textContent = tr('状态获取失败，请重试');
+        return false;
+      }).finally(function () {
+        if (generation !== alasGeneration) return;
+        alasBusy = false;
+      });
+      return alasPromise;
+    }
+    function updateAlasPolling() {
+      if (alasTimer) global.clearInterval(alasTimer);
+      alasTimer = null;
+      var panel = document.getElementById('mg-alas');
+      if (panel) panel.hidden = !alasVisible;
+      if (!active || !alasVisible || document.hidden) return;
+      refreshAlas();
+      alasTimer = global.setInterval(refreshAlas, 30000);
+    }
+    function onAlasVisibility(event) {
+      alasVisible = !event.detail || event.detail.visible !== false;
+      alasGeneration += 1;
+      alasBusy = false;
+      updateAlasPolling();
+    }
+    function metricTone(value, warn, danger) {
+      return typeof value !== 'number' || !isFinite(value) ? 'unknown' : value >= danger ? 'danger' : value >= warn ? 'warning' : 'normal';
+    }
+    function metricsMarkup(data) {
+      var cpu = typeof data.cpu_percent === 'number' && isFinite(data.cpu_percent) ? Math.round(data.cpu_percent) + '%' : tr('不可用');
+      var hasMemory = typeof data.memory_used_bytes === 'number' && isFinite(data.memory_used_bytes) && data.memory_total_bytes > 0;
+      var memory = hasMemory ? (data.memory_used_bytes / 1073741824).toFixed(1) + '/' + (data.memory_total_bytes / 1073741824).toFixed(1) + ' GiB' : tr('不可用');
+      var temperature = ['cpu_thermal_hal', 'cpu_thermal_sysfs'].indexOf(data.temperature_source) !== -1 && typeof data.temperature_celsius === 'number' && isFinite(data.temperature_celsius) ? data.temperature_celsius : null;
+      function row(label, value, tone, hint) {
+        return '<div class="mg-metric-row" title="' + escHtml(hint || '') + '"><span>' + escHtml(label) + ':</span><strong data-tone="' + tone + '">' + escHtml(value) + '</strong></div>';
+      }
+      return row('CPU', cpu, metricTone(data.cpu_percent, 60, 85), data.cpu_source === 'dumpsys_cpuinfo' ? tr('CPU 为系统最近统计') : '') +
+        row(tr('内存'), memory, metricTone(hasMemory ? data.memory_used_bytes / data.memory_total_bytes * 100 : null, 70, 90)) +
+        row(tr('CPU 温度'), temperature === null ? tr('不可用') : temperature.toFixed(1) + '°C', metricTone(temperature, 70, 85), tr('设备未提供温度时显示不可用'));
+    }
+    function closeMetrics(tile) {
+      tile.metricsEnabled = false;
+      tile.metricsEpoch = (tile.metricsEpoch || 0) + 1;
+      var target = tile.element.querySelector('.mg-metrics');
+      target.hidden = true;
+      target.textContent = '';
+      target.removeAttribute('aria-busy');
+      target.removeAttribute('title');
+      tile.element.querySelector('[data-action="metrics"]').setAttribute('aria-expanded', 'false');
+    }
+    function updateMetricsPolling() {
+      if (metricsTimer) global.clearTimeout(metricsTimer);
+      metricsTimer = null;
+      if (!active || document.hidden || !tileList().some(function (tile) { return tile.metricsEnabled && !tile.metricsPollingStopped; })) return;
+      metricsTimer = global.setTimeout(function () {
+        metricsTimer = null;
+        var all = tileList();
+        if (!all.some(function (tile) { return tile.metricsBusy; })) {
+          var due = all.filter(function (tile) { return tile.metricsEnabled && !tile.metricsPollingStopped && tile.device.online !== false && tile.device.permission !== false && (tile.metricsNextAt || 0) <= Date.now(); });
+          due.sort(function (left, right) { return (left.metricsNextAt || 0) - (right.metricsNextAt || 0); });
+          if (due.length) refreshMetrics(due[0]);
+        }
+        updateMetricsPolling();
+      }, 1000);
+    }
+    function toggleMetrics(tile) {
+      if (tile.metricsEnabled) closeMetrics(tile);
+      else {
+        tile.metricsEnabled = true;
+        tile.metricsPollingStopped = false;
+        tile.metricsNextAt = 0;
+        tile.element.querySelector('.mg-metrics').hidden = false;
+        tile.element.querySelector('.mg-metrics').textContent = tr('正在采样…');
+        tile.element.querySelector('[data-action="metrics"]').setAttribute('aria-expanded', 'true');
+        if (!tileList().some(function (item) { return item.metricsBusy; })) refreshMetrics(tile);
+      }
+      updateMetricsPolling();
+    }
+    function refreshMetrics(tile) {
+      if (!active || document.hidden || !tile.metricsEnabled || tile.metricsBusy || tile.device.online === false || tile.device.permission === false) return;
+      var target = tile.element.querySelector('.mg-metrics');
+      tile.metricsBusy = true;
+      var epoch = tile.metricsEpoch = (tile.metricsEpoch || 0) + 1;
+      target.setAttribute('aria-busy', 'true');
+      function current() {
+        return active && tile.metricsEnabled && tiles[tile.deviceId] === tile && epoch === tile.metricsEpoch && tile.device.online !== false && tile.device.permission !== false;
+      }
+      global.ScrcpyGateApi.configured('devices.metrics', { params: { deviceId: tile.deviceId }, cache: false }).then(function (data) {
+        if (!current()) return;
+        if (data.status === 'busy') { target.textContent = tr('采样繁忙，请稍后重试'); return; }
+        target.innerHTML = metricsMarkup(data);
+        var sampled = Number(data.sampled_at);
+        target.title = tr('展开时每 15 秒自动刷新，再次点击收起') + (sampled > 0 ? ' · ' + tr('采样于') + ' ' + new Date(sampled * 1000).toLocaleTimeString() : '');
+        var reasons = { adb_timeout: 'ADB 采样超时，请重试', adb_unavailable: 'ADB 连接不可用，请检查设备连接' };
+        if (reasons[data.reason]) {
+          var note = document.createElement('small');
+          note.className = 'mg-metrics-error';
+          note.textContent = tr(reasons[data.reason]);
+          target.appendChild(note);
+        }
+      }).catch(function (error) {
+        if (current()) {
+          var status = error && error.detail && error.detail.status;
+          target.textContent = tr(status === 401 || status === 403 ? '登录或权限已失效，请刷新页面' : status === 404 ? '设备已不存在，请刷新列表' : '状态获取失败，请重试');
+          if (status === 401 || status === 403 || status === 404) {
+            tile.metricsPollingStopped = true;
+          }
+        }
+      }).finally(function () {
+        tile.metricsBusy = false;
+        if (epoch === tile.metricsEpoch) {
+          tile.metricsNextAt = Date.now() + METRICS_INTERVAL;
+          target.removeAttribute('aria-busy');
+        }
+      });
+    }
 
     /* ---------------- 基础工具 ---------------- */
 
@@ -90,7 +254,7 @@
       if (!controls) return;
       var live = liveCount();
       if (controls.startAll) controls.startAll.disabled = !active || live >= maxLive || !startableTiles().length;
-      if (controls.stopAll) controls.stopAll.disabled = !active || live === 0;
+      if (controls.stopAll) controls.stopAll.disabled = !active || (live === 0 && !refreshPromise);
       if (controls.refreshAll) controls.refreshAll.disabled = !active || !restartableTiles().length;
     }
     function noticeText(template, values) {
@@ -102,6 +266,7 @@
     }
     function statusText(device) {
       if (!device) return '—';
+      if (device.online !== true && device.connectionLabel) return tr(device.connectionLabel);
       if (device.online === false) return tr('离线');
       if (device.online == null) return tr('未检查');
       var parts = [tr('在线')];
@@ -127,21 +292,23 @@
             '<span class="mg-name" title="' + name + '">' + name + '</span>' +
             '<span class="mg-meta"></span>' +
           '</header>' +
-          '<div class="mg-stage">' +
+          '<div class="mg-stage" role="button" tabindex="0" aria-label="' + escHtml(noticeText('打开设备 {0} 的单视图', [device.name || device.id])) + '">' +
             '<video class="mg-video" muted playsinline></video>' +
             '<div class="mg-placeholder"><i data-lucide="monitor-off" aria-hidden="true"></i><span class="mg-placeholder-text"></span></div>' +
             '<div class="mg-overlay" hidden><span class="mg-spinner" aria-hidden="true"></span><span class="mg-overlay-text"></span></div>' +
           '</div>' +
           '<footer class="mg-actions">' +
             '<span class="mg-actions-main">' +
-              '<button class="mg-btn mg-btn-primary" type="button" data-action="start" title="' + startLabel + '" aria-label="' + startLabel + '"' + (offline || noPermission ? ' disabled' : '') + '><i data-lucide="play" aria-hidden="true"></i><span class="mg-btn-text">' + startLabel + '</span></button>' +
+              '<button class="mg-btn mg-btn-primary" type="button" data-action="start" title="' + startLabel + '" aria-label="' + startLabel + '"' + (device.online !== true || noPermission ? ' disabled' : '') + '><i data-lucide="play" aria-hidden="true"></i><span class="mg-btn-text">' + startLabel + '</span></button>' +
               '<button class="mg-btn mg-btn-stop" type="button" data-action="stop" title="' + stopLabel + '" aria-label="' + stopLabel + '" hidden><i data-lucide="square" aria-hidden="true"></i><span class="mg-btn-text">' + stopLabel + '</span></button>' +
             '</span>' +
             '<span class="mg-actions-end">' +
+              '<button class="mg-btn mg-metrics-button" type="button" data-action="metrics" aria-expanded="false" title="' + escHtml(tr('设备资源：展开后自动刷新')) + '" aria-label="' + escHtml(tr('设备资源：展开后自动刷新')) + '"><i data-lucide="activity" aria-hidden="true"></i></button>' +
               '<button class="mg-btn" type="button" data-action="open" title="' + openLabel + '" aria-label="' + openLabel + '"><i data-lucide="monitor-up" aria-hidden="true"></i><span class="mg-btn-text">' + openLabel + '</span></button>' +
               '<button class="mg-btn" type="button" data-action="control" title="' + controlLabel + '" aria-label="' + controlLabel + '" hidden><i data-lucide="mouse-pointer-click" aria-hidden="true"></i><span class="mg-btn-text">' + controlLabel + '</span></button>' +
             '</span>' +
           '</footer>' +
+          '<div class="mg-metrics" role="status" hidden></div>' +
         '</article>';
     }
 
@@ -257,25 +424,42 @@
       tile.buttons.stop.addEventListener('click', function () { stopTile(tile); });
       tile.buttons.open.addEventListener('click', function () { onOpenDevice(tile.deviceId, { control: false }); });
       tile.buttons.control.addEventListener('click', function () { onOpenDevice(tile.deviceId, { control: true }); });
+      var stage = element.querySelector('.mg-stage');
+      stage.addEventListener('click', function () { onOpenDevice(tile.deviceId, { control: false }); });
+      stage.addEventListener('keydown', function (event) {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        if (!event.repeat) onOpenDevice(tile.deviceId, { control: false });
+      });
+      element.querySelector('[data-action="metrics"]').addEventListener('click', function () { toggleMetrics(tile); });
       tiles[device.id] = tile;
       // 屏幕区按真实画面比例自适应：竖屏手机不再被塞进 16:9 的黑框里。
-      tile.video.addEventListener('loadedmetadata', function () { syncStageAspect(tile); });
-      tile.video.addEventListener('resize', function () { syncStageAspect(tile); });
+      tile.video.addEventListener('loadedmetadata', function () { syncStageAspect(tile, true); });
+      tile.video.addEventListener('resize', function () { syncStageAspect(tile, true); });
       syncTileWidth(tile);
       applyStageAspect(tile);
       return tile;
     }
 
-    function syncStageAspect(tile) {
+    function syncStageAspect(tile, decoded) {
       var video = tile && tile.video;
-      var width = Number(video && video.videoWidth) || 0;
-      var height = Number(video && video.videoHeight) || 0;
+      if (decoded && video.videoWidth > 0 && video.videoHeight > 0) {
+        tile.packetWidth = video.videoWidth;
+        tile.packetHeight = video.videoHeight;
+      }
+      var width = tile.packetWidth || Number(video && video.videoWidth) || 0;
+      var height = tile.packetHeight || Number(video && video.videoHeight) || 0;
       if (!width || !height || !tile.element) return;
       var ratio = width / height;
       if (!isFinite(ratio) || ratio <= 0) return;
       // 记住画面本身的宽高比，「统一横屏」切换回来时不必等下一帧元数据。
       tile.sourceAspect = Math.max(0.5, Math.min(2.2, ratio));
       applyStageAspect(tile);
+      if (tile.transitionFrame) {
+        var landscape = width >= height;
+        var turn = tile.transitionFrame.landscape !== landscape ? (landscape ? -90 : 90) : 0;
+        tile.transitionFrame.moveTo(video, turn);
+      }
     }
 
     /* 按当前方向模式写入格子比例：统一竖屏固定 9:16，跟随设备时用画面比例。
@@ -328,6 +512,11 @@
       var available = host.clientWidth || requested;
       var width = Math.min(Math.max(120, requested), available);
       element.style.setProperty('--mg-tile-w', width + 'px');
+      var compact = width < 180;
+      if (compact && element.contains(document.activeElement) && document.activeElement.closest('.mg-actions')) {
+        (element.querySelector('.mg-stage[role="button"]') || element).focus({ preventScroll: true });
+      }
+      element.classList.toggle('is-compact', compact);
       lastTileWidth = width;
       lastTileRequestedWidth = requested;
       return width;
@@ -353,7 +542,10 @@
 
     function syncTileWidth(tile) {
       if (!tile || !tile.element) return;
-      applyElementWidth(tile.element);
+      if (applyElementWidth(tile.element) < 180 && tile.metricsEnabled) {
+        closeMetrics(tile);
+        updateMetricsPolling();
+      }
     }
 
     function syncTileWidths() {
@@ -386,12 +578,12 @@
 
     function setState(tile, state, message) {
       tile.state = state;
+      if (!isLive(tile)) global.ViewerPolicy.leave(tile);
       if (message !== undefined) tile.error = message || '';
       var element = tile.element;
       element.setAttribute('data-state', state);
       var playing = state === 'playing';
       var busy = state === 'starting' || state === 'connecting';
-      var offline = tile.device.online === false;
       var noPermission = tile.device.permission === false;
       element.classList.toggle('is-playing', playing);
       element.classList.toggle('is-busy', busy);
@@ -400,12 +592,14 @@
       tile.buttons.start.hidden = isLive(tile) || state === 'starting';
       tile.buttons.stop.hidden = !isLive(tile) && state !== 'starting';
       tile.buttons.control.hidden = !playing;
-      tile.buttons.start.disabled = offline || noPermission || busy;
+      tile.buttons.start.disabled = tile.device.online !== true || noPermission || busy;
       tile.buttons.stop.disabled = false;
-      var placeholderText = offline ? tr('设备离线') : (noPermission ? tr('仅观看') : tr('未截图'));
+      var placeholderText = tile.device.online !== true ? statusText(tile.device) : (noPermission ? tr('仅观看') : tr('未截图'));
       if (tile.error) placeholderText = tile.error;
       tile.placeholderText.textContent = placeholderText;
-      tile.overlayText.textContent = state === 'starting' ? tr('正在开始截图…') : tr('正在连接…');
+      tile.overlayText.textContent = tile.error || (state === 'starting' ? tr('正在开始截图…') : tr('正在连接…'));
+      var spinner = tile.overlay.querySelector('.mg-spinner');
+      if (spinner) spinner.hidden = !busy;
       tile.meta.textContent = statusText(tile.device);
       if (global.lucide) refreshIcons();
       syncToolbar();
@@ -413,8 +607,13 @@
 
     /* ---------------- 播放器 ---------------- */
 
-    function destroyPlayer(tile) {
+    function destroyPlayer(tile, keepSnapshot) {
+      if (!keepSnapshot && tile.transitionFrame) {
+        tile.transitionFrame.dispose();
+        tile.transitionFrame = null;
+      }
       if (tile.jmuxer) {
+        if (RawV2 && RawV2.cancelStartup) RawV2.cancelStartup(tile.jmuxer);
         try { tile.jmuxer.destroy(); } catch (error) {}
         tile.jmuxer = null;
       }
@@ -425,7 +624,8 @@
       if (tile.jmuxer) return true;
       var JMuxer = global.JMuxer;
       if (!JMuxer || !tile.video) return false;
-      var configuredFps = Number(tile.device && tile.device.quality && tile.device.quality.fps);
+      var quality = tile.device && tile.device.quality || {};
+      var configuredFps = Number((quality.encoder && quality.encoder.max_fps) || quality.max_fps || quality.fps);
       var fps = isFinite(configuredFps) && configuredFps > 0 ? Math.max(1, Math.min(60, Math.round(configuredFps))) : 24;
       try {
         tile.jmuxer = new JMuxer({
@@ -433,7 +633,7 @@
           mode: 'video',
           flushingTime: 0,
           clearBuffer: true,
-          maxDelay: 500,
+          maxDelay: Math.max(500, Math.ceil(1000 / fps) + 100),
           fps: fps,
           readFpsFromTrack: true,
           debug: false,
@@ -457,7 +657,7 @@
 
     /* ---------------- 数据包处理 ---------------- */
 
-    function resetStreamState(tile) {
+    function resetStreamState(tile, keepSnapshot) {
       tile.sequence = 0;
       tile.sequenceSeen = false;
       tile.lastFedSequence = 0;
@@ -466,7 +666,8 @@
       tile.configGeneration = 0;
       tile.configGenerationSeen = false;
       tile.keyframeSeen = false;
-      destroyPlayer(tile);
+      tile.packetWidth = tile.packetHeight = 0;
+      destroyPlayer(tile, keepSnapshot);
     }
 
     function acceptPacket(tile, packet) {
@@ -487,12 +688,34 @@
         // 只在配置真正换代（分辨率/编码参数变化）时重建播放器。
         // 服务端会把 SPS/PPS 前置到每个关键帧，因此 containsConfig 每帧都为真；
         // 若据此重建播放器，就会在每个关键帧黑屏一次（画面持续闪）。
-        resetStreamState(tile);
+        var transition = global.ScrcpyGateVideoTransition;
+        var snapshot = transition && transition.capture(tile.video);
+        if (snapshot) {
+          if (tile.transitionFrame) tile.transitionFrame.dispose();
+          tile.transitionFrame = snapshot;
+        }
+        resetStreamState(tile, true);
         tile.sequence = sequence;
         tile.sequenceSeen = true;
         tile.configGeneration = configGeneration;
         tile.configGenerationSeen = true;
         if (!ensurePlayer(tile)) return false;
+      }
+      if (packet.width > 0 && packet.height > 0 &&
+          (generationChanged || packet.discontinuity || !tile.packetWidth)) {
+        tile.packetWidth = packet.width;
+        tile.packetHeight = packet.height;
+        syncStageAspect(tile);
+      }
+      if ((packet.discontinuity || generationChanged) && tile.transitionFrame) {
+        // Raw streams have no size metadata; wait for decoded dimensions
+        // rather than interpreting 0 x 0 as a landscape transition.
+        if (packet.width > 0 && packet.height > 0) {
+          var landscape = packet.width >= packet.height;
+          var turn = tile.transitionFrame.landscape !== landscape ? (landscape ? -90 : 90) : 0;
+          tile.transitionFrame.moveTo(tile.video, turn);
+        }
+        tile.transitionFrame.revealWhenReady(tile.video);
       }
       return true;
     }
@@ -522,7 +745,7 @@
         // 观看端加入时服务端会先补发一个缓存关键帧，随后直接跳到当前进度，
         // 中间缺失的 P 帧会让解码器输出绿屏。检测到跳号就丢弃到下一个关键帧，
         // 期间保留上一帧画面（服务端因队列丢帧时也会走到这里，语义一致）。
-        var expectedSequence = (tile.lastFedSequence + 1) >>> 0;
+        var expectedSequence = ((tile.lastFedSequence + 1) >>> 0) || 1;
         if (tile.lastFedSequenceSeen && packet.sequence !== expectedSequence) {
           tile.awaitingKeyframe = true;
         }
@@ -534,7 +757,7 @@
       tile.lastFedSequence = packet.sequence;
       tile.lastFedSequenceSeen = true;
       markFrame(tile);
-      try { tile.jmuxer.feed({ video: packet.payload, duration: 0, isLastVideoFrameComplete: true }); } catch (error) {}
+      try { RawV2.feedAccessUnit(tile.jmuxer, tile.video, packet); } catch (error) {}
     }
 
     function markFrame(tile) {
@@ -560,9 +783,12 @@
     }
 
     function stopTile(tile, keepError) {
+      tile.requestEpoch = (tile.requestEpoch || 0) + 1;
       clearRetry(tile);
       var token = tile.viewerToken;
       var clientId = tile.clientId;
+      var socket = tile.ws;
+      tile.ws = null;
       destroyPlayer(tile);
       tile.viewerToken = '';
       tile.clientId = '';
@@ -578,27 +804,36 @@
           clientId: clientId,
           viewerToken: token
         }).catch(function () {}).then(function () {
-          closeSocket(tile);
+          if (socket) { try { socket.close(); } catch (error) {} }
         });
       }
-      closeSocket(tile);
+      if (socket) { try { socket.close(); } catch (error) {} }
       return Promise.resolve();
     }
 
     function startTile(tile) {
       if (!tile || isLive(tile)) return;
-      if (tile.device.online !== true) { onNotice(tr('设备离线，无法投屏')); return; }
+      if (tile.device.online !== true) { onNotice(statusText(tile.device)); return; }
       if (tile.device.permission === false) { onNotice(tr('没有该设备的观看权限')); return; }
       if (liveCount() >= maxLive) { onNotice(tr('最多同时预览 ') + maxLive + tr(' 路，请先停止其他格子')); return; }
       setState(tile, 'starting', '');
-      apiCall('sessions.viewer.start', { deviceId: tile.deviceId, thumbnail: true, thumbnailFps: thumbnailFps }).then(function (payload) {
-        if (tile.state !== 'starting') return;
+      var epoch = tile.requestEpoch = (tile.requestEpoch || 0) + 1;
+      return apiCall('sessions.viewer.start', { deviceId: tile.deviceId, thumbnail: true, thumbnailFps: thumbnailFps }).then(function (payload) {
         var data = payload && payload.data && typeof payload.data === 'object' ? payload.data : (payload || {});
+        if (!active || tiles[tile.deviceId] !== tile || tile.requestEpoch !== epoch || tile.state !== 'starting') {
+          if (data.viewer_token) return apiCall('sessions.viewer.stop', { deviceId: tile.deviceId, viewerToken: data.viewer_token }).catch(function () {});
+          return;
+        }
         if (data.ok === false) throw new Error(tr('服务端未启动投屏'));
         tile.viewerToken = String(data.viewer_token || '');
+        global.ViewerPolicy.join(tile, function () { return tile.ws; }, stopForPolicy, data.viewer_stop);
+        if (tile.requestEpoch !== epoch) return;
         openSocket(tile);
+        return tile.state !== 'error';
       }).catch(function (error) {
+        if (tile.requestEpoch !== epoch || !active) return;
         setState(tile, 'error', (error && error.message) ? error.message : tr('开始截图失败'));
+        return false;
       });
     }
 
@@ -622,6 +857,7 @@
       socket.onopen = function () {
         if (tile.ws !== socket) return;
         tile.retryIndex = 0;
+        global.ViewerPolicy.sync();
       };
       socket.onmessage = function (event) {
         if (tile.ws !== socket) return;
@@ -629,10 +865,17 @@
           var message;
           try { message = JSON.parse(event.data); } catch (error) { return; }
           if (message.type === 'hello') {
+            if (message.policy) global.ViewerPolicy.update(message.policy);
+            if (tile.ws !== socket) return;
+            global.ViewerPolicy.limit(tile, message.limit_seconds);
             tile.transport = String(message.video_transport || '');
             if (message.session) tile.device.quality = message.session.video || tile.device.quality;
             if (message.client_id) tile.clientId = String(message.client_id);
+          } else if (message.type === 'viewer_policy') {
+            global.ViewerPolicy.limit(tile, message.limit_seconds);
+            global.ViewerPolicy.update(message.policy);
           } else if (message.type === 'stream_reset') {
+            if (message.video) tile.device.quality = message.video;
             resetStreamState(tile);
             setState(tile, 'connecting');
           }
@@ -650,6 +893,16 @@
         tile.ws = null;
         if (tile.state === 'idle') return;
         var code = event && Number(event.code);
+        if (code === 4410 && event.reason === 'session_limit') {
+          setState(tile, 'error', tr('已达到连续投屏时限'));
+          destroyPlayer(tile);
+          tile.viewerToken = '';
+          return;
+        }
+        if (code === 4412 && /^viewer_(idle|hidden|blur)$/.test(event.reason)) {
+          stopForPolicy(event.reason.slice(7));
+          return;
+        }
         if (global.ScrcpyGateAccess && (code === 1006 || code === 4403)) {
           var accessResult = await global.ScrcpyGateAccess.check();
           if (tile.ws || tile.state === 'idle') return;
@@ -706,13 +959,22 @@
         var tile = ensureTile(device);
         if (!tile) return;
         tile.device = device;
+        var dot = tile.element.querySelector('.mg-dot');
+        if (dot) dot.className = 'mg-dot ' + (device.online === true ? 'on' : device.online === false ? 'off' : 'unknown');
+        tile.element.querySelector('.mg-stage').setAttribute('aria-label', noticeText('打开设备 {0} 的单视图', [device.name || device.id]));
+        if (isLive(tile) && (device.online !== true || device.permission === false)) stopTile(tile);
+        var resources = tile.element.querySelector('[data-action="metrics"]');
+        resources.disabled = device.online !== true || device.permission === false;
+        if (device.online === false || device.permission === false) {
+          closeMetrics(tile);
+        }
         if (!isLive(tile)) setState(tile, tile.state === 'error' ? 'error' : 'idle', tile.state === 'error' ? tile.error : '');
         else tile.meta.textContent = statusText(device);
       });
       order.forEach(function (id) {
         if (seen[id]) return;
         var tile = tiles[id];
-        if (tile) { stopTile(tile); if (tile.element && tile.element.parentNode) tile.element.parentNode.removeChild(tile.element); }
+        if (tile) { closeMetrics(tile); stopTile(tile); if (tile.element && tile.element.parentNode) tile.element.parentNode.removeChild(tile.element); }
         delete tiles[id];
       });
       order = next.filter(function (device) { return device && device.id && tiles[device.id]; }).map(function (device) { return device.id; });
@@ -736,10 +998,24 @@
       var next = value === true;
       if (active === next) return Promise.resolve();
       active = next;
+      alasGeneration += 1;
+      alasBusy = false;
+      updateAlasPolling();
       var stopped = Promise.resolve();
-      if (!active) stopped = stopAll();
+      if (!active) {
+        tileList().forEach(function (tile) {
+          closeMetrics(tile);
+        });
+        stopped = stopAll();
+      }
+      updateMetricsPolling();
       syncToolbar();
       return stopped;
+    }
+
+    function stopForPolicy(mode) {
+      stopAll();
+      onNotice(tr(global.ViewerPolicy.labels[mode]) + ' · ' + tr('宫格观看已停止'));
     }
 
     function stopAll() {
@@ -787,32 +1063,49 @@
       return chosen.length;
     }
 
-    /* 一键刷新画面：重连正在投屏或出错的格子，未投屏的格子保持不动。 */
-    function refreshAll() {
-      if (!active) return 0;
-      var targets = restartableTiles();
-      if (!targets.length) {
-        onNotice(tr('没有正在投屏的格子'));
-        return 0;
-      }
+    // Snapshot viewer intent before fetching; per-tile epochs preserve intervening stops.
+    function refreshDevices(loadDevices) {
+      if (refreshPromise) return refreshPromise;
+      if (!active) return Promise.resolve({ cancelled: true });
       var token = ++batchToken;
-      var ids = targets.map(function (tile) { return tile.deviceId; });
-      targets.forEach(function (tile) { stopTile(tile); });
-      global.setTimeout(function () {
-        if (!active || token !== batchToken) return;
-        ids.forEach(function (deviceId, index) {
-          global.setTimeout(function () {
-            if (!active || token !== batchToken) return;
-            var tile = tiles[deviceId];
-            if (tile && !isLive(tile)) startTile(tile);
-          }, index * 150);
-        });
-      }, 450);
+      var targets = restartableTiles().map(function (tile) { return { tile: tile, epoch: tile.requestEpoch || 0 }; });
+      function cancelled() { return !active || token !== batchToken; }
+      refreshPromise = Promise.all([Promise.resolve().then(loadDevices || function () {}), refreshAlas(true)]).then(async function (results) {
+        var failed = results[1] === false;
+        for (var index = 0; index < targets.length; index += 1) {
+          if (cancelled()) return { cancelled: true };
+          var target = targets[index], tile = target.tile;
+          if (tiles[tile.deviceId] !== tile || (tile.requestEpoch || 0) !== target.epoch || tile.device.online !== true || tile.device.permission === false) continue;
+          var stopped = stopTile(tile), epoch = tile.requestEpoch;
+          await stopped;
+          if (cancelled()) return { cancelled: true };
+          if (tile.requestEpoch !== epoch || tiles[tile.deviceId] !== tile) continue;
+          if (await startTile(tile) === false) failed = true;
+        }
+        return { cancelled: cancelled(), failed: failed };
+      }).finally(function () {
+        refreshPromise = null;
+        syncToolbar();
+      });
       syncToolbar();
-      return ids.length;
+      return refreshPromise;
+    }
+
+    function refreshAll() {
+      return refreshDevices();
     }
 
     function destroy() {
+      if (alasTimer) global.clearInterval(alasTimer);
+      alasGeneration += 1;
+      document.removeEventListener('visibilitychange', updateAlasPolling);
+      document.removeEventListener('visibilitychange', updateMetricsPolling);
+      if (metricsTimer) global.clearTimeout(metricsTimer);
+      metricsTimer = null;
+      alasBusy = false;
+      document.removeEventListener('scrcpygate:auth-invalid', destroy);
+      global.removeEventListener('scrcpygate:workbench-alas-visibility', onAlasVisibility);
+      global.removeEventListener('pagehide', stopAll);
       batchToken += 1;
       stopAll();
       if (host) host.innerHTML = '';
@@ -853,6 +1146,7 @@
       stopAll: stopAll,
       startAll: startAll,
       refreshAll: refreshAll,
+      refreshDevices: refreshDevices,
       setMaxLive: setMaxLive,
       setThumbnailFps: setThumbnailFps,
       setOrientation: setOrientation,
@@ -864,6 +1158,14 @@
       maxLive: maxLive,
       slotCount: slotCount
     };
+    document.addEventListener('visibilitychange', updateAlasPolling);
+    document.addEventListener('visibilitychange', updateMetricsPolling);
+    document.addEventListener('scrcpygate:auth-invalid', destroy);
+    global.addEventListener('pagehide', stopAll);
+    global.addEventListener('scrcpygate:workbench-alas-visibility', onAlasVisibility);
+    if (global.ScrcpyGateV2 && typeof global.ScrcpyGateV2.getWorkbenchAlasVisible === 'function') {
+      alasVisible = global.ScrcpyGateV2.getWorkbenchAlasVisible() !== false;
+    }
     return api;
   }
 

@@ -93,8 +93,8 @@
           </div>
 
           <div class="wb-toolbar">
-            <p class="wb-hint">先选择角色，再调整工作台。这里仅设置界面显示，访问权限请在「用户与权限」中管理。</p>
             <div class="wb-roletabs" id="workbench-roletabs"></div>
+            <p class="wb-hint">访问权限请在「用户与权限」中管理。<span class="sg-help"><button class="sg-help-trigger" type="button" aria-label="投屏管理说明" aria-describedby="workbench-help" aria-expanded="false"><i data-lucide="info" aria-hidden="true"></i></button><span class="sg-help-pop" id="workbench-help" role="tooltip">先选择角色，再调整对应工作台的状态条、控制按钮与全屏显示。</span></span></p>
           </div>
 
           <div class="wb-layout" id="workbench-layout" role="tabpanel" aria-busy="true">
@@ -106,7 +106,8 @@
           <div class="wb-foot" role="group" aria-label="保存投屏管理设置">
             <span class="wb-status" id="workbench-status" role="status" aria-live="polite">未修改</span>
             <span class="wb-foot-spacer" aria-hidden="true"></span>
-            <button class="wb-btn ghost" type="button" id="workbench-reset">恢复默认</button>
+            <button class="wb-btn ghost" type="button" id="workbench-undo" disabled>撤销更改</button>
+            <button class="wb-btn ghost" type="button" id="workbench-reset">重置当前角色</button>
             <button class="wb-btn primary" type="button" id="workbench-save" disabled>保存</button>
           </div>
 

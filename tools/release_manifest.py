@@ -22,8 +22,11 @@ ROOT_FILES = (
     "VERSION",
     "adb_manager.py",
     "compose.host.yaml",
+    "compose.build.yaml",
     "compose.yaml",
+    "config.example.yaml",
     "deploy.sh",
+    "deploy/runtime.py",
     "docker-entrypoint.sh",
     "requirements.txt",
     "scrcpy-server",
@@ -33,6 +36,7 @@ ROOT_DIRECTORIES = ("app", "static", "adb/linux")
 SKIPPED_NAMES = {"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"}
 FORBIDDEN_NAMES = {
     ".geo-credentials.json",
+    ".geo-downloads.json",
     ".env",
     "backups",
     "browser-data",

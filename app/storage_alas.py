@@ -11,7 +11,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable
 
-from .storage_types import AlasConfigOwnershipError
+from .storage_types import AlasConfigDeviceConflict
 
 
 ConnectionFactory = Callable[[], sqlite3.Connection]
@@ -38,47 +38,26 @@ def binding_payload(row: sqlite3.Row | dict | None) -> dict | None:
 
 
 def config_name_key(value: object) -> str:
-    """ALAS 配置名的**归属键**：去首尾空白后做大小写折叠。
-
-    归属（谁拥有这个名字）必须大小写不敏感：`BobCfg` 与 `bobcfg` 在大小写不敏感的
-    文件系统（Windows / 网络挂载）上就是同一个 ALAS 配置文件，如果两条绑定分别
-    写进库里，两个用户就会操作同一份配置；仅凭大小写差异还能绕过「一个配置只有
-    一个属主」的判定。
-
-    用 ``str.lower()`` 而不是 ``str.casefold()``：casefold 会把 ``ß`` 与 ``ss``、
-    ``ẞ`` 与 ``ss`` 合并，那是「同一性折叠」而不是「大小写折叠」，连大小写不敏感
-    的文件系统也把这两对当成不同的名字。
-
-    数据库里的列 ``user_alas_configs.config_key`` 保存本函数的结果，唯一索引
-    ``ux_user_alas_configs_config_owner`` 建在它上面，所以这条规则只有一处实现。
-    """
+    """配置名称去除首尾空白后按小写比较，每个用户独立授权。"""
     return str(value or "").strip().lower()
 
 
-def _binding_row_for_config(conn: sqlite3.Connection, config_name: str) -> sqlite3.Row | None:
-    """按归属键取绑定行；行里的 ``config_name`` 始终是库里保存的原始拼写。"""
+def binding_row(conn: sqlite3.Connection, username: str, config_name: str) -> sqlite3.Row | None:
     return conn.execute(
         "SELECT username, config_name, is_default, device_id "
-        "FROM user_alas_configs WHERE config_key=?",
-        (config_name_key(config_name),),
+        "FROM user_alas_configs WHERE username=? AND config_key=?",
+        (username, config_name_key(config_name)),
     ).fetchone()
 
 
-def config_owner(conn: sqlite3.Connection, config_name: str) -> str | None:
-    row = _binding_row_for_config(conn, config_name)
-    return row["username"] if row else None
-
-
-def require_config_available(conn: sqlite3.Connection, username: str, config_name: str) -> sqlite3.Row | None:
-    """确认该配置名没有被别的用户占用，并把属主自己的那一行返回给调用方。
-
-    返回值让「同一属主换大小写重新提交」的写入路径可以直接改成 UPDATE，而不是
-    再查一次；没有既有行时返回 ``None``（可以新建）。
-    """
-    row = _binding_row_for_config(conn, config_name)
-    if row is not None and row["username"] != username:
-        raise AlasConfigOwnershipError(config_name, row["username"])
-    return row
+def check_shared_device(conn: sqlite3.Connection, username: str, config_name: str, device_id: str | None) -> None:
+    """Run inside the same write transaction as the binding change."""
+    if device_id and conn.execute(
+        "SELECT 1 FROM user_alas_configs WHERE config_key=? AND username<>? "
+        "AND device_id IS NOT NULL AND device_id<>? LIMIT 1",
+        (config_name_key(config_name), username, device_id),
+    ).fetchone():
+        raise AlasConfigDeviceConflict(config_name)
 
 
 def get_user_alas_binding(
@@ -226,11 +205,11 @@ def list_user_alas_configs(*, connect: ConnectionFactory) -> list[dict]:
 
 
 __all__ = [
-    "AlasConfigOwnershipError",
+    "AlasConfigDeviceConflict",
     "binding_payload",
     "config_name_key",
-    "config_owner",
-    "require_config_available",
+    "binding_row",
+    "check_shared_device",
     "get_user_alas_binding",
     "get_alas_binding_by_config",
     "get_user_alas_config",

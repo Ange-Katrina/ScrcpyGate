@@ -6,8 +6,6 @@ import asyncio
 import inspect
 import json
 import logging
-import math
-import os
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -17,6 +15,9 @@ from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
 from . import storage
+from .config import env_float as _read_env_float
+from . import runtime_settings as rt
+from .config_defaults import DEFAULTS
 from .devices import public_adb_payload, public_lock_payload, session_payload, sessions_payload
 from .mirror_runtime import (
     VIEWER_DISCONNECT_GRACE,
@@ -31,13 +32,10 @@ log = logging.getLogger("webscrcpy.mirror")
 
 def _event_session_recheck_seconds() -> float:
     """Parse the event-session check interval without making startup fragile."""
-    raw_value = os.environ.get("EVENT_SESSION_RECHECK_SECONDS", "10")
-    try:
-        value = float(raw_value or "10")
-    except (TypeError, ValueError):
-        return 10.0
-    if not math.isfinite(value):
-        return 10.0
+    value = _read_env_float(
+        "EVENT_SESSION_RECHECK_SECONDS",
+        DEFAULTS["EVENT_SESSION_RECHECK_SECONDS"],
+    )
     return min(60.0, max(2.0, value))
 
 
@@ -152,9 +150,12 @@ class MirrorManager:
         self,
         device_id: str,
         session: MirrorSession,
-        delay_seconds: float = VIEWER_DISCONNECT_GRACE,
+        delay_seconds: float | None = None,
     ) -> asyncio.Task:
         self.cancel_disconnect_stop(device_id)
+
+        if delay_seconds is None:
+            delay_seconds = rt.get("MIRROR_VIEWER_DISCONNECT_GRACE", VIEWER_DISCONNECT_GRACE)
 
         async def stop_later() -> bool:
             try:
@@ -256,7 +257,12 @@ class MirrorManager:
                 log.warning("MIRROR_TARGET_BUSY device=%s target=%s", device_id, target_key)
                 ok = False
             else:
+                generation = session._current_video_generation() if session.running and reservation_token else None
                 ok = await session.start(options, force_restart=force_restart, reservation_token=reservation_token)
+                if ok and generation is not None and session._generation_is_current(generation):
+                    # The stream did not change. The socket will broadcast the
+                    # actual viewer count once it consumes this reservation.
+                    return True
         await self.broadcast({"type": "mirror_status", "device_id": device_id, "running": ok, "session": session.snapshot()})
         return ok
 
@@ -297,12 +303,10 @@ class MirrorManager:
         return result
 
     async def restart_for_display_rotation(self, device_id: str) -> dict[str, Any]:
-        """Device rotated its own display: recreate the capture so the stream follows.
+        """Explicit compatibility fallback; normal scrcpy rotation needs no restart.
 
-        scrcpy fixes the capture orientation when the stream starts, so a later device
-        rotation does not change the running encoder. Restarting with the same options
-        re-reads the current orientation; existing viewers keep their slot and are
-        re-primed by the restart path (same mechanism as a quality restart).
+        Existing viewers keep their slots and are re-primed as for a quality restart.
+        Only the opt-in ADB rotation monitor calls this workaround.
         """
         now = time.monotonic()
         if now - self._last_rotation_restart.get(device_id, 0.0) < ROTATION_RESTART_COOLDOWN:
@@ -565,68 +569,27 @@ class MirrorManager:
         departing_viewer_token: str = "",
     ) -> bool:
         session = await self.get_or_create(device_id)
-        async with self.target_guard(session):
-            return await self._stop_if_no_clients_guarded(
-                session,
-                device_id,
-                wait_seconds,
-                departing_client_id,
-                departing_username,
-                departing_viewer_token,
-            )
-
-    async def _stop_if_no_clients_guarded(
-        self,
-        session: MirrorSession,
-        device_id: str,
-        wait_seconds: float,
-        departing_client_id: str,
-        departing_username: str,
-        departing_viewer_token: str,
-    ) -> bool:
+        # The browser can send the leave request before its socket closes.
+        # Waiting under target_guard would serialize every new join behind it.
+        generation = session._current_video_generation()
         reservation_token = str(departing_viewer_token or "").strip()
         if reservation_token:
-            session.release_viewer_reservation(reservation_token, departing_username)
+            if session.release_viewer_reservation(reservation_token, departing_username):
+                self.cancel_reservation_expiry(device_id, reservation_token)
         client_id = str(departing_client_id or "").strip()
-        if hasattr(session, "resolve_departing_client"):
-            validated_client_id, conflicting_client = session.resolve_departing_client(
-                client_id,
-                departing_username,
-                reservation_token,
-            )
-        else:
-            validated_client_id = ""
-            conflicting_client = False
-            if client_id:
-                departing = session.clients.get(client_id)
-                if departing is not None and departing.username == departing_username:
-                    validated_client_id = client_id
-                else:
-                    conflicting_client = bool(session.clients)
-            elif reservation_token:
-                for candidate_id, candidate in session.clients.items():
-                    if (
-                        getattr(candidate, "username", "") == departing_username
-                        and getattr(candidate, "viewer_token", "") == reservation_token
-                    ):
-                        validated_client_id = candidate_id
-                        break
-                conflicting_client = not validated_client_id and bool(session.clients)
-        if conflicting_client:
+        departing, conflict = session.resolve_departing_client(client_id, departing_username, reservation_token)
+        if conflict:
             return False
-
         deadline = time.monotonic() + max(0, wait_seconds)
-        while session.running and time.monotonic() < deadline:
-            if validated_client_id:
-                attached = session.has_client(validated_client_id) if hasattr(session, "has_client") else validated_client_id in session.clients
-                if not attached:
-                    break
-            elif not (session.has_clients() if hasattr(session, "has_clients") else session.clients):
-                break
+        while session.running and session.has_clients_or_reservations():
+            if session.has_other_viewers(departing) or time.monotonic() >= deadline:
+                return False
             await asyncio.sleep(0.1)
-        if validated_client_id and (session.has_client(validated_client_id) if hasattr(session, "has_client") else validated_client_id in session.clients):
-            return False
-        ok = await session.stop_if_no_clients()
+
+        async with self.target_guard(session):
+            if self.sessions.get(device_id) is not session or not session._generation_is_current(generation):
+                return False
+            ok = await session.stop_if_no_clients()
         if not ok:
             return False
         await self.broadcast({"type": "mirror_status", "device_id": device_id, "running": False, "session": session.snapshot(), "reason": "idle"})
@@ -643,7 +606,7 @@ class MirrorManager:
             if session.last_client_left_at is None:
                 session.last_client_left_at = now
                 continue
-            if now - session.last_client_left_at >= idle_seconds:
+            if now - session.last_client_left_at >= (getattr(session, "disconnect_delay", None) or idle_seconds):
                 async with self.target_guard(session):
                     ok = await session.stop_if_no_clients()
                 if ok:
@@ -652,7 +615,7 @@ class MirrorManager:
         return stopped
 
     async def stop_expired_sessions(self, max_seconds: int) -> list[str]:
-        """强制停止运行时长超过上限的会话（连续投屏时间上限，0/负数禁用）。"""
+        """Only reap unoccupied encoders. Live viewers have independent WebSocket deadlines."""
         if max_seconds <= 0:
             return []
         now = time.monotonic()
@@ -660,10 +623,12 @@ class MirrorManager:
         for device_id, session in list(self.sessions.items()):
             if not session.running or session.started_at is None:
                 continue
-            if now - session.started_at < max_seconds:
+            if now - session.started_at < max_seconds or session.has_clients_or_reservations():
                 continue
             async with self.target_guard(session):
-                ok = await session.stop()
+                if session.started_at is None or time.monotonic() - session.started_at < max_seconds:
+                    continue
+                ok = await session.stop_if_no_clients()
             if ok:
                 stopped.append(device_id)
                 await self.broadcast(

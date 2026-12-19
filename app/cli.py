@@ -131,12 +131,16 @@ def main() -> int:
             return 2
         if _require_generated_password_display_authorization():
             return 2
+        if os.getenv("INITIAL_ADMIN_PASSWORD_FILE", "").strip():
+            storage.init_db()
+            return 0
         password = os.environ.get("INITIAL_ADMIN_PASSWORD", "").strip()
-        if not password:
+        generated = not password
+        if generated:
             password = storage.generate_random_password()
         os.environ["INITIAL_ADMIN_PASSWORD"] = password
         try:
-            admin_created = storage.init_db()
+            admin_created = storage.init_db(generated_admin=generated)
             _print_generated_password(storage.get_initial_admin_password_for_display(admin_created))
         finally:
             os.environ.pop("INITIAL_ADMIN_PASSWORD", None)
@@ -149,7 +153,7 @@ def main() -> int:
             return 2
         storage.init_db()
         password = storage.generate_random_password()
-        storage.upsert_user("admin", password, "admin", must_change_password=False)
+        storage.upsert_user("admin", password, "admin", must_change_password=True)
         _print_generated_password(password)
         return 0
 

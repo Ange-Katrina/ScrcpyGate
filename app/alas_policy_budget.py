@@ -7,25 +7,27 @@ limits or recursive validators.
 
 from __future__ import annotations
 
-import os
+from .config import env_int as _read_env_int
+from .config_defaults import DEFAULTS
 
 
 def bounded_env_int(name: str, default: int, minimum: int, maximum: int) -> int:
-    try:
-        value = int(os.environ.get(name, str(default)) or default)
-    except (TypeError, ValueError, OverflowError):
-        value = default
-    return max(minimum, min(value, maximum))
+    return _read_env_int(name, default, minimum=minimum, maximum=maximum)
 
 
 ALAS_WS_MESSAGE_MAX_BYTES = bounded_env_int(
     "ALAS_WS_MESSAGE_MAX_BYTES",
-    1024 * 1024,
+    DEFAULTS["ALAS_WS_MESSAGE_MAX_BYTES"],
     64 * 1024,
     8 * 1024 * 1024,
 )
-ALAS_POLICY_MAX_DEPTH = bounded_env_int("ALAS_POLICY_MAX_DEPTH", 128, 1, 256)
-ALAS_POLICY_MAX_NODES = bounded_env_int("ALAS_POLICY_MAX_NODES", 20_000, 256, 1_000_000)
+ALAS_POLICY_MAX_DEPTH = bounded_env_int("ALAS_POLICY_MAX_DEPTH", DEFAULTS["ALAS_POLICY_MAX_DEPTH"], 1, 256)
+ALAS_POLICY_MAX_NODES = bounded_env_int(
+    "ALAS_POLICY_MAX_NODES",
+    DEFAULTS["ALAS_POLICY_MAX_NODES"],
+    256,
+    1_000_000,
+)
 
 
 class PayloadBudgetExceeded(ValueError):

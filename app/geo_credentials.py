@@ -9,6 +9,9 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+
+from .config import env_str, secret_value
+from .config_defaults import DEFAULTS
 import re
 import stat
 import tempfile
@@ -23,11 +26,11 @@ class CredentialError(ValueError):
 
 
 def _path() -> Path:
-    return Path(os.environ.get("WEB_SCRCPY_DATA_DIR", "data") or "data") / FILE_NAME
+    return Path(env_str("WEB_SCRCPY_DATA_DIR", DEFAULTS["WEB_SCRCPY_DATA_DIR"]) or DEFAULTS["WEB_SCRCPY_DATA_DIR"]) / FILE_NAME
 
 
 def environment_present() -> bool:
-    return any(os.environ.get(name, "").strip() for name in ("GEO_ACCOUNT_ID", "GEO_LICENSE_KEY"))
+    return any(os.environ.get(name, "").strip() for name in ("GEO_ACCOUNT_ID", "GEO_LICENSE_KEY", "GEO_LICENSE_KEY_FILE"))
 
 
 def _validate(account: object, key: object) -> tuple[str, str]:
@@ -66,7 +69,7 @@ def _read() -> tuple[str, str]:
 def resolve() -> tuple[str, str]:
     with _lock:
         if environment_present():
-            return os.environ.get("GEO_ACCOUNT_ID", "").strip(), os.environ.get("GEO_LICENSE_KEY", "").strip()
+            return os.environ.get("GEO_ACCOUNT_ID", "").strip(), secret_value("GEO_LICENSE_KEY")
         return _read()
 
 

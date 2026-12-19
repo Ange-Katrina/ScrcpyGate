@@ -1,7 +1,9 @@
-# CI/CD and manual deployment
+# CI/CD and server deployment
 
 The `Builds` workflow validates source changes, tests both image architectures,
-and publishes verified images to GHCR. Deployments to servers remain manual.
+and publishes verified images to GHCR. An optional SSH job deploys that exact
+published digest to a preconfigured bridge-mode server. Automatic deployment is
+disabled until an operator enables it.
 
 ## Triggers and tags
 
@@ -13,6 +15,14 @@ and publishes verified images to GHCR. Deployments to servers remain manual.
 | Push tag `v1.2.3` | Yes | `v1.2.3`, `latest`, `sha-<full-commit>` |
 | Push tag `v1.2.3-rc.1` | Yes | `v1.2.3-rc.1`, `sha-<full-commit>` |
 | Manual run | Yes | Same policy for the selected branch or version tag |
+
+The manual run has a **Deploy** checkbox, off by default. When checked, a
+successful publication proceeds to the deployment job. Automatic deployment is
+opt-in through the repository variable `SCRCPYGATE_DEPLOY_BRANCH` (`main` or
+`dev`); only a successful push to that branch can deploy. Pull requests never
+deploy. A failed check or publication stops before SSH is opened. Deployment
+runs are serialized, so two successful builds cannot update the same server
+concurrently.
 
 Manual runs on other branches perform verification without publishing.
 Release tags must use `vMAJOR.MINOR.PATCH[-prerelease]` syntax. A prerelease
@@ -83,6 +93,65 @@ The publication job writes a summary on success and failure, including package
 access recovery steps when the candidate push fails. Consult the failed step
 to distinguish authorization errors from other registry or network failures.
 
+## Configure optional SSH deployment
+
+Install ScrcpyGate in **bridge mode** first. The deployment directory must
+already contain a current `deploy.sh`, `compose.yaml`, `.env`, and a running
+ScrcpyGate container. The SSH user must be able to write that directory and
+use Docker/Compose without an interactive password prompt. The server must be
+able to pull its GHCR image; private packages require Docker registry login on
+the server. This job updates the application image; it does not install Docker,
+copy host deployment files, or change server configuration automatically.
+
+In **Settings > Environments**, create `scrcpygate-deploy`. Add these
+environment secrets (keep the private key out of Git):
+
+| Secret | Value |
+| --- | --- |
+| `SCRCPYGATE_DEPLOY_HOST` | SSH DNS name or IPv4 address reachable by GitHub-hosted runners |
+| `SCRCPYGATE_DEPLOY_PORT` | SSH port; omit for 22 |
+| `SCRCPYGATE_DEPLOY_USER` | Dedicated SSH user with the permissions above |
+| `SCRCPYGATE_DEPLOY_DIR` | Absolute deployment path, for example `/opt/scrcpygate`; no spaces |
+| `SCRCPYGATE_DEPLOY_SSH_KEY` | Private SSH key for that user |
+| `SCRCPYGATE_DEPLOY_KNOWN_HOSTS` | Pinned OpenSSH `known_hosts` entry for the exact host and port |
+
+Generate a dedicated SSH key outside the repository and add its public key to
+the deploy user's `authorized_keys`. Obtain the server host key with
+`ssh-keyscan -p <port> <host>`, then compare its fingerprint with one obtained
+through an independent trusted channel **before** saving the `known_hosts`
+entry. For nonstandard ports, the entry must use `[host]:port`. The workflow
+requires strict host-key checking and never accepts a first-seen key silently.
+
+Use the environment's deployment branch/tag restrictions and required reviewers
+if that server needs an approval gate. GitHub documents these controls in
+[Deployments and environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments).
+The environment secrets become available only to its deployment job; account
+plan and repository visibility can affect which protection features are
+available. Never commit `.env`, SSH keys, or database backups.
+
+To deploy on demand, select **Actions > Builds > Run workflow**, choose the
+already trusted `main` or `dev` branch, and check **Deploy**. The run rebuilds
+and verifies both architectures, publishes the image, then runs the remote
+update. To automate a channel, add repository variable
+`SCRCPYGATE_DEPLOY_BRANCH=dev` or `main` under **Settings > Secrets and
+variables > Actions**. Remove the variable to stop automatic deployments.
+Only one deployment target is supported per repository; use a separate fork or
+deployment workflow for a second target.
+
+GitHub-hosted runners need network access to the SSH endpoint. A private LAN
+address alone is not reachable from them; use a securely exposed SSH endpoint
+or adapt this job to a trusted self-hosted runner with access to that network.
+
+The remote command runs `deploy.sh --update --image
+ghcr.io/<owner>/scrcpygate@sha256:<published-digest>`. It uses the script's
+data/configuration backup, health gate, and rollback. The image is pinned to
+the published digest rather than a mutable tag; see Docker's
+[digest pull documentation](https://docs.docker.com/reference/cli/docker/image/pull/#pull-an-image-by-digest-immutable-identifier).
+An incompatible database migration still requires restoring the matching data
+backup manually. The Actions job does not connect to real devices or validate
+ALAS behavior after deployment. Keep the host deployment files current through
+the documented deployment-package upgrade path when a release changes them.
+
 ## Publish a release
 
 Set the root `VERSION` file to the intended version (for example `1.0.0`) in
@@ -128,14 +197,57 @@ This command requires a running service owned by that directory and Docker Compo
 plugin. Host-network installations must follow their separate manual procedure.
 
 For an interactive update, run `./deploy.sh --menu` and choose **Update to a
-published image**. The menu queries the public GHCR registry and lists existing
-`latest` (stable), `edge` (development), and the ten highest stable version tags.
+published image**. The menu queries the selected registry and lists existing
+`latest` (stable), `edge` (main), `dev` (development testing), and the ten highest stable version tags.
 Choose a number, review the full image reference, and confirm to start the update.
 Discovery uses host Python 3 and requires no GitHub login. If discovery fails,
-the configured default and manual tag/digest entry remain available. A custom
-`SCRCPYGATE_UPDATE_IMAGE` is preserved as the default; discovery lists only the
-official ScrcpyGate package. Tag discovery does not replace the subsequent image
+the configured default, explicitly unverified common channels, and manual tag/digest
+entry remain available. A custom `SCRCPYGATE_UPDATE_IMAGE` is preserved as the
+default; discovery lists the `ange-katrina/scrcpygate` path at the selected source.
+Tag discovery does not replace the subsequent image
 pull and health checks. Canceling the selector makes no deployment changes.
+
+Enter **s** to switch between GHCR, the **Nanjing University mirror**
+(`ghcr.nju.edu.cn`), and a custom GHCR mirror. Custom addresses accept
+`host[:port][/prefix]`, without a URL scheme or credentials; the mirror must
+support the GHCR repository path. Public tag discovery uses HTTPS and does not
+send Docker credentials or an official GHCR bearer token to a mirror. Sources
+requiring authentication or lacking tag-list support can still be used through
+manual references and the Docker client's existing registry authentication.
+
+Following [Nanjing University's documented replacement](https://doc.nju.edu.cn/books/e1654/page/ghcr):
+
+```sh
+sudo sh ./deploy.sh --update --image ghcr.nju.edu.cn/ange-katrina/scrcpygate:dev
+```
+
+The selected source is part of the saved update reference, including its tag or
+digest. Switching sources preserves an existing ScrcpyGate tag/digest; switching
+from an unrelated custom default starts with ScrcpyGate `latest` and shows the
+new reference before confirmation. Neither Docker daemon settings nor other
+projects are modified. Failures do not silently switch sources. Mirror caches
+may lag; pin a known digest when exact content matters. A mirror does not create
+unpublished tags: `latest` is unavailable until a stable release has published it.
+
+For features published from `dev`, use `--image ghcr.io/ange-katrina/scrcpygate:dev`.
+A running bridge deployment originally built from source can switch to published
+images with the same command; no source archive upload is needed. Wait for the
+selected commit's GHCR publication job to succeed first.
+
+Successful updates, including an already-current image, save the selected target
+in `SCRCPYGATE_UPDATE_IMAGE`. Later updates only require:
+
+```sh
+sudo sh ./deploy.sh --update
+```
+
+The running image stays pinned by digest while the update target retains its
+selected tag. Fixed version/digest targets remain fixed until selected again.
+Pull or health-check failures do not switch the saved update target. Older scripts
+can continue using the explicit `--image` command; update `deploy.sh` once to gain
+target persistence and the `dev` menu entry. Updating the application image does
+not replace host deployment scripts or Compose files. Sync those files separately
+only when the release's upgrade notes require it.
 
 The script preserves the actual old image under a local rollback tag, pulls before
 changing configuration, and creates an online SQLite snapshot with its matching
@@ -153,6 +265,76 @@ The Logs page now defaults to 30 days of age-based retention. Existing row-count
 and file-rotation limits still apply. Choose **Do not clean up** to disable only
 age-based deletion; export any audit history needed before upgrading. Audit cleanup
 preserves the chain anchor and only removes a continuous expired prefix.
+
+## Disk maintenance
+
+Source installation rebuilds the image; Docker retains cache and may retain old
+untagged images. Published-image updates avoid building on the server, but keep
+data/configuration backups and tagged rollback images. Container stdout already
+rotates according to the Compose logging limits. Check actual usage before
+choosing what to remove:
+
+```sh
+sudo sh ./deploy.sh --disk-usage
+sudo sh ./deploy.sh --prune-images
+sudo sh ./deploy.sh --prune-build-cache
+sudo sh ./deploy.sh --prune-build-cache-all
+sudo sh ./deploy.sh --prune-rollback-images
+```
+
+Menu 25 exposes the same operations. Cleanup requires interactive confirmation
+or an explicit `--yes`. Image cleanup matches only `io.scrcpygate.managed=true`
+and Docker's default dangling-image rules: tagged images and images referenced
+by any container are retained. The label is included in new builds; old unlabeled
+images are not silently included. Cleanup does not select by a broad name prefix.
+
+Build-cache cleanup probes `docker builder prune --help` and uses `--reserved-space`
+on newer versions or `--keep-storage` on older versions. It stops if neither flag
+is supported. The normal cleanup retains up to a 1 GiB target;
+`--prune-build-cache-all` (submenu 4) sets that target to zero for small disks.
+A failed prune is never retried with broader arguments.
+This targets unused cache in the current Docker context's
+default builder, including cache from other projects. Future builds may need to
+download dependencies again. The retention target is not a hard total-disk cap;
+active cache and custom buildx builders may retain additional space. Cleanup
+does not remove containers, volumes, application data, keys or backups.
+Docker reports the actual reclaimed bytes; image sizes share layers and cannot
+simply be added together. Host directory usage refers to the host running the
+script, which may differ from a remote Docker context.
+
+`--prune-rollback-images` (submenu 5) previews old installer-generated rollback
+tags before confirmation. The newest unused image version is retained by full
+image ID, along with all images referenced by running or stopped containers,
+the currently configured image reference, and unrecognized tags. Duplicate tags
+do not count as separate versions. Before each removal, the script rechecks the
+tag's image ID and container references; lookup failures stop cleanup. No forced
+image removal is used. Removed tags are no longer available for rollback; other
+tags and shared layers can still retain their contents. Do not retag images or
+run unrelated container operations concurrently with cleanup.
+
+Zero reclaimed bytes means nothing matched the chosen cleanup policy. With
+roughly 1 GiB of cache, retaining 1 GiB may reclaim nothing. Old source folders,
+uploaded deployment archives and system logs are outside these cleanup commands.
+
+With an older script, inspect `sudo docker system df` first. The following native
+commands retain Docker's own confirmation prompts:
+
+```sh
+sudo docker builder prune --all --keep-storage 1GB
+sudo docker image ls --filter dangling=true
+sudo docker image prune
+```
+
+The last command covers unused dangling images across the entire Docker context,
+including other projects and old unlabeled builds. Use it only after reviewing
+that scope. Tagged rollback images are retained. Avoid using volume removal or
+`docker system prune -a --volumes` as an update cleanup shortcut.
+
+To bound ordinary/pre-update backups, set `SCRCPYGATE_BACKUP_KEEP=3` in `.env`.
+Pruning happens when a subsequent backup is created, including matching checksum
+and configuration sidecars. Pre-restore archives and tagged rollback images are
+retained separately; review those against recovery needs rather than deleting
+them automatically. No new automatic deletion policy is enabled by upgrading.
 
 ## Deploy manually
 

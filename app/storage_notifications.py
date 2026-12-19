@@ -24,6 +24,7 @@ KINDS = frozenset(
     {
         "account_expiring",
         "account_expired",
+        "login_environment_changed",
         "account_updated",
         "permission_changed",
         "session_disconnected",

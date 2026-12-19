@@ -1,0 +1,27 @@
+# 可选。将需要的分组复制到 data/config.yaml，再在 .env 中启用
+# SCRCPYGATE_CONFIG_FILE=/app/data/config.yaml
+# 后台覆盖 > 非空环境变量 > 本文件 > 部署默认值。变更后重启服务。
+encoder:
+  SCRCPY_BITRATE_MODE: auto
+  max_mbps: 10
+adb:
+  SCRCPY_CODEC_PROBE: true
+  ADB_HEARTBEAT_INTERVAL: 15
+transport:
+  VIDEO_QUEUE_MAXSIZE: 24
+  VIDEO_QUEUE_SOFT_LIMIT: 0
+  MAX_VIDEO_CONNECTIONS_PER_USER: 4
+logs:
+  LOG_LEVEL: INFO
+  LOG_FILE_ENABLED: true
+sessions:
+  REMEMBER_ENABLED: true
+  SESSION_IDLE_HOURS: 12
+  SESSION_MAX_DAYS: 7
+  REMEMBER_USER_DAYS: 30
+  REMEMBER_ADMIN_DAYS: 7
+  MAX_SESSIONS_PER_USER: 5
+login:
+  site_title: ScrcpyGate
+  login_notice: ""
+  show_version: true

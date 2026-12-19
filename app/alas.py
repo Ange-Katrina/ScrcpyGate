@@ -1,5 +1,6 @@
 import json
 import logging
+import time
 import re
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -38,12 +39,17 @@ def _close_http_error(error: HTTPError) -> None:
         pass
 
 
-def _http_error_details(error: HTTPError) -> tuple[object | None, str]:
+def _http_error_details(error: HTTPError, path: str = "") -> tuple[object | None, str]:
     """Consume a bounded error body without exposing Runtime-provided text."""
     try:
         # Keep the status code available to callers while discarding Runtime
         # body text, which may contain internal paths, URLs, or diagnostics.
-        read_bounded_response(error, ALAS_API_RESPONSE_MAX_BYTES)
+        raw = read_bounded_response(error, ALAS_API_RESPONSE_MAX_BYTES)
+        if error.code == 409 and path in {"config-fields", "config-fields/validate"}:
+            # Return only a fixed machine code. Never forward the original body.
+            details = json.loads(raw)
+            if isinstance(details, dict) and details.get("error") == "revision_conflict":
+                return {"error": "revision_conflict"}, "ALAS API HTTP 409"
     except ResponseBodyTooLarge:
         raise
     except Exception:
@@ -78,15 +84,24 @@ def _probe_connection_candidate(
     candidate: str,
     token: str,
     token_configured: bool,
+    path: str = "/health",
 ) -> tuple[dict | None, bool]:
     """Probe one Runtime candidate; return (result, stop_search)."""
-    url = candidate + API_PREFIX + "/status"
+    url = candidate + API_PREFIX + path
     headers = {"X-Alas-Gyre-Token": token} if token else {}
     req = Request(url, method="GET", headers=headers)
     try:
         opener, _target = build_outbound_opener(url)
         with opener.open(req, timeout=4.0) as resp:
-            read_bounded_response(resp, ALAS_API_RESPONSE_MAX_BYTES)
+            if path == "/health":
+                try:
+                    health = _read_api_json(resp)
+                except ValueError:
+                    health = None
+                if not isinstance(health, dict) or not health.get("ok") or not health.get("overlay"):
+                    return None, False
+            else:
+                read_bounded_response(resp, ALAS_API_RESPONSE_MAX_BYTES)
             return (
                 {
                     "ok": True,
@@ -114,6 +129,9 @@ def _probe_connection_candidate(
                 )
             except Exception:
                 pass
+            if exc.code == 404 and path == "/health":
+                # Older Runtime releases only expose the config-specific endpoint.
+                return _probe_connection_candidate(candidate, token, token_configured, "/status")
             if exc.code in (401, 403):
                 state = "token_missing" if not token else "token_invalid"
                 return (
@@ -154,7 +172,9 @@ def _probe_connection_candidate(
 
 
 def _settings(include_token: bool = False) -> dict:
-    data = storage.get_settings()
+    data = storage.get_settings([
+        "alas_enabled", "alas_base_url", "alas_current_config", "alas_token", "workbench_alas_visible",
+    ])
     legacy_config = data.get("alas_current_config") or "alas"
     raw_workbench_visible = str(data.get("workbench_alas_visible", "true") or "").strip().lower()
     result = {
@@ -532,7 +552,7 @@ def request_api(path: str, method: str = "GET", params: dict | None = None, body
             return _read_api_json(resp), resp.getcode(), None
     except HTTPError as exc:
         try:
-            payload, err = _http_error_details(exc)
+            payload, err = _http_error_details(exc, path)
         except ResponseBodyTooLarge:
             return None, 502, ALAS_API_RESPONSE_TOO_LARGE
         return payload, exc.code, err
@@ -614,6 +634,7 @@ def status_for_config(config_name: str, include_configs: bool = False) -> dict:
     config_name = sanitize_config_name(config_name or settings.get("current_config") or "alas")
     result = {
         "ok": True,
+        "checked_at": int(time.time()),
         "settings": public_settings(),
         "configured": bool(settings.get("enabled") and settings.get("token_set")),
         "status": "disabled" if not settings.get("enabled") else "disconnected",

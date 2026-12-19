@@ -194,7 +194,7 @@
         $(maskId).classList.remove('open');
         $(id).setAttribute('aria-hidden', 'true');
         $(id).setAttribute('inert', '');
-        setTimeout(function () { $(maskId).hidden = true; }, 190);
+        setTimeout(function () { if (!$(maskId).classList.contains('open')) $(maskId).hidden = true; }, 190);
       }
        function apiError(error) { return tr(window.ScrcpyGateApi ? window.ScrcpyGateApi.errorMessage(error) : '数据服务不可用'); }
        /* 改绑到另一台设备＝移动：服务端先回 409（结构化 detail），
@@ -223,7 +223,7 @@
        function normalizeAlasDevice(d) {
          d = d || {};
          var status = resourceStatus(d);
-         return { id: String(d.id || d.deviceId || d.serial || ''), name: String(d.name || d.displayName || d.model || d.serial || d.id || '未命名设备'), model: String(d.model || d.product || '—'), status: status, online: status === 'online' ? true : (status === 'offline' ? false : null) };
+         return { id: String(d.id || d.deviceId || d.serial || ''), name: String(d.name || d.displayName || d.model || d.serial || d.id || '未命名设备'), model: String(d.model || d.product || '—'), connectionLabel: d.connectionLabel, status: status, online: status === 'online' ? true : (status === 'offline' ? false : null) };
        }
        function normalizeAlasConfig(c) {
          c = c || {};
@@ -271,8 +271,7 @@
        }
        var overviewRequest = null;
        var alasLastRefreshAt = 0;
-       /* 打开 ALAS 管理页时扫一次：把 ALAS 配置里模拟器 ADB 地址对应的设备补成缺失的管理员关联。
-          只跑一次（幂等），Runtime 不可用或没配 Token 时静默跳过；有新建或需要人工确认才提示。 */
+       // Only the explicit administrator action may create device bindings.
        var autoBindState = 'idle';
        function maybeAutoBind() {
          if (autoBindState !== 'idle') { return; }
@@ -292,10 +291,10 @@
              return;
            }
            var conflicts = skipped.filter(function (item) {
-             return item && (item.reason === 'owned_by_other' || item.reason === 'ambiguous');
+             return item && (item.reason === 'device_conflict' || item.reason === 'ambiguous');
            });
            if (conflicts.length) {
-             toast('有 ' + conflicts.length + ' 个配置需要人工确认（已被其它用户占用或匹配不唯一）', 'info');
+             toast('有 ' + conflicts.length + ' 个配置需要人工确认（关联设备不一致或匹配不唯一）', 'info');
            }
          }).catch(function () { autoBindState = 'done'; });
        }
@@ -306,9 +305,8 @@
            dataState = 'loading'; syncState = 'loading'; renderAll();
          }
          alasLastRefreshAt = Date.now();
-         overviewRequest = window.ScrcpyGateApi.configured('alas.overview', { query: { include: 'users,devices,configs,relations' }, background: !!(autoRefresh && background) }).then(function (payload) {
+         overviewRequest = window.ScrcpyGateApi.configured('alas.overview', { query: { include: 'users,devices,configs,relations', refresh: !autoRefresh }, background: !!(autoRefresh && background) }).then(function (payload) {
            applyOverview(payload);
-           maybeAutoBind();
            if (showMessage) { toast('ALAS 数据已刷新', 'success'); }
            return payload;
          }).catch(function (error) {
@@ -331,18 +329,18 @@
 
       /* ===== 统计与渲染 ===== */
       function computeStats() {
-        var userIds = {}, cfgIds = {}, conflictIds = {}, runtimeCount = 0, i;
+        var userIds = {}, cfgIds = {}, conflictIds = Object.create(null), runtimeCount = 0, i;
         for (i = 0; i < RELS.length; i++) { userIds[RELS[i].userId] = 1; cfgIds[RELS[i].cfgId] = 1; }
         for (i = 0; i < CONFIGS.length; i++) {
           if (CONFIGS[i].inRuntime) { runtimeCount++; }
-          if (cfgRels(CONFIGS[i].id).length > 1) { conflictIds[CONFIGS[i].id] = 1; }
+          if (new Set(cfgRels(CONFIGS[i].id).map(function (r) { return r.device; }).filter(Boolean)).size > 1) { conflictIds[CONFIGS[i].id] = 1; }
         }
         return {
           runtime: runtimeCount,
           users: Object.keys(userIds).length,
           allocated: Object.keys(cfgIds).length,
           conflicts: Object.keys(conflictIds).length,
-          conflictsList: CONFIGS.filter(function (c) { return cfgRels(c.id).length > 1; })
+          conflictsList: CONFIGS.filter(function (c) { return conflictIds[c.id] === 1; })
         };
       }
        function connChipState() {
@@ -477,7 +475,7 @@
         var state = String(value || '').toLowerCase();
         if (state === 'running') { return statusText('running'); }
         if (state === 'connected' || state === 'online') { return statusText('connected'); }
-        if (state === 'stopped') { return statusText('stopped'); }
+        if (state === 'stopped' || state === 'idle') { return statusText('stopped'); }
         if (state === 'error') { return statusText('error'); }
         if (state === 'unreachable' || state === 'disconnected') { return statusText('unreachable'); }
         if (state === 'disabled' || state === 'unconfigured') { return statusText(state); }
@@ -575,11 +573,6 @@
         renderRelList();
         refreshIcons();
       }
-      function cfgDefaultCfg(cfg) {
-        var rels = cfgRels(cfg.id);
-        for (var i = 0; i < rels.length; i++) { if (rels[i].def) { return rels[i]; } }
-        return null;
-      }
        function renderConfigs() {
          var list = $('alasCfgList');
         var out = '', i;
@@ -611,7 +604,7 @@
           shown++;
           var rels = cfgRels(cfg.id);
           var sel = selectedCfgId === cfg.id ? ' active' : '';
-          var ownerTxt = rels.length ? (rels.length > 1 ? '多用户归属' : (userById(rels[0].userId) ? userById(rels[0].userId).name : '—')) : '未分配';
+          var ownerTxt = rels.length ? (rels.length > 1 ? '多人共享' : (userById(rels[0].userId) ? userById(rels[0].userId).name : '—')) : '未分配';
           var devTxt = devById(cfg.device) ? devById(cfg.device).name : '设备未绑定';
           var runCls = cfg.runtime === 'running' ? 'ok' : (cfg.runtime === 'error' || cfg.runtime === 'unreachable' ? 'warn' : (cfg.runtime === 'unknown' ? 'unknown' : ''));
           var runTxt = runtimeText(cfg.runtime);
@@ -629,27 +622,31 @@
         refreshIcons();
       }
       function stopReasonText(cfg) {
-        if (cfg.runtime !== 'error' && cfg.runtime !== 'stopped') { return ''; }
+        if (!cfg.stopReason) { return ''; }
         if (cfg.stopReason === 'expired') { return '停止原因：账户到期，ALAS 自动停止'; }
         if (cfg.stopReason === 'permission') { return '停止原因：权限不足'; }
         if (cfg.stopReason === 'device') { return '停止原因：绑定设备失效'; }
-        return '';
+        return String(cfg.stopReason);
       }
        function renderCfgDetail() {
          if (!selectedCfgId || !cfgById(selectedCfgId)) { $('alasCfgDetailName').textContent = tr('请选择配置'); $('alasCfgDetailChips').innerHTML = ''; ['alasCfgOwner','alasCfgDevice','alasCfgDefault','alasCfgRun','alasCfgEdit','alasCfgError','alasCfgRunTask'].forEach(function (id) { $(id).textContent = '—'; }); $('alasCfgOpenAlas').href = '#'; $('alasCfgPrimaryBtn').disabled = true; return; }
         var cfg = cfgById(selectedCfgId);
         $('alasCfgDetailName').textContent = cfg.name;
         var rels = cfgRels(cfg.id);
-        var u0 = rels.length ? userById(rels[0].userId) : null;
-        var defRel = cfgDefaultCfg(cfg);
         var dev = devById(cfg.device);
-        var permRel = defRel || rels[0] || null;
-        var ownerText = rels.length ? (rels.length > 1 ? '多用户归属' : (u0 ? u0.name : '—')) : '未分配';
-        $('alasCfgOwner').textContent = ownerText;
+        function permissionSummary(key, yes, no) {
+          if (!rels.length) return '未设置';
+          var count = rels.filter(function (r) { return r[key]; }).length;
+          return count === rels.length ? yes : (count ? count + ' / ' + rels.length : no);
+        }
+        $('alasCfgOwner').textContent = rels.map(function (r) {
+          var user = userById(r.userId);
+          return user ? user.name : r.userId;
+        }).join('、') || '未分配';
         $('alasCfgDevice').textContent = dev ? dev.name : '未绑定';
-        $('alasCfgDefault').textContent = defRel ? '是' : '否';
-        $('alasCfgRun').textContent = permRel ? (permRel.run ? '允许' : '不允许') : '未设置';
-        $('alasCfgEdit').textContent = permRel ? (permRel.edit ? '允许' : '不允许') : '未设置';
+        $('alasCfgDefault').textContent = permissionSummary('def', '是', '否');
+        $('alasCfgRun').textContent = permissionSummary('run', '允许', '不允许');
+        $('alasCfgEdit').textContent = permissionSummary('edit', '允许', '不允许');
         var errText = stopReasonText(cfg);
         var errEl = $('alasCfgError');
         errEl.textContent = errText || '无错误';
@@ -660,10 +657,10 @@
         $('alasCfgDetailChips').innerHTML =
           '<span class="chip ' + runCls + '">' + runTxt + '</span>'
           + '<span class="chip ' + (cfg.inRuntime ? 'info' : 'cyan') + '">' + (cfg.inRuntime ? '已进入 Runtime' : '仅关联记录') + '</span>'
-          + (rels.length > 1 ? '<span class="chip warn">多用户归属</span>' : '');
+          + (rels.length > 1 ? '<span class="chip info">多人共享</span>' : '');
          $('alasCfgRunTask').textContent = cfg.task || '—';
         var assignBtn = $('alasCfgAssignBtn');
-        if (assignBtn) { assignBtn.hidden = rels.length > 0; }
+        if (assignBtn) { assignBtn.hidden = !cfg.inRuntime; }
         setExternalLink($('alasCfgOpenAlas'), safeExternalUrl(cfg.openUrl) || alasExternalUrl);
         var btn = $('alasCfgPrimaryBtn');
         if (cfg.runtime === 'running') {
@@ -899,10 +896,10 @@
         if (user.role === 'admin' || user.deviceIds === null) return true;
         return (user.deviceIds || []).indexOf(String(deviceId)) >= 0;
       }
-      function linkOwnershipConflict(configId, userId) {
-        return cfgRels(configId).filter(function (relation) {
-          return relation.id !== linkRelId && relation.userId !== userId;
-        })[0] || null;
+      function sharedDeviceConflict(configId, userId, deviceId) {
+        return !!deviceId && cfgRels(configId).some(function (r) {
+          return r.userId !== userId && r.device && String(r.device) !== String(deviceId);
+        });
       }
       function syncLinkForm() {
         var userId = $('alasLinkUser').value;
@@ -924,12 +921,11 @@
         }
         $('alasLinkViewNotice').hidden = !needsView;
         if (needsView) $('alasLinkViewText').textContent = user.name + ' 尚不能观看 ' + device.name + '，建议随关联一并授予。';
-        var ownershipConflict = config ? linkOwnershipConflict(config.id, userId) : null;
+        var sharedConflict = config && sharedDeviceConflict(config.id, userId, deviceId);
         var deviceConflict = !!(config && config.device && String(config.device) !== String(deviceId));
-        $('alasLinkDeviceWarn').hidden = !ownershipConflict && !deviceConflict;
-        if (ownershipConflict) {
-          var owner = userById(ownershipConflict.userId);
-          $('alasLinkDeviceWarnText').textContent = '该配置已关联给用户 ' + (owner ? owner.name : ownershipConflict.userId) + '，请先解除原关联。';
+        $('alasLinkDeviceWarn').hidden = !sharedConflict && !deviceConflict;
+        if (sharedConflict) {
+          $('alasLinkDeviceWarnText').textContent = tr('共享配置必须关联同一台设备');
         } else if (deviceConflict) {
           var occupied = devById(String(config.device));
           $('alasLinkDeviceWarnText').textContent = '该配置当前绑定到 ' + (occupied ? occupied.name : String(config.device)) + '。保存时不会静默覆盖。';
@@ -939,7 +935,7 @@
         if ($('alasLinkRun').checked) permissions.push('运行与编辑');
         if ($('alasLinkDefault').checked) permissions.push('默认配置');
         $('alasLinkPermissionSummary').textContent = permissions.length ? permissions.join(' · ') : '无操作权限';
-        $('alasLinkSaveBtn').disabled = !complete || !!ownershipConflict;
+        $('alasLinkSaveBtn').disabled = !complete || !!sharedConflict;
       }
        function openLinkDrawer(mode, relId, presetUser, presetCfg) {
         linkMode = mode;
@@ -964,7 +960,7 @@
         var userOpts = [{ value: '', label: '选择用户' }].concat(USERS.filter(function (item) {
           return item.role !== 'admin' || (mode === 'edit' && rel && item.id === rel.userId);
         }).map(function (item) { return { value: item.id, label: item.name }; }));
-        var devOpts = [{ value: '', label: '选择设备' }].concat(DEVICES.map(function (item) { return { value: item.id, label: item.name + (item.online === true ? '' : (item.online === false ? '（离线）' : '（未检查）')) }; }));
+        var devOpts = [{ value: '', label: '选择设备' }].concat(DEVICES.map(function (item) { return { value: item.id, label: item.name + (item.online === true ? '' : '（' + tr(item.connectionLabel || (item.online === false ? '离线' : '未检查')) + '）') }; }));
         var cfgOpts = [{ value: '', label: '选择 Runtime 配置' }].concat(CONFIGS.filter(function (item) { return item.inRuntime; }).map(function (item) { return { value: item.id, label: item.name + (item.task && item.task !== '—' ? ' · ' + item.task : '') }; }));
         fillSelect($('alasLinkUser'), userOpts, u ? u.id : '');
         fillSelect($('alasLinkDevice'), devOpts, (rel && rel.device) || (cfg && cfg.device) || '');
@@ -998,10 +994,8 @@
          var cfg = cfgById(cfgSel);
          if (!cfg) { toast('请选择有效的配置', 'error'); return false; }
          var cfgId = cfg.id;
-         var ownershipConflict = linkOwnershipConflict(cfgId, userId);
-         if (ownershipConflict) {
-           var owner = userById(ownershipConflict.userId);
-           toast('该配置已关联给用户 ' + (owner ? owner.name : ownershipConflict.userId) + '，请先解除原关联', 'error');
+         if (sharedDeviceConflict(cfgId, userId, device)) {
+           toast(tr('共享配置必须关联同一台设备'), 'error');
            return false;
          }
          var endpoint = linkMode === 'edit' ? 'alas.relations.update' : 'alas.relations.create';
@@ -1016,12 +1010,13 @@
            retryBody.confirmMove = true;
            var retryOptions = { method: options.method, body: retryBody };
            if (options.params) { retryOptions.params = options.params; }
-           window.ScrcpyGateApi.configured(endpoint, retryOptions).then(function () {
+           window.ScrcpyGateApi.configured(endpoint, retryOptions).then(function (result) {
              closeDrawer('alasLinkDrawer');
-             return loadOverview(false);
-           }).then(function () {
+             return loadOverview(false).then(function () { return result; });
+           }).then(function (result) {
              loading(false); close();
-             toast('配置关联已移动到新设备', 'success');
+             var issue = result.push_setup && (result.push_setup.status === 'error' || result.push_setup.reason === 'manual_config_preserved');
+             toast(issue ? '关联已移动，ALAS 推送未自动写入' : '配置关联已移动到新设备', issue ? 'info' : 'success');
              if (done) { done(); }
            }).catch(function (error) {
              loading(false);
@@ -1029,7 +1024,7 @@
              if (done) { done(error); }
            });
          }
-         window.ScrcpyGateApi.configured(endpoint, options).then(function () { closeDrawer('alasLinkDrawer'); return loadOverview(false); }).then(function () { toast('配置关联已保存', 'success'); if (done) { done(); } }).catch(function (error) {
+         window.ScrcpyGateApi.configured(endpoint, options).then(function (result) { closeDrawer('alasLinkDrawer'); return loadOverview(false).then(function () { return result; }); }).then(function (result) { var issue = result.push_setup && (result.push_setup.status === 'error' || result.push_setup.reason === 'manual_config_preserved'); toast(issue ? '关联已保存，ALAS 推送未自动写入' : '配置关联已保存', issue ? 'info' : 'success'); if (done) { done(); } }).catch(function (error) {
            var move = alasMoveConfirm(error);
            if (move) {
              confirmModal({
@@ -1062,7 +1057,11 @@
        }
        function deleteRelation(relId) {
          if (!guardService('alas.relations.delete')) { return; }
-         window.ScrcpyGateApi.configured('alas.relations.delete', { method: 'DELETE', params: { id: relId }, body: { relationId: relId } }).then(function () { return loadOverview(false); }).then(function () { toast('关联已删除', 'success'); }).catch(function (error) { toast(apiError(error), 'error'); });
+         window.ScrcpyGateApi.configured('alas.relations.delete', { method: 'DELETE', params: { id: relId }, body: { relationId: relId } }).then(function (result) { return loadOverview(false).then(function () { return result; }); }).then(function (result) {
+           var cleanup = result && result.push_cleanup;
+           var warning = cleanup && (cleanup.status === 'error' || cleanup.reason === 'manual_config_preserved');
+           toast(warning ? '关联已删除；ALAS 推送配置需检查或停用后重试' : '关联已删除', warning ? 'info' : 'success');
+         }).catch(function (error) { toast(apiError(error), 'error'); });
        }
        function checkConnection(done) {
          // 连接检查允许在服务未启用时执行(先探地址、再启用保存),只要求接口已配置。
@@ -1099,10 +1098,25 @@
       $('alasModalMask').addEventListener('click', closeModal);
       $('alasModalClose').addEventListener('click', closeModal);
       document.addEventListener('keydown', function (e) {
+        if (setup && setup.open) return;
         if (e.key === 'Escape') {
-          if (!$('alasConfirmModal').hidden) { closeModal(); }
-          closeDrawer('alasConnDrawer');
-          closeDrawer('alasLinkDrawer');
+          if (!$('alasConfirmModal').hidden) closeModal();
+          else if ($('alasLinkDrawer').classList.contains('open')) closeDrawer('alasLinkDrawer');
+          else if ($('alasConnDrawer').classList.contains('open')) closeDrawer('alasConnDrawer');
+        }
+        if (e.key === 'Tab' && $('alasConfirmModal').hidden) {
+          var dialog = $('alasLinkDrawer').classList.contains('open') ? $('alasLinkDrawer') :
+            ($('alasConnDrawer').classList.contains('open') ? $('alasConnDrawer') : null);
+          if (!dialog) return;
+          var nodes = Array.prototype.filter.call(dialog.querySelectorAll('button, input, select, textarea, [tabindex]'), function (node) {
+            return !node.disabled && !node.hidden && node.tabIndex >= 0 && node.getClientRects().length;
+          });
+          if (!nodes.length) return;
+          var first = nodes[0], last = nodes[nodes.length - 1];
+          if (!dialog.contains(document.activeElement) || (e.shiftKey ? document.activeElement === first : document.activeElement === last)) {
+            e.preventDefault();
+            (e.shiftKey ? last : first).focus();
+          }
         }
       });
 
@@ -1252,10 +1266,12 @@
       $('alasCfgRefreshState').addEventListener('click', function () {
         if (!selectedCfgId) { return; }
          if (!guardService('alas.config.status')) { return; }
-        var cfg = cfgById(selectedCfgId);
         var btn = this;
         setLoading(btn, true, '刷新中…');
-         window.ScrcpyGateApi.configured('alas.config.status', { method: 'GET', params: { id: selectedCfgId } }).then(function () { return loadOverview(false); }).then(function () { toast('状态已刷新', 'success'); }).catch(function (error) { toast(apiError(error), 'error'); }).finally(function () { setLoading(btn, false); });
+         loadOverview(false).then(function () {
+           var cfg = cfgById(selectedCfgId);
+           toast(cfg && cfg.stopReason ? cfg.stopReason : '状态已刷新', cfg && cfg.stopReason ? 'error' : 'success');
+         }).catch(function (error) { toast(apiError(error), 'error'); }).finally(function () { setLoading(btn, false); });
       });
       $('alasCfgOpenAlas').addEventListener('click', function (e) {
          if (!this.href || this.getAttribute('aria-disabled') === 'true' || this.getAttribute('href') === '#') { e.preventDefault(); toast('ALAS 页面地址尚未配置', 'error'); }
@@ -1300,7 +1316,7 @@
       function startAlasHeartbeat() {
         stopAlasHeartbeat();
         alasHeartbeatTimer = window.setInterval(function () {
-          if (document.visibilityState !== 'visible') { return; }
+          if (setup.open || document.visibilityState !== 'visible') { return; }
           if (dataState === 'loading') { return; }
           loadOverview(false, true).catch(function () {});
         }, ALAS_HEARTBEAT_MS);
@@ -1309,7 +1325,7 @@
         if (alasHeartbeatTimer) { window.clearInterval(alasHeartbeatTimer); alasHeartbeatTimer = null; }
       }
       document.addEventListener('visibilitychange', function () {
-        if (document.visibilityState === 'visible' && Date.now() - alasLastRefreshAt >= ALAS_VISIBLE_REFRESH_MIN_MS) {
+        if (alasHeartbeatTimer && !setup.open && document.visibilityState === 'visible' && Date.now() - alasLastRefreshAt >= ALAS_VISIBLE_REFRESH_MIN_MS) {
           loadOverview(false, true).catch(function () {});
         }
       });
@@ -1317,8 +1333,114 @@
       /* ===== 初始化 ===== */
        renderStats();
        renderAll();
-       loadOverview(false).catch(function () {});
-       startAlasHeartbeat();
+      var setup = $('alasSetup'), setupBusy = false, setupTicket = '', setupInitial = false;
+      var setupMessages = {
+        available: '已找到 ALAS。安装仅下载并校验 Runtime，不会启动 ALAS。',
+        stopped: 'Runtime 已安装，ALAS 尚未启动。启动后可能恢复原有任务。',
+        managed: '已检测到运行中的托管服务。确认后将使用现有凭据连接。',
+        choose: '找到以下目录。请指定需要接入的目录后重新开启助手。',
+        auth: '接口要求认证，请手动填写 Token。若已填写，请检查凭据。',
+        other: '端口已被占用，未确认 Runtime API。请检查 ALAS 启动方式。',
+        busy: '该目录已有运行实例或容器。请先检查任务和启动方式。',
+        missing: '指定目录不是完整的 ALAS 源码目录。',
+        invalid: '请检查地址、访问白名单和 Token 格式。',
+        unprotected: '接口未要求身份验证，请先启用 Token 认证。',
+        key_missing: '请先配置 ScrcpyGate 的 Token 加密密钥。',
+        configured: '已存在连接设置，未自动覆盖。请使用手动填写。',
+        absent: '未检测到默认端口上的服务。',
+        unreachable: '当前环境无法连接此地址。桥接容器内的本机指容器自身。',
+        interrupted: '助手连接中断，请检查服务状态后重新检测。',
+        unavailable: '助手未开启或确认已过期，请重新检测。',
+        failed: '操作失败。请查看宿主机助手输出和 Runtime 日志。'
+      };
+      function setupStep(step) {
+        $('setupChoices').hidden = step !== 'choose';
+        $('setupResult').hidden = step !== 'result';
+        $('setupForm').hidden = $('setupSave').hidden = step !== 'manual';
+        $('setupSkip').hidden = step !== 'choose';
+        $('setupBack').hidden = step === 'choose';
+        $('setupInstall').hidden = $('setupFill').hidden = true;
+        $('setupNotice').textContent = $('setupSecret').value = setupTicket = '';
+        if (step === 'manual') $('setupUrl').focus();
+        else if (step === 'choose' && setup.open) $('setupDetect').focus();
+      }
+      function openSetup(first) {
+        setupInitial = first;
+        $('setupSkip').textContent = tr(first ? '暂时跳过' : '关闭');
+        $('setupUrl').value = $('alasRuntimeUrl').value || '';
+        setupStep('choose');
+        setup.showModal();
+        refreshIcons();
+      }
+      function enterManagement() {
+        setup.close();
+        $('setupSecret').value = setupTicket = '';
+        loadOverview(false).catch(function () {});
+        startAlasHeartbeat();
+      }
+      function setupAction(action) {
+        if (setupBusy) return;
+        var body = { action: action };
+        if (setupTicket) body.ticket = setupTicket;
+        if (action === 'connect') {
+          body.url = $('setupUrl').value.trim();
+          body.token = $('setupSecret').value.trim();
+        }
+        setupBusy = true;
+        setup.querySelectorAll('button,input').forEach(function (el) { el.disabled = true; });
+        $('setupNotice').textContent = tr(action === 'detect' ? '正在检测本机…' : '正在处理…');
+        window.ScrcpyGateApi.configured('alas.setup', { method: 'POST', body: body }).then(function (payload) {
+          var result = unwrapData(payload);
+          if (result.state === 'skipped' || result.state === 'connected') {
+            enterManagement();
+            if (result.state === 'connected') toast('连接成功', 'success');
+            return;
+          }
+          if (action !== 'connect') {
+            setupStep('result');
+            setupTicket = result.ticket || '';
+            $('setupInstall').dataset.action = result.next || '';
+            $('setupUrl').value = result.url || '';
+            $('setupAddress').textContent = [result.url].concat(result.roots || []).filter(Boolean).join('\n');
+            $('setupGuide').hidden = !!setupTicket;
+            $('setupInstall').hidden = !setupTicket;
+            $('setupInstall').textContent = tr(result.state === 'managed' ? '确认连接' : result.state === 'stopped' ? '启动 ALAS' : '安装 Runtime');
+            $('setupFill').hidden = !!setupTicket;
+          }
+          $('setupNotice').textContent = tr(setupMessages[result.state] || setupMessages.failed);
+        }).catch(function (error) {
+          $('setupNotice').textContent = apiError(error);
+          if (setupTicket) $('setupInstall').hidden = true;
+        }).finally(function () {
+          setupBusy = false;
+          setup.querySelectorAll('button,input').forEach(function (el) { el.disabled = false; });
+        });
+      }
+      $('setupDetect').onclick = function () { setupAction('detect'); };
+      $('setupManual').onclick = $('setupFill').onclick = function () { setupStep('manual'); };
+      $('setupBack').onclick = function () { setupStep('choose'); };
+      $('setupSkip').onclick = function () { if (setupInitial) setupAction('skip'); else setup.close(); };
+      $('setupInstall').onclick = function (event) {
+        // A double click must not also confirm the following step.
+        if (event.detail > 1 || !setupTicket || !this.dataset.action) return;
+        setupAction(this.dataset.action);
+      };
+      $('setupForm').onsubmit = function (e) { e.preventDefault(); setupAction('connect'); };
+      setup.oncancel = function (e) {
+        if (setupBusy) e.preventDefault();
+        else if (setupInitial) { e.preventDefault(); enterManagement(); }
+      };
+      setup.onclose = function () { $('setupSecret').value = setupTicket = ''; };
+      $('alasSetupBtn').onclick = function () { closeDrawer('alasConnDrawer'); openSetup(false); };
+      $('alasMatchBtn').onclick = function () {
+        if (!serviceEnabled || !tokenConfigured) { toast('请先连接 ALAS', 'info'); return; }
+        if (autoBindState !== 'running') { autoBindState = 'idle'; maybeAutoBind(); }
+      };
+      window.ScrcpyGateApi.configured('alas.setup', { method: 'GET' }).then(function (payload) {
+        if (unwrapData(payload).initial) openSetup(true);
+        else enterManagement();
+      }).catch(function (error) { toast(apiError(error), 'error'); });
+
        if (window.ScrcpyGateI18n && typeof window.ScrcpyGateI18n.on === 'function') {
          window.ScrcpyGateI18n.on(function () { renderAll(); });
        }

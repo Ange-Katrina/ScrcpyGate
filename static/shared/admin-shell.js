@@ -1,6 +1,12 @@
 /* Shared navigation and account interactions for admin pages. */
 (function () {
       'use strict';
+      // Content disclosures default open on desktop. Action popovers/editors remain closed.
+      // Only initialise once: resizing and refreshes must not override a user's choice.
+      var compactSettings = window.matchMedia('(max-width:767px)').matches;
+      document.querySelectorAll('details.admin-disclosure, details.sec-disclosure:not(.ban-editor), details.geo-help').forEach(function (details) {
+        if (!details.closest('dialog') && !details.hasAttribute('data-start-closed')) details.open = !compactSettings;
+      });
       if (window.lucide) { lucide.createIcons(); }
 
       function closeAllMenus() {
@@ -29,7 +35,24 @@
       }
       try{ var adminSaved=localStorage.getItem('scrcpygate-theme'); if(adminSaved){ document.documentElement.classList.toggle('dark',adminSaved==='dark'); } }catch(e){}
       syncAdminThemeToggle();
+      try {
+        localStorage.removeItem('scrcpygate-sidebar-motion');
+        localStorage.removeItem('scrcpygate-workbench-motion');
+      } catch (e) {}
+      document.documentElement.setAttribute('data-sidebar-motion', 'on');
       var sidebar = document.getElementById('admin-sidebar');
+      var systemNav = document.querySelector('.admin-rail nav[aria-label="系统导航"]');
+      if (systemNav && !systemNav.querySelector('[href="/push"]')) {
+        var pushEnglish = String((window.ScrcpyGateConfig || {}).locale || '').toLowerCase().indexOf('en') === 0;
+        var pushLink = document.createElement('a');
+        pushLink.className = 'side-item' + (location.pathname === '/push' ? ' active' : '');
+        pushLink.href = '/push';
+        pushLink.title = pushEnglish ? 'Notifications' : '通知推送';
+        pushLink.innerHTML = '<i data-lucide="bell-ring"></i><span class="menu-text"><b>' + (pushEnglish ? 'Notifications' : '通知推送') + '</b><small>' + (pushEnglish ? 'OnePush and events' : 'OnePush 与事件') + '</small></span>';
+        if (location.pathname === '/push') pushLink.setAttribute('aria-current', 'page');
+        systemNav.appendChild(pushLink);
+        if (window.lucide) lucide.createIcons();
+      }
       var sToggle = document.getElementById('adminSidebarToggle');
       var railScrollbar = document.getElementById('admin-rail-scrollbar');
       if (sidebar) {

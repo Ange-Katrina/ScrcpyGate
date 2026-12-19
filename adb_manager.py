@@ -4,6 +4,9 @@ import platform
 import re
 import shlex
 import shutil
+
+from app.config import env_str
+from app.config_defaults import DEFAULTS
 import subprocess
 import time
 from typing import Any, Optional, Sequence, Tuple
@@ -41,7 +44,7 @@ class ADBManager:
         self.last_error_info: dict[str, Any] | None = None
 
     def _get_adb_path(self) -> str:
-        env_adb = os.environ.get("ADB_PATH", "")
+        env_adb = env_str("ADB_PATH", DEFAULTS["ADB_PATH"])
         if env_adb and os.path.isfile(env_adb):
             return env_adb
 

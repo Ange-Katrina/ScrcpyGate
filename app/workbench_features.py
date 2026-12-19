@@ -13,8 +13,8 @@
 
 * 只控制**前端可见性与可用性**（底部控制栏按钮、顶部状态条与通知中心）。
   权限判定完全不看这里：接口鉴权、控制权锁、ALAS 权限一律走原有逻辑。
-* 缺省即启用 / 缺省即当前排布。键缺失、角色缺失、取值非法、JSON 损坏都退化为默认，
-  老部署升级后工作台与之前完全一致，脏数据也不会锁死界面。
+* Defaults follow the catalog; optional Android panel actions start disabled.
+  Missing or invalid settings fall back to the recommended values.
 * 未知功能 id 会被忽略（不写入存储）。
 * 状态条按**功能块**（设备连接 / 观看端 / 剩余时长 / ALAS / 画质）各一个开关，
   不做字段级拆分。
@@ -40,9 +40,16 @@ ROLE_LABELS: dict[str, str] = {
 
 # ALAS 入口只作为一级菜单里的位置锚点参与排序，没有独立开关。
 ALAS_ANCHOR = "@alas"
+# Android navigation is a primary control group and is never placed in More.
+NAV_FEATURE_ID = "nav"
 # 旋转按钮：新加的功能 id。老布局里没有它时会被补回默认位置（见 normalize_layout），
 # 否则升级后用户会觉得「少了一个按钮」；仍然可以用它自己的开关真正关掉。
 ROTATE_FEATURE_ID = "rotate"
+# Stored catalogs distinguish newly configurable controls from explicitly omitted ones.
+LEGACY_DOCK_FEATURE_IDS = (
+    "watch", "acquire", "keyboard", "@alas", "nav", "fullscreen", "rotate", "shot", "alt_keyboard", "more"
+)
+DEVICE_ACTION_FEATURE_IDS = ("volume_up", "volume_down", "notification_panel", "settings_panel", "collapse_panels")
 
 WORKBENCH_FEATURE_GROUPS: tuple[dict[str, str], ...] = (
     {
@@ -169,16 +176,6 @@ WORKBENCH_DOCK_FEATURES: tuple[dict[str, object], ...] = (
         "level": 1,
     },
     {
-        "id": "keyboard",
-        "group": "dock",
-        "label": "键盘输入",
-        "hint": "把电脑键盘输入发送到设备（放到二级就是「键盘输入」菜单项）",
-        "icon": "keyboard",
-        "dock_group": "control",
-        "levels": [1, 2],
-        "level": 1,
-    },
-    {
         "id": ALAS_ANCHOR,
         "group": "dock",
         "label": "ALAS 入口",
@@ -190,15 +187,25 @@ WORKBENCH_DOCK_FEATURES: tuple[dict[str, object], ...] = (
         "anchor": True,
     },
     {
-        "id": "nav",
+        "id": NAV_FEATURE_ID,
         "group": "dock",
         "label": "导航键",
-        "hint": "返回 / 主页 / 多任务三个按键（放到二级会变成三个菜单项）",
+        "hint": "返回 / 主页 / 多任务三个按键，始终显示在一级控制栏",
         "icon": "arrow-left",
         "dock_group": "nav",
-        "levels": [1, 2],
+        "levels": [1],
         "level": 1,
         "parts": ["返回", "主页", "多任务"],
+    },
+    {
+        "id": "keyboard",
+        "group": "dock",
+        "label": "键盘输入",
+        "hint": "把电脑键盘输入发送到设备（放到二级就是「键盘输入」菜单项）",
+        "icon": "keyboard",
+        "dock_group": "control",
+        "levels": [1, 2],
+        "level": 1,
     },
     {
         "id": "fullscreen",
@@ -244,6 +251,89 @@ WORKBENCH_DOCK_FEATURES: tuple[dict[str, object], ...] = (
         "levels": [1, 2],
         "level": 2,
         "small_sample": "备用",
+    },
+    {
+        "id": "auto_control",
+        "group": "dock",
+        "label": "全屏后默认获取控制",
+        "hint": "控制此入口及自动获取行为；开关偏好仍由各浏览器保存",
+        "icon": "shield-check",
+        "dock_group": "control",
+        "levels": [1, 2],
+        "level": 2,
+    },
+    {
+        "id": "text_input",
+        "group": "dock",
+        "label": "文本输入",
+        "hint": "中文、表情及多行文本通过设备剪贴板粘贴；也可选择实体键盘输入方式",
+        "icon": "type",
+        "dock_group": "control",
+        "levels": [1, 2],
+        "level": 2,
+    },
+    {
+        "id": "reset_view",
+        "group": "dock",
+        "label": "恢复自动方向",
+        "hint": "清除本地旋转偏移，恢复自动横竖屏，不旋转真实设备",
+        "icon": "scan",
+        "dock_group": "view",
+        "levels": [1, 2],
+        "level": 2,
+    },
+    {
+        "id": "volume_up",
+        "group": "dock",
+        "label": "音量增加",
+        "hint": "发送设备音量增加按键，需要持有控制权",
+        "icon": "volume-2",
+        "dock_group": "device",
+        "levels": [1, 2],
+        "level": 2,
+    },
+    {
+        "id": "volume_down",
+        "group": "dock",
+        "label": "音量降低",
+        "hint": "发送设备音量降低按键，需要持有控制权",
+        "icon": "volume-1",
+        "dock_group": "device",
+        "levels": [1, 2],
+        "level": 2,
+    },
+    {
+        "id": "notification_panel",
+        "group": "dock",
+        "label": "安卓通知栏",
+        "hint": "展开安卓系统通知栏，需要持有控制权",
+        "icon": "bell-ring",
+        "dock_group": "device",
+        "levels": [1, 2],
+        "level": 2,
+        "default_enabled": False,
+    },
+    {
+        "id": "settings_panel",
+        "group": "dock",
+        "label": "快捷设置",
+        "hint": "展开安卓系统快捷设置，需要持有控制权",
+        "icon": "sliders-horizontal",
+        "dock_group": "device",
+        "levels": [1, 2],
+        "level": 2,
+        "default_enabled": False,
+    },
+    {
+        "id": "collapse_panels",
+        "group": "dock",
+        "label": "收起系统面板",
+        "hint": "收起安卓通知栏与快捷设置，需要持有控制权",
+        "icon": "chevrons-up",
+        "dock_group": "device",
+        "levels": [1, 2],
+        "level": 2,
+        "default_enabled": False,
     },
     {
         "id": "more",
@@ -324,9 +414,10 @@ def _coerce_flag(value: object, default: bool = True) -> bool:
 
 
 def default_switches() -> dict[str, dict[str, bool]]:
-    """全部启用 —— 也是「恢复默认」的目标值。"""
+    """Return recommended switches; optional Android panel actions start disabled."""
+    defaults = {str(item["id"]): bool(item.get("default_enabled", True)) for item in WORKBENCH_FEATURES}
     return {
-        role: {feature_id: True for feature_id in SWITCH_FEATURE_IDS}
+        role: {feature_id: defaults[feature_id] for feature_id in SWITCH_FEATURE_IDS}
         for role in WORKBENCH_ROLES
     }
 
@@ -358,6 +449,11 @@ def normalize_switches(raw: object, *, strict: bool = False) -> dict[str, dict[s
                     raise ValueError("workbench_feature_unknown")
                 continue
             switches[role_key][feature_key] = _coerce_flag(value)
+        # These controls used to share the navigation visibility switch.
+        submitted_keys = {str(key or "").strip() for key in values}
+        for feature_id in DEVICE_ACTION_FEATURE_IDS:
+            if feature_id not in submitted_keys and not switches[role_key]["nav"]:
+                switches[role_key][feature_id] = False
     return switches
 
 
@@ -389,6 +485,8 @@ def default_layout() -> dict[str, dict[str, list[str]]]:
         level1: list[str] = []
         level2: list[str] = []
         for item in WORKBENCH_DOCK_FEATURES:
+            if not item.get("default_enabled", True):
+                continue
             feature_id = str(item["id"])
             target = level2 if int(item.get("level") or 1) == 2 else level1
             target.append(feature_id)
@@ -432,6 +530,10 @@ def _normalize_level2(raw: object, *, strict: bool = False) -> list[str]:
                 if strict:
                     raise ValueError("workbench_layout_level_invalid")
                 continue
+            if feature_id == NAV_FEATURE_ID:
+                # Older saved layouts could put navigation in More. Ignore
+                # that placement and let normalize_layout migrate it below.
+                continue
             if feature_id not in DOCK_FEATURE_IDS:
                 if strict:
                     raise ValueError("workbench_layout_feature_unknown")
@@ -450,7 +552,7 @@ def normalize_layout(raw: object, *, strict: bool = False) -> dict[str, dict[str
     提交了某个角色 = 以它提交的两级列表为准（**不补回**缺失功能：没放进任何一级
     就是「未启用」，这正是拖到左侧未启用区的语义）；未提交的角色保持默认排布。
     锚点 ``@alas`` 必须恰好出现在一级一次（它没有开关，显隐由 ALAS 页控制）。
-    未知功能 id（例如已撤掉的 ``rotate``，见 ISSUE-156）会被静默丢弃。
+    Non-strict reads discard obsolete feature ids such as physical-screen actions.
     """
     layout = default_layout()
     if raw is None:
@@ -471,6 +573,15 @@ def normalize_layout(raw: object, *, strict: bool = False) -> dict[str, dict[str
         level2 = _normalize_level2(section.get("level2"), strict=strict)
         # 只允许出现在一个层级：一级优先（前端从一级拖到二级时会先移除）。
         level2 = [item for item in level2 if item not in level1]
+        # 导航键是一级控制栏的基础操作。旧版本允许放入二级，升级时
+        # 将其恢复到默认顺序中，避免保存布局与实际工作台不一致。
+        if NAV_FEATURE_ID not in level1:
+            defaults = default_layout()[role]["level1"]
+            following = [item for item in defaults[defaults.index(NAV_FEATURE_ID) + 1:] if item in level1]
+            if following:
+                level1.insert(level1.index(following[0]), NAV_FEATURE_ID)
+            else:
+                level1.append(NAV_FEATURE_ID)
         # 锚点（@alas / rotate）必须恰好在一级出现一次：老布局里没有它时按默认位置补回，
         # 否则升级后按钮会凭空消失。位置按「默认顺序里它后面第一个仍然存在的按钮」定，
         # 而不是绝对下标 —— 旧布局少了别的按钮时，绝对下标会把它插到末尾去。
@@ -489,21 +600,35 @@ def normalize_layout(raw: object, *, strict: bool = False) -> dict[str, dict[str
     return layout
 
 
-def layout_from(stored: object) -> dict[str, dict[str, list[str]]]:
+def layout_from(stored: object, *, stored_switches: object = None) -> dict[str, dict[str, list[str]]]:
     if isinstance(stored, (dict, list)):
-        return normalize_layout(stored)
-    text = str(stored or "").strip()
-    if not text:
-        return default_layout()
-    try:
-        parsed = json.loads(text)
-    except (TypeError, ValueError):
-        return default_layout()
-    return normalize_layout(parsed)
+        parsed = stored
+    else:
+        text = str(stored or "").strip()
+        if not text:
+            return default_layout()
+        try:
+            parsed = json.loads(text)
+        except (TypeError, ValueError):
+            return default_layout()
+    layout = normalize_layout(parsed)
+    if not isinstance(parsed, dict):
+        return layout
+    known = parsed.get("_known_dock_features")
+    if not isinstance(known, list) or not all(isinstance(item, str) for item in known):
+        known = LEGACY_DOCK_FEATURE_IDS
+    switches = switches_from(stored_switches)
+    for role in WORKBENCH_ROLES:
+        placed = set(layout[role]["level1"] + layout[role]["level2"])
+        for item in WORKBENCH_DOCK_FEATURES:
+            feature_id = str(item["id"])
+            if feature_id not in known and feature_id not in placed and switches[role].get(feature_id, True):
+                layout[role][f"level{item.get('level', 1)}"].append(feature_id)
+    return layout
 
 
-def layout_for_role(stored: object, role: object) -> dict[str, list[str]]:
-    layout = layout_from(stored)
+def layout_for_role(stored: object, role: object, *, stored_switches: object = None) -> dict[str, list[str]]:
+    layout = layout_from(stored, stored_switches=stored_switches)
     role_key = str(role or "").strip()
     if role_key not in layout:
         role_key = "user"
@@ -515,7 +640,10 @@ def serialize_switches(switches: dict[str, dict[str, bool]]) -> str:
 
 
 def serialize_layout(layout: dict[str, dict[str, list[str]]]) -> str:
-    return json.dumps(layout, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return json.dumps(
+        {**layout, "_known_dock_features": list(DOCK_FEATURE_IDS)},
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    )
 
 
 def catalog_payload() -> list[dict[str, object]]:
@@ -532,7 +660,7 @@ def snapshot_payload(stored_switches: object, stored_layout: object = None) -> d
     return {
         "ok": True,
         "features": switches_from(stored_switches),
-        "layout": layout_from(stored_layout),
+        "layout": layout_from(stored_layout, stored_switches=stored_switches),
         "defaults": default_switches(),
         "default_layout": default_layout(),
         "roles": [{"id": role, "label": ROLE_LABELS[role]} for role in WORKBENCH_ROLES],

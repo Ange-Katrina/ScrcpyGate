@@ -12,6 +12,13 @@ import ipaddress
 import uuid
 
 from .logging_config import prune_rotated_log_files, sanitize_log_text, sanitize_log_value
+from .config import env_str as _read_env_str
+from .config import env_int as _read_env_int
+from . import runtime_settings as rt
+from . import viewer_policy
+from .booleans import parse_bool_strict
+from .config import secret_value
+from .config_defaults import DEFAULTS
 from .alas_secrets import (
     AlasTokenError,
     TOKEN_KEY_ENV,
@@ -36,7 +43,7 @@ from . import (
     storage_users,
     storage_watch_history,
 )
-from .storage_types import AlasConfigOwnershipError
+from .storage_types import AlasConfigDeviceConflict as AlasConfigDeviceConflict
 
 try:
     from werkzeug.security import check_password_hash as werkzeug_check_password_hash
@@ -45,11 +52,7 @@ except Exception:  # pragma: no cover
 
 
 def _bounded_env_int(name: str, default: int, minimum: int, maximum: int) -> int:
-    try:
-        value = int(os.environ.get(name, str(default)) or default)
-    except (TypeError, ValueError, OverflowError):
-        value = default
-    return max(minimum, min(value, maximum))
+    return _read_env_int(name, default, minimum=minimum, maximum=maximum)
 
 # These explicit aliases preserve the long-standing ``app.storage`` import
 # surface while the actual connection/path owner lives in ``storage_core``.
@@ -71,10 +74,10 @@ _wal_configured = storage_core._wal_configured
 # Keep malformed environment values from crashing import and cap the work
 # factor before it reaches PBKDF2.  Stored hashes are validated separately so
 # a corrupted database cannot turn a login attempt into unbounded CPU work.
-MIN_PASSWORD_LENGTH = _bounded_env_int("MIN_PASSWORD_LENGTH", 12, 1, 256)
+MIN_PASSWORD_LENGTH = _bounded_env_int("MIN_PASSWORD_LENGTH", DEFAULTS["MIN_PASSWORD_LENGTH"], 1, 256)
 PASSWORD_PBKDF2_ITERATIONS = _bounded_env_int(
     "PASSWORD_PBKDF2_ITERATIONS",
-    310000,
+    DEFAULTS["PASSWORD_PBKDF2_ITERATIONS"],
     100000,
     2000000,
 )
@@ -89,6 +92,7 @@ ALAS_VISIBLE_UNSET = object()
 ALAS_DEVICE_UNCHANGED = object()
 SESSION_IDLE_SECONDS = 12 * 60 * 60
 SESSION_ABSOLUTE_SECONDS = 7 * 24 * 60 * 60
+REMEMBER_LOGIN_SECONDS = 30 * 24 * 60 * 60
 VIEWER_WATCH_HISTORY_DEFAULT_LIMIT = storage_watch_history.VIEWER_WATCH_HISTORY_DEFAULT_LIMIT
 VIEWER_WATCH_HISTORY_MAX_LIMIT = storage_watch_history.VIEWER_WATCH_HISTORY_MAX_LIMIT
 VIEWER_WATCH_REASON_MAX_LENGTH = storage_watch_history.VIEWER_WATCH_REASON_MAX_LENGTH
@@ -111,13 +115,18 @@ AUDIT_SCHEMA_VERSION = 2
 # ``tests/fixtures/phase7_storage_schema_manifest.json``.  Bump it whenever the
 # storage schema changes so operators can tell which generation a database is.
 SCHEMA_GENERATION = 3
-AUDIT_MAX_ROWS = _bounded_env_int("AUDIT_MAX_ROWS", 100000, 1000, 5000000)
+AUDIT_MAX_ROWS = _bounded_env_int("AUDIT_MAX_ROWS", DEFAULTS["AUDIT_MAX_ROWS"], 1000, 5000000)
 # Retention for the durable alert projection.  Only alerts that are already
 # handled or hidden are pruned — the visible unhandled ones are the operator's
 # to-do queue and must survive.
-AUDIT_ALERT_MAX_ROWS = _bounded_env_int("AUDIT_ALERT_MAX_ROWS", 20000, 100, 5000000)
+AUDIT_ALERT_MAX_ROWS = _bounded_env_int("AUDIT_ALERT_MAX_ROWS", DEFAULTS["AUDIT_ALERT_MAX_ROWS"], 100, 5000000)
 # Viewer watch history retention in days (0 = keep forever).
-VIEWER_WATCH_RETENTION_DAYS = _bounded_env_int("VIEWER_WATCH_RETENTION_DAYS", 180, 0, 3650)
+VIEWER_WATCH_RETENTION_DAYS = _bounded_env_int(
+    "VIEWER_WATCH_RETENTION_DAYS",
+    DEFAULTS["VIEWER_WATCH_RETENTION_DAYS"],
+    0,
+    3650,
+)
 # 「日志保存时长」由管理员在后台设置：固定档位（0 = 不清理，永久保留）。
 # 档位而不是任意天数，是为了让「保存多久」在界面上是明确、可预期的一组选择。
 LOG_RETENTION_DAY_OPTIONS = (0, 1, 3, 7, 15, 30)
@@ -142,27 +151,28 @@ AUDIT_LOGGER = logging.getLogger(__name__)
 SQLITE_INT_MAX = (1 << 63) - 1
 
 DEFAULT_SETTINGS = {
+    **viewer_policy.DEFAULTS,
     "video_profile": "balanced",
     # Administrator-selected ordinary projection default.  Kept separate from
     # the legacy video_profile key so old clients and saved settings continue
     # to round-trip while the resolver can repair an invalid selection.
     "video_default_preset": "balanced",
     "video_adaptive": "false",
-    "video_bit_rate": "2400000",
+    "video_bit_rate": "3000000",
     "max_size": "1280",
-    "max_fps": "24",
+    "max_fps": "30",
     "scrcpy_stream_mode": "raw",
     "scrcpy_enabled_stream_modes": "raw",
     "video_preset_smooth_video_bit_rate": "1000000",
     "video_preset_smooth_max_size": "854",
-    "video_preset_smooth_max_fps": "24",
-    "video_preset_balanced_video_bit_rate": "2400000",
+    "video_preset_smooth_max_fps": "20",
+    "video_preset_balanced_video_bit_rate": "3000000",
     "video_preset_balanced_max_size": "1280",
-    "video_preset_balanced_max_fps": "24",
+    "video_preset_balanced_max_fps": "30",
     "video_preset_sharp_video_bit_rate": "6000000",
     "video_preset_sharp_max_size": "1920",
     "video_preset_sharp_max_fps": "30",
-    "video_preset_low_latency_video_bit_rate": "1800000",
+    "video_preset_low_latency_video_bit_rate": "2000000",
     "video_preset_low_latency_max_size": "960",
     "video_preset_low_latency_max_fps": "30",
     "video_custom_profiles": "{}",
@@ -173,14 +183,13 @@ DEFAULT_SETTINGS = {
     "video_bandwidth_preset": "",
     "video_bandwidth_profile": "",
     "video_max_size_limit": "1920",
-    "video_user_custom_tuning": "false",
-    "auto_stop_time": "15",
-    "auto_stop_minutes": "15",
+    "auto_stop_time": "1",
+    "auto_stop_minutes": "1",
     "max_session_minutes": "0",
     "viewer_hidden_stop_enabled": "true",
     "viewer_hidden_stop_minutes": "5",
     "viewer_blur_stop_enabled": "false",
-    "viewer_blur_stop_minutes": "5",
+    "viewer_blur_stop_minutes": "10",
     "viewer_stop_settings_synced": "false",
     "alas_enabled": "false",
     "alas_base_url": "http://127.0.0.1:22267",
@@ -626,22 +635,38 @@ def _migrate_audit_log(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_request_id ON audit_log(request_id, id DESC)")
 
 
-def init_db() -> bool:
+def init_db(*, generated_admin: bool = False) -> bool:
     storage_core.DATA_DIR.mkdir(parents=True, exist_ok=True)
-    _remove_initial_password_file()
     # The web process and every `app.cli` command call init_db(); the lock keeps
     # two migration sequences from interleaving (SQLite only serialises single
     # statements).  Timeout/stale handling lives in storage_core.StartupLock.
     with storage_core.StartupLock():
-        return _init_db_locked()
+        return _init_db_locked(generated_admin=generated_admin)
 
 
-def _init_db_locked() -> bool:
+def _migrate_viewer_delays(conn: sqlite3.Connection) -> None:
+    # Preserve the old shared delay once, before inserting defaults for a new installation.
+    old = conn.execute(
+        "SELECT value FROM settings WHERE key IN ('auto_stop_minutes', 'auto_stop_time') "
+        "ORDER BY key LIMIT 1"
+    ).fetchone()
+    if old and not conn.execute("SELECT 1 FROM settings WHERE key='unwatched_seconds'").fetchone():
+        try:
+            delay = min(86400, max(0, int(old[0]) * 60))
+        except ValueError:
+            delay = 900
+        for key, value in {"unwatched_seconds": delay, "disconnect_seconds": delay or 5,
+                           "viewer_idle_minutes": 0, "control_idle_minutes": 0}.items():
+            conn.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (key, str(value)))
+
+
+def _init_db_locked(*, generated_admin: bool = False) -> bool:
     with db_connect() as conn:
         storage_schema.create_base_schema(conn)
         _migrate_user_alas_configs(conn)
         _migrate_audit_log(conn)
         storage_schema.ensure_compatibility_schema(conn, logger=AUDIT_LOGGER)
+        _migrate_viewer_delays(conn)
         for key, value in DEFAULT_SETTINGS.items():
             if key.startswith("geo_"):
                 continue  # Absence means env/default; explicit UI settings remain authoritative.
@@ -658,7 +683,7 @@ def _init_db_locked() -> bool:
     # Close those rows before accepting new connections so the admin history
     # never reports a permanently active session.
     finalize_open_viewer_watch_sessions()
-    admin_created = migrate_legacy_data()
+    admin_created = migrate_legacy_data(generated_admin=generated_admin)
     migrate_alas_token_storage()
     with db_connect() as conn:
         _migrate_video_quality_presets(conn)
@@ -1016,12 +1041,7 @@ def _ensure_user_alas_default(conn: sqlite3.Connection, username: str) -> None:
 
 
 def _prune_orphan_alas_bindings(conn: sqlite3.Connection) -> None:
-    """Drop ALAS bindings whose owner or device no longer exists.
-
-    新库由外键（CASCADE / SET NULL）保证，但历史库里 user_alas_configs 可能是
-    没有外键的旧表：这样的孤儿行既不出现在管理页（列表都 JOIN users），又会被
-    `config_owner` 判成占位属主 —— 该配置名从此谁都绑不上，管理员也无从处理。
-    """
+    """Remove orphan users and detach missing devices in legacy databases."""
     conn.execute("DELETE FROM user_alas_configs WHERE username NOT IN (SELECT username FROM users)")
     conn.execute(
         "UPDATE user_alas_configs SET device_id=NULL "
@@ -1046,53 +1066,20 @@ def _backfill_alas_config_keys(conn: sqlite3.Connection) -> int:
     return changed
 
 
-def _deduplicate_alas_config_owners(conn: sqlite3.Connection) -> None:
-    """Keep one deterministic owner for each config **key** (config name is case-insensitive).
-
-    保留规则：``updated_at`` 最新者胜；并列时用户名小者胜；同一用户出现两条同键行时
-    （历史库里手工写入的大小写变体）按 rowid 小者胜 —— 全部确定性，重启不会来回改。
-    """
+def _deduplicate_user_alas_bindings(conn: sqlite3.Connection) -> None:
+    """Keep the latest spelling per user, never discard another user's grant."""
     conn.execute(
         """
-        DELETE FROM user_alas_configs
-        WHERE rowid IN (
-            SELECT candidate.rowid
-            FROM user_alas_configs candidate
+        DELETE FROM user_alas_configs WHERE rowid IN (
+            SELECT candidate.rowid FROM user_alas_configs candidate
             JOIN user_alas_configs preferred
-              ON preferred.config_key = candidate.config_key
-             AND (
-                  preferred.updated_at > candidate.updated_at
-                  OR (
-                      preferred.updated_at = candidate.updated_at
-                      AND (
-                          preferred.username < candidate.username
-                          OR (preferred.username = candidate.username AND preferred.rowid < candidate.rowid)
-                      )
-                  )
-             )
+              ON preferred.username = candidate.username
+             AND preferred.config_key = candidate.config_key
+             AND (preferred.updated_at > candidate.updated_at OR
+                  (preferred.updated_at = candidate.updated_at AND preferred.rowid < candidate.rowid))
         )
         """
     )
-
-
-def _ensure_alas_config_owner_index(conn: sqlite3.Connection) -> None:
-    """Keep the one-owner-per-config index built on ``config_key``.
-
-    历史库里的同名索引建在 ``config_name`` 上（大小写敏感），列换了但名字没换，
-    所以 ``CREATE UNIQUE INDEX IF NOT EXISTS`` 不会重建它 —— 这里显式比对列。
-    """
-    name = "ux_user_alas_configs_config_owner"
-    existing = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
-        (name,),
-    ).fetchone()
-    if existing:
-        columns = [row[2] for row in conn.execute(f"PRAGMA index_info('{name}')").fetchall()]
-        if columns != ["config_key"]:
-            conn.execute(f"DROP INDEX {name}")
-            existing = None
-    if not existing:
-        conn.execute(f"CREATE UNIQUE INDEX {name} ON user_alas_configs(config_key)")
 
 
 def _migrate_user_alas_configs(conn: sqlite3.Connection) -> None:
@@ -1117,7 +1104,7 @@ def _migrate_user_alas_configs(conn: sqlite3.Connection) -> None:
             _create_user_alas_configs_table(conn, "user_alas_configs_new")
             migrated_device_id = "old.device_id" if "device_id" in column_names else "NULL"
             # 旧表可能没有 config_key（甚至没有 is_default），键在 Python 里补；
-            # 同键重复行交给下面的 _deduplicate_alas_config_owners 统一收敛。
+            # 同键重复行交给下面的 _deduplicate_user_alas_bindings 统一收敛。
             legacy_rows = conn.execute(
                 f"""
                 SELECT old.username AS username,
@@ -1160,8 +1147,9 @@ def _migrate_user_alas_configs(conn: sqlite3.Connection) -> None:
         if "config_key" not in {row[1] for row in conn.execute("PRAGMA table_info(user_alas_configs)").fetchall()}:
             conn.execute("ALTER TABLE user_alas_configs ADD COLUMN config_key TEXT NOT NULL DEFAULT ''")
         _prune_orphan_alas_bindings(conn)
+        conn.execute("DROP INDEX IF EXISTS ux_user_alas_configs_config_owner")
         _backfill_alas_config_keys(conn)
-        _deduplicate_alas_config_owners(conn)
+        _deduplicate_user_alas_bindings(conn)
         usernames = conn.execute("SELECT DISTINCT username FROM user_alas_configs ORDER BY username").fetchall()
         for row in usernames:
             _ensure_user_alas_default(conn, row["username"])
@@ -1169,7 +1157,10 @@ def _migrate_user_alas_configs(conn: sqlite3.Connection) -> None:
             "CREATE UNIQUE INDEX IF NOT EXISTS ux_user_alas_configs_one_default "
             "ON user_alas_configs(username) WHERE is_default=1"
         )
-        _ensure_alas_config_owner_index(conn)
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ux_user_alas_configs_key_username "
+            "ON user_alas_configs(config_key, username)"
+        )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_user_alas_configs_device "
             "ON user_alas_configs(device_id)"
@@ -1342,8 +1333,32 @@ def _migrate_video_quality_presets(conn: sqlite3.Connection) -> None:
 def _remove_initial_password_file() -> None:
     try:
         storage_core.INITIAL_ADMIN_PASSWORD_FILE.unlink(missing_ok=True)
-    except Exception:
-        pass
+    except OSError:
+        AUDIT_LOGGER.warning("INITIAL_ADMIN_PASSWORD_CLEANUP_FAILED")
+
+
+def cleanup_initial_password_file() -> None:
+    """Bound plaintext retention across restarts without changing the account."""
+    path = storage_core.INITIAL_ADMIN_PASSWORD_FILE
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    except OSError:
+        AUDIT_LOGGER.warning("INITIAL_ADMIN_PASSWORD_STAT_FAILED")
+        return
+    if (
+        path.is_symlink()
+        or time.time() - info.st_mtime >= 24 * 3600
+        or not _initial_password_file_enabled()
+    ):
+        _remove_initial_password_file()
+
+
+def _initial_password_file_enabled() -> bool:
+    return _read_env_str(
+        "SCRCPYGATE_ADMIN_PASSWORD_FILE", DEFAULTS["SCRCPYGATE_ADMIN_PASSWORD_FILE"]
+    ).lower() not in ("0", "false", "no", "off")
 
 
 def generate_random_password() -> str:
@@ -1353,11 +1368,9 @@ def generate_random_password() -> str:
 def _write_initial_password_file(password: str) -> bool:
     """把自动生成的初始管理员密码落盘（0600），避免"生成了却无处可取"把人锁在外面。
 
-    只写一次（O_EXCL），并且 init_db() 每次启动都会先删除该文件，因此它只在
-    「首次初始化到下一次重启」这个窗口内存在。用 SCRCPYGATE_ADMIN_PASSWORD_FILE=false
-    可以关闭。
+    Only write during bootstrap. Never refresh its lifetime on restart.
     """
-    if os.environ.get("SCRCPYGATE_ADMIN_PASSWORD_FILE", "true").strip().lower() in ("0", "false", "no", "off"):
+    if not _initial_password_file_enabled():
         return False
     path = storage_core.INITIAL_ADMIN_PASSWORD_FILE
     try:
@@ -1378,7 +1391,7 @@ def _write_initial_password_file(password: str) -> bool:
 
 def _generate_initial_password() -> str:
     _remove_initial_password_file()
-    configured = os.environ.get("INITIAL_ADMIN_PASSWORD", "").strip()
+    configured = secret_value("INITIAL_ADMIN_PASSWORD")
     if configured:
         error = validate_password(configured, "admin")
         if error:
@@ -1389,12 +1402,12 @@ def _generate_initial_password() -> str:
         AUDIT_LOGGER.warning(
             "INITIAL_ADMIN_PASSWORD_GENERATED file=%s note=%s",
             storage_core.INITIAL_ADMIN_PASSWORD_FILE,
-            "read it and change the password; the file is removed on the next start",
+            "read it and change the password; removed after password change/reset or at cleanup after 24h",
         )
     else:
         AUDIT_LOGGER.warning(
             "INITIAL_ADMIN_PASSWORD_GENERATED file=<none> note=%s",
-            "set INITIAL_ADMIN_PASSWORD or run 'python -m app.cli reset-admin' to recover access",
+            "use reset-admin with SCRCPYGATE_SHOW_GENERATED_PASSWORD=true to recover access",
         )
     return generated
 
@@ -1402,7 +1415,7 @@ def _generate_initial_password() -> str:
 def get_initial_admin_password_for_display(admin_created: bool = False) -> str:
     if not admin_created:
         return ""
-    password = os.environ.get("INITIAL_ADMIN_PASSWORD", "").strip()
+    password = _read_env_str("INITIAL_ADMIN_PASSWORD", DEFAULTS["INITIAL_ADMIN_PASSWORD"])
     if not password:
         return ""
     with db_connect() as conn:
@@ -1412,7 +1425,7 @@ def get_initial_admin_password_for_display(admin_created: bool = False) -> str:
     return password
 
 
-def migrate_legacy_data() -> bool:
+def migrate_legacy_data(*, generated_admin: bool = False) -> bool:
     admin_created = False
     try:
         env = storage_core.parse_env_file(storage_core.LEGACY_ENV_FILE)
@@ -1445,17 +1458,19 @@ def migrate_legacy_data() -> bool:
                         ),
                     )
         if conn.execute("SELECT COUNT(*) FROM users WHERE role='admin'").fetchone()[0] == 0:
+            must_change = generated_admin or not secret_value("INITIAL_ADMIN_PASSWORD")
             password = _generate_initial_password()
             existing_admin = conn.execute("SELECT username FROM users WHERE username='admin'").fetchone()
             if existing_admin:
                 conn.execute(
-                    "UPDATE users SET password_hash=?, role='admin', must_change_password=0 WHERE username='admin'",
-                    (hash_password(password),),
+                    "UPDATE users SET password_hash=?, role='admin', must_change_password=? WHERE username='admin'",
+                    (hash_password(password), int(must_change)),
                 )
+                conn.execute("DELETE FROM sessions WHERE username='admin'")
             else:
                 conn.execute(
                     "INSERT INTO users(username,password_hash,role,created_at,must_change_password) VALUES(?,?,?,?,?)",
-                    ("admin", hash_password(password), "admin", time.strftime("%Y-%m-%d %H:%M:%S"), 0),
+                    ("admin", hash_password(password), "admin", time.strftime("%Y-%m-%d %H:%M:%S"), int(must_change)),
                 )
             admin_created = True
         if env:
@@ -1635,7 +1650,7 @@ def prune_viewer_watch_history(now_ms: int | None = None) -> int:
     ``VIEWER_WATCH_RETENTION_DAYS=0`` keeps history forever.  Rows that are
     still open (``ended_at_ms IS NULL``) are never touched.
     """
-    days = int(VIEWER_WATCH_RETENTION_DAYS)
+    days = int(rt.get("VIEWER_WATCH_RETENTION_DAYS", VIEWER_WATCH_RETENTION_DAYS))
     if days <= 0:
         return 0
     current = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -1767,26 +1782,28 @@ def run_log_retention(now: float | None = None, *, force: bool = False) -> dict:
     「上次执行日期」做闸门：既不会每次维护都全表扫描，也不会因重启反复裁剪。
     """
     days = log_retention_days()
-    if days <= 0:
+    # Until explicitly configured, preserve the existing shared policy on upgrade.
+    file_days = normalize_log_retention_days(get_setting("runtime_retention_days", str(days)))
+    if days <= 0 and file_days <= 0:
         return {"log_retention": "disabled", "audit_rows": 0, "log_files": 0}
     current = time.localtime(now if now is not None else time.time())
     today = time.strftime("%Y-%m-%d", current)
     if not force and str(get_setting(LOG_RETENTION_STATE_SETTING, "") or "") == today:
         return {"log_retention": "skipped", "audit_rows": 0, "log_files": 0}
     audit_rows = prune_audit_log_by_age(days, now)
-    log_files = prune_rotated_log_files(days, now)
+    log_files = prune_rotated_log_files(file_days, now)
     set_setting(LOG_RETENTION_STATE_SETTING, today)
     if log_files:
         AUDIT_LOGGER.info(
             "RUNTIME_LOG_RETENTION_PRUNED files=%s days=%s",
             log_files,
-            days,
+            file_days,
             extra={
                 "event_name": "runtime_log.retention_pruned",
-                "event_fields": {"removed_files": log_files, "retention_days": days},
+                "event_fields": {"removed_files": log_files, "retention_days": file_days},
             },
         )
-    return {"log_retention": "pruned", "audit_rows": audit_rows, "log_files": log_files, "days": days}
+    return {"log_retention": "pruned", "audit_rows": audit_rows, "log_files": log_files, "days": days, "runtime_days": file_days}
 
 
 def normalize_access_retention_days(value: object) -> int:
@@ -1937,6 +1954,7 @@ def run_storage_maintenance() -> dict:
     The alert projection is pruned from the audit-log prune path instead: it
     only needs attention when the log itself is trimmed.
     """
+    cleanup_initial_password_file()
     result = {
         "sessions": prune_expired_sessions(),
         "watch_sessions": prune_viewer_watch_history(),
@@ -2172,6 +2190,12 @@ def get_setting(key: str, default: str = "") -> str:
 def set_setting(key: str, value: str) -> None:
     with db_connect() as conn:
         conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (key, str(value)))
+        conn.commit()
+
+
+def delete_settings(keys: tuple[str, ...]) -> None:
+    with db_connect() as conn:
+        conn.executemany("DELETE FROM settings WHERE key = ?", [(key,) for key in keys])
         conn.commit()
 
 
@@ -2456,6 +2480,7 @@ def get_settings(keys: list[str] | None = None) -> dict:
 
 
 VIEWER_STOP_SETTING_KEYS = (
+    *viewer_policy.DEFAULTS,
     "viewer_hidden_stop_enabled",
     "viewer_hidden_stop_minutes",
     "viewer_blur_stop_enabled",
@@ -2495,6 +2520,7 @@ def viewer_stop_settings(settings: dict | None = None) -> dict:
         blur_enabled = hidden_enabled
         blur_minutes = hidden_minutes
     return {
+        **viewer_policy.values(source),
         "viewer_hidden_stop_enabled": hidden_enabled,
         "viewer_hidden_stop_minutes": hidden_minutes,
         "viewer_blur_stop_enabled": blur_enabled,
@@ -2510,6 +2536,7 @@ UI_SETTING_KEYS = (
     "expiry_reminder_days",
     "stop_alas_on_expiry",
     "log_retention_days",
+    "runtime_retention_days",
     "access_log_enabled",
     "access_retention_days",
     "geo_mode",
@@ -2538,6 +2565,9 @@ def get_ui_settings() -> dict[str, object]:
         "expiry_reminder_days": _int_setting(settings, "expiry_reminder_days", 3),
         "stop_alas_on_expiry": str(settings.get("stop_alas_on_expiry") or "false").lower() in ("1", "true", "yes", "on"),
         "log_retention_days": normalize_log_retention_days(settings.get("log_retention_days")),
+        "runtime_retention_days": normalize_log_retention_days(
+            settings.get("runtime_retention_days", settings["log_retention_days"])
+        ),
         "access_log_enabled": str(settings.get("access_log_enabled") or "true").lower() in ("1", "true", "yes", "on"),
         "access_retention_days": normalize_access_retention_days(settings.get("access_retention_days")),
         "geo_mode": str(settings.get("geo_mode") or DEFAULT_SETTINGS["geo_mode"]).strip().lower(),
@@ -2654,7 +2684,7 @@ def list_users(*, include_watch_data: bool = False, watch_history_limit: int = V
             dict(row)
             for row in conn.execute(
                 "SELECT username,role,created_at,must_change_password,expires_at,enabled,alas_visible,"
-                "last_login_at,last_login_ip FROM users ORDER BY username"
+                "last_login_at,last_login_ip,password_reminder_pending,qq FROM users ORDER BY username"
             )
         ]
         current = now_ts()
@@ -2697,7 +2727,7 @@ def list_users(*, include_watch_data: bool = False, watch_history_limit: int = V
         return users
 
 
-def record_last_login(username: str, source_ip: str = "") -> None:
+def record_last_login(username: str, source_ip: str = "", *, ts: int | None = None) -> None:
     """Store the latest successful login context without retaining credentials."""
     username = str(username or "").strip()
     if not username:
@@ -2706,7 +2736,7 @@ def record_last_login(username: str, source_ip: str = "") -> None:
     with db_connect() as conn:
         conn.execute(
             "UPDATE users SET last_login_at=?, last_login_ip=? WHERE username=?",
-            (now_ts(), source_ip or None, username),
+            (now_ts() if ts is None else ts, source_ip or None, username),
         )
         conn.commit()
 
@@ -2769,6 +2799,7 @@ def upsert_user(
     must_change_password: bool | None = None,
     enabled=ENABLED_UNSET,
     alas_visible=ALAS_VISIBLE_UNSET,
+    qq=None,
 ) -> None:
     _ = video_mode  # 兼容旧调用；统一画质不再按用户保存模式。
     username = (username or "").strip()
@@ -2784,6 +2815,10 @@ def upsert_user(
         raise ValueError("invalid_username")
     if role not in ("admin", "user"):
         raise ValueError("invalid_role")
+    if qq is not None:
+        qq = str(qq).strip()
+        if qq and (not qq.isascii() or not qq.isdecimal() or not 5 <= len(qq) <= 15):
+            raise ValueError("invalid_qq")
     if password:
         error = validate_password(password, username)
         if error:
@@ -2791,8 +2826,9 @@ def upsert_user(
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         current = conn.execute(
-            "SELECT username,role,expires_at,must_change_password,enabled,alas_visible FROM users WHERE username=?", (username,)
+            "SELECT username,role,expires_at,must_change_password,enabled,alas_visible,qq FROM users WHERE username=?", (username,)
         ).fetchone()
+        normalized_qq = str(current["qq"] or "") if qq is None and current else str(qq or "")
         final_must_change_password = (
             bool(current["must_change_password"])
             if must_change_password is None and current
@@ -2829,7 +2865,7 @@ def upsert_user(
             if password:
                 conn.execute(
                     "UPDATE users SET password_hash=?, role=?, video_mode='normal', expires_at=?, "
-                    "must_change_password=?, enabled=?, alas_visible=? WHERE username=?",
+                    "must_change_password=?, enabled=?, alas_visible=?, qq=?, password_reminder_pending=1 WHERE username=?",
                     (
                         hash_password(password),
                         role,
@@ -2837,23 +2873,26 @@ def upsert_user(
                         int(final_must_change_password),
                         int(normalized_enabled),
                         int(normalized_alas_visible),
+                        normalized_qq,
                         username,
                     ),
                 )
-                conn.execute("DELETE FROM sessions WHERE username=?", (username,))
             else:
                 conn.execute(
                     "UPDATE users SET role=?, video_mode='normal', expires_at=?, must_change_password=?, enabled=?, "
-                    "alas_visible=? WHERE username=?",
+                    "alas_visible=?, qq=? WHERE username=?",
                     (
                         role,
                         normalized_expires_at,
                         int(final_must_change_password),
                         int(normalized_enabled),
                         int(normalized_alas_visible),
+                        normalized_qq,
                         username,
                     ),
                 )
+            if password or current["role"] != role:
+                conn.execute("DELETE FROM sessions WHERE username=?", (username,))
             if was_expired or will_be_expired or not normalized_enabled:
                 _revoke_user_access(conn, username)
             if current["role"] == "admin" and role != "admin":
@@ -2862,6 +2901,7 @@ def upsert_user(
                 # 以普通身份控制全部设备，因此降级即回收；重新提权后管理员本来
                 # 就全局放行，需要显式授权时会由管理员重新分配。
                 conn.execute("DELETE FROM user_devices WHERE username=?", (username,))
+                _revoke_user_access(conn, username)
         else:
             if not password:
                 raise ValueError("password_required")
@@ -2870,8 +2910,8 @@ def upsert_user(
             if role == "admin" and normalized_expires_at is None and not normalized_enabled and available_permanent_admin_count(conn) < 1:
                 raise ValueError("last_permanent_admin_required")
             conn.execute(
-                "INSERT INTO users(username,password_hash,role,created_at,must_change_password,expires_at,enabled,alas_visible) "
-                "VALUES(?,?,?,?,?,?,?,?)",
+                "INSERT INTO users(username,password_hash,role,created_at,must_change_password,expires_at,enabled,alas_visible,password_reminder_pending,qq) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (
                     username,
                     hash_password(password),
@@ -2881,9 +2921,13 @@ def upsert_user(
                     normalized_expires_at,
                     int(normalized_enabled),
                     int(normalized_alas_visible),
+                    1,
+                    normalized_qq,
                 ),
             )
         conn.commit()
+    if username == "admin" and (password or role != "admin"):
+        _remove_initial_password_file()
 
 
 def revoke_expired_access(now: int | None = None) -> set[str]:
@@ -2913,12 +2957,14 @@ def revoke_expired_access(now: int | None = None) -> set[str]:
     return usernames
 
 
-def change_user_password(username: str, current_password: str, new_password: str) -> None:
+def change_user_password(
+    username: str, new_password: str, *, confirmed_hash: str, keep_sid: str, replacement_sid: str
+) -> int:
     username = (username or "").strip()
     user = get_user(username)
     if not user:
         raise ValueError("invalid_user")
-    if not verify_password(current_password or "", user["password_hash"]):
+    if not confirmed_hash or user["password_hash"] != confirmed_hash:
         raise ValueError("current_password_invalid")
     error = validate_password(new_password or "", username)
     if error:
@@ -2926,11 +2972,34 @@ def change_user_password(username: str, current_password: str, new_password: str
     if verify_password(new_password, user["password_hash"]):
         raise ValueError("new_password_must_be_different")
     with db_connect() as conn:
-        conn.execute(
-            "UPDATE users SET password_hash=?, must_change_password=0 WHERE username=?",
-            (hash_password(new_password), username),
-        )
+        changed = conn.execute(
+            "UPDATE users SET password_hash=?, must_change_password=0, password_reminder_pending=0 "
+            "WHERE username=? AND password_hash=? AND enabled=1",
+            (hash_password(new_password), username, user["password_hash"]),
+        ).rowcount
+        if not changed:
+            raise ValueError("current_password_invalid")
+        removed = _delete_other_sessions(conn, username, keep_sid)
+        updated = conn.execute(
+            "UPDATE sessions SET sid=?, csrf_token=? WHERE sid=? AND username=? AND expires_at>?",
+            (session_token_hash(replacement_sid), secrets.token_urlsafe(24), session_token_hash(keep_sid), username, now_ts()),
+        ).rowcount
+        if not updated:
+            raise ValueError("session_expired")
         conn.commit()
+    if username == "admin":
+        _remove_initial_password_file()
+    return removed
+
+
+def set_password_reminder(username: str, pending: bool) -> bool:
+    with db_connect() as conn:
+        changed = conn.execute(
+            "UPDATE users SET password_reminder_pending=? WHERE username=?",
+            (int(pending), username),
+        ).rowcount
+        conn.commit()
+    return bool(changed)
 
 
 def delete_user(username: str) -> None:
@@ -2946,6 +3015,8 @@ def delete_user(username: str) -> None:
         conn.execute("DELETE FROM sessions WHERE username=?", (username,))
         conn.execute("DELETE FROM control_locks WHERE username=?", (username,))
         conn.commit()
+    if username == "admin":
+        _remove_initial_password_file()
 
 
 def list_devices_for_user(username: str, is_admin: bool = False) -> list[dict]:
@@ -3029,13 +3100,6 @@ def set_user_alas_restart_on_exit(username: str, enabled: bool) -> dict:
 # （早先这里还留着一份与重绑结果完全相同的副本，永远走不到，2026-09-11 审计删除）。
 
 
-# ALAS 归属判定（谁能拥有一个配置名）只有一处实现，在 app/storage_alas.py：
-# config_name_key() 负责大小写折叠，binding_row_for_config()/config_owner() 按折叠后的
-# config_key 取行，require_config_available() 既校验占用又把属主自己的行交给调用方。
-# （这里原有 _alas_config_owner/_require_alas_config_available 两份逐字重复的副本，
-# 2026-09-12 随大小写不敏感归属一起删除。）
-
-
 def upsert_user_alas_binding(
     username: str,
     config_name: str,
@@ -3055,8 +3119,7 @@ def upsert_user_alas_binding(
         try:
             if not conn.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
                 raise ValueError("invalid_username")
-            # 既校验占用，又拿到属主自己的那一行（大小写不敏感）。
-            existing = storage_alas.require_config_available(conn, username, config_name)
+            existing = storage_alas.binding_row(conn, username, config_name)
             if device_id is ALAS_DEVICE_UNCHANGED:
                 selected_device_id = existing["device_id"] if existing else None
             else:
@@ -3066,6 +3129,7 @@ def upsert_user_alas_binding(
                     (selected_device_id,),
                 ).fetchone():
                     raise ValueError("invalid_device")
+            storage_alas.check_shared_device(conn, username, config_name, selected_device_id)
             count = conn.execute("SELECT COUNT(*) FROM user_alas_configs WHERE username=?", (username,)).fetchone()[0]
             default_value = bool(existing and existing["is_default"]) if is_default is None else bool(is_default)
             if count == 0:
@@ -3085,8 +3149,8 @@ def upsert_user_alas_binding(
                 # 名字 —— 否则管理员发现自己写错大小写时无法纠正。
                 conn.execute(
                     "UPDATE user_alas_configs SET config_name=?,device_id=?,can_run=?,can_edit=?,"
-                    "is_default=?,updated_at=? WHERE config_key=?",
-                    (*values, storage_alas.config_name_key(config_name)),
+                    "is_default=?,updated_at=? WHERE username=? AND config_key=?",
+                    (*values, username, storage_alas.config_name_key(config_name)),
                 )
             else:
                 conn.execute(
@@ -3099,10 +3163,7 @@ def upsert_user_alas_binding(
                 )
             _ensure_user_alas_default(conn, username)
         except sqlite3.IntegrityError as exc:
-            owner = storage_alas.config_owner(conn, config_name)
             conn.rollback()
-            if owner is not None and owner != username:
-                raise AlasConfigOwnershipError(config_name, owner) from exc
             raise ValueError("invalid_alas_binding") from exc
         except Exception:
             conn.rollback()
@@ -3133,9 +3194,10 @@ def upsert_user_alas_binding_with_view(
             user = conn.execute("SELECT role FROM users WHERE username=?", (username,)).fetchone()
             if not user:
                 raise ValueError("invalid_username")
-            existing = storage_alas.require_config_available(conn, username, config_name)
+            existing = storage_alas.binding_row(conn, username, config_name)
             if device_id and not conn.execute("SELECT 1 FROM devices WHERE id=?", (device_id,)).fetchone():
                 raise ValueError("invalid_device")
+            storage_alas.check_shared_device(conn, username, config_name, device_id)
             if device_id and user["role"] != "admin":
                 permission = conn.execute(
                     "SELECT can_view,can_control FROM user_devices WHERE username=? AND device_id=?",
@@ -3144,12 +3206,11 @@ def upsert_user_alas_binding_with_view(
                 if not permission or not permission["can_view"]:
                     if not grant_view:
                         raise ValueError("device_view_permission_required")
-                    # 只有「由 ALAS 新建」的行才标记来源为 alas；已有的手动授权
-                    # 只补 can_view，来源保持不变。
+                    # A newly granted ALAS view must never reactivate stale control bits.
                     conn.execute(
-                        "INSERT INTO user_devices(username,device_id,can_view,can_control,source) VALUES(?,?,1,?, 'alas') "
-                        "ON CONFLICT(username,device_id) DO UPDATE SET can_view=1",
-                        (username, device_id, 1 if permission and permission["can_control"] else 0),
+                        "INSERT INTO user_devices(username,device_id,can_view,can_control,source) VALUES(?,?,1,0,'alas') "
+                        "ON CONFLICT(username,device_id) DO UPDATE SET can_view=1,can_control=0,source='alas'",
+                        (username, device_id),
                     )
             previous_device_id = str((existing["device_id"] if existing else "") or "").strip()
             count = conn.execute("SELECT COUNT(*) FROM user_alas_configs WHERE username=?", (username,)).fetchone()[0]
@@ -3171,8 +3232,8 @@ def upsert_user_alas_binding_with_view(
                 # 名字 —— 否则管理员发现自己写错大小写时无法纠正。
                 conn.execute(
                     "UPDATE user_alas_configs SET config_name=?,device_id=?,can_run=?,can_edit=?,"
-                    "is_default=?,updated_at=? WHERE config_key=?",
-                    (*values, storage_alas.config_name_key(config_name)),
+                    "is_default=?,updated_at=? WHERE username=? AND config_key=?",
+                    (*values, username, storage_alas.config_name_key(config_name)),
                 )
             else:
                 conn.execute(
@@ -3187,10 +3248,7 @@ def upsert_user_alas_binding_with_view(
             if previous_device_id and previous_device_id != str(device_id or "").strip():
                 _reclaim_alas_device_views(conn, username, [previous_device_id])
         except sqlite3.IntegrityError as exc:
-            owner = storage_alas.config_owner(conn, config_name)
             conn.rollback()
-            if owner is not None and owner != username:
-                raise AlasConfigOwnershipError(config_name, owner) from exc
             raise ValueError("invalid_alas_binding") from exc
         except Exception:
             conn.rollback()
@@ -3290,10 +3348,10 @@ def set_user_alas_config(
         try:
             if not conn.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
                 raise ValueError("invalid_username")
-            storage_alas.require_config_available(conn, username, config_name)
             device_id = (device_id or "").strip() or None
             if device_id and not conn.execute("SELECT 1 FROM devices WHERE id=?", (device_id,)).fetchone():
                 raise ValueError("invalid_device")
+            storage_alas.check_shared_device(conn, username, config_name, device_id)
             previous_device_ids = [
                 str(row["device_id"] or "")
                 for row in conn.execute(
@@ -3320,10 +3378,7 @@ def set_user_alas_config(
             )
             _reclaim_alas_device_views(conn, username, previous_device_ids)
         except sqlite3.IntegrityError as exc:
-            owner = storage_alas.config_owner(conn, config_name)
             conn.rollback()
-            if owner is not None and owner != username:
-                raise AlasConfigOwnershipError(config_name, owner) from exc
             raise ValueError("invalid_alas_binding") from exc
         except Exception:
             conn.rollback()
@@ -3419,6 +3474,8 @@ def upsert_device(device_id: str, name: str, address: str, enabled: bool = True)
             (device_id, name or address or device_id, address or device_id, 1 if enabled else 0, time.strftime("%Y-%m-%d %H:%M:%S")),
         )
         _grant_device_to_admins(conn, device_id)
+        if not enabled:
+            conn.execute("DELETE FROM control_locks WHERE device_id=?", (device_id,))
         conn.commit()
 
 
@@ -3426,6 +3483,7 @@ def delete_device(device_id: str) -> bool:
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         conn.execute("DELETE FROM control_locks WHERE device_id=?", (device_id,))
+        conn.execute("DELETE FROM settings WHERE key=?", (rt.key(device_id),))
         cursor = conn.execute("DELETE FROM devices WHERE id=?", (device_id,))
         conn.commit()
         return cursor.rowcount == 1
@@ -3436,28 +3494,40 @@ def get_device(device_id: str):
         return conn.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
 
 
+def _device_allowed(conn, username: str, device_id: str, action: str, now: int) -> bool:
+    """Read account, target and grants from the same snapshot as the protected write."""
+    if action not in ("view", "control") or not username or not device_id:
+        return False
+    row = conn.execute(
+        """
+        SELECT u.role, u.enabled, u.expires_at, ud.can_view, ud.can_control
+        FROM users u JOIN devices d ON d.id=? AND d.enabled=1
+        LEFT JOIN user_devices ud ON ud.username=u.username AND ud.device_id=d.id
+        WHERE u.username=?
+        """,
+        (device_id, username),
+    ).fetchone()
+    if not row or not user_is_active(row, now):
+        return False
+    return row["role"] == "admin" or (
+        row["can_view"] == 1 and (action == "view" or row["can_control"] == 1)
+    )
+
+
 def user_can(username: str, device_id: str, action: str) -> bool:
-    col = "can_control" if action == "control" else "can_view"
-    current = now_ts()
     with db_connect() as conn:
-        user = conn.execute("SELECT role,expires_at,enabled FROM users WHERE username=?", (username,)).fetchone()
-        if not user:
-            return False
-        if not user_is_active(user, current):
-            return False
-        if user["role"] == "admin":
-            row = conn.execute("SELECT enabled FROM devices WHERE id=?", (device_id,)).fetchone()
-            return bool(row and row["enabled"])
-        row = conn.execute(
-            f"""
-            SELECT ud.{col}
-            FROM user_devices ud
-            JOIN devices d ON d.id=ud.device_id
-            WHERE ud.username=? AND ud.device_id=? AND d.enabled=1
-            """,
-            (username, device_id),
-        ).fetchone()
-    return bool(row and row[col])
+        return _device_allowed(conn, username, device_id, action, now_ts())
+
+
+def _prune_control_grants(conn, username: str, device_id: str | None = None) -> None:
+    rows = conn.execute(
+        "SELECT device_id FROM control_locks WHERE username=? AND (? IS NULL OR device_id=?)",
+        (username, device_id, device_id),
+    ).fetchall()
+    for row in rows:
+        target = row["device_id"]
+        if not _device_allowed(conn, username, target, "control", now_ts()):
+            conn.execute("DELETE FROM control_locks WHERE username=? AND device_id=?", (username, target))
 
 
 def list_permissions() -> list[dict]:
@@ -3490,17 +3560,12 @@ def set_permission(username: str, device_id: str, can_view: bool, can_control: b
                 "INSERT OR REPLACE INTO user_devices(username,device_id,can_view,can_control,source) VALUES(?,?,?,?, 'manual')",
                 (username, device_id, 1 if can_view else 0, 1 if can_control else 0),
             )
+        _prune_control_grants(conn, username, device_id)
         conn.commit()
 
 
 def _permission_bool(value, default=False):
-    if value is None:
-        return bool(default)
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, int):
-        return value != 0
-    return str(value).strip().lower() in ("1", "true", "yes", "on")
+    return bool(default) if value is None else parse_bool_strict(value)
 
 
 def _normalize_device_permissions(conn, device_permissions: list[dict]) -> dict[str, tuple[bool, bool]]:
@@ -3544,14 +3609,14 @@ def _normalize_alas_bindings(
         if config_key in seen_configs:
             raise ValueError("duplicate_alas_binding")
         seen_configs.add(config_key)
-        if item.get("enabled") is False:
+        if not _permission_bool(item.get("enabled"), True):
             continue
-        storage_alas.require_config_available(conn, username, config_name)
         raw_device = str(item.get("device_id") or item.get("deviceId") or "").strip()
         device_id = raw_device or None
         if device_id and not conn.execute("SELECT 1 FROM devices WHERE id=?", (device_id,)).fetchone():
             raise ValueError("invalid_device")
-        can_run = _permission_bool(item.get("can_run", item.get("canRun")), True)
+        storage_alas.check_shared_device(conn, username, config_name, device_id)
+        can_run = _permission_bool(item.get("can_run", item.get("canRun")), False)
         can_edit = _permission_bool(item.get("can_edit", item.get("canEdit")), False)
         grant_view = _permission_bool(item.get("grant_view", item.get("grantView")), False)
         if device_id and role != "admin" and not normalized_devices.get(device_id, (False, False))[0]:
@@ -3598,6 +3663,12 @@ def replace_user_permissions(
             # Validate and normalize every device first so a malformed row
             # cannot leave a partially replaced permission matrix.
             normalized_devices = _normalize_device_permissions(conn, device_permissions)
+            # A round trip through the matrix must not turn an ALAS-only grant into a manual one.
+            inherited = {row[0] for row in conn.execute(
+                "SELECT device_id FROM user_devices WHERE username=? AND source='alas'", (username,)
+            )}
+            explicit_devices = {key for key, (_, control) in normalized_devices.items()
+                                if control or key not in inherited}
             normalized_alas = (
                 _normalize_alas_bindings(conn, username, str(user["role"]), alas_assignments, normalized_devices)
                 if replace_alas
@@ -3607,8 +3678,9 @@ def replace_user_permissions(
             conn.execute("DELETE FROM user_devices WHERE username=?", (username,))
             if user["role"] != "admin":
                 conn.executemany(
-                    "INSERT INTO user_devices(username,device_id,can_view,can_control) VALUES(?,?,?,?)",
-                    [(username, device_id, int(view), int(control)) for device_id, (view, control) in normalized_devices.items()],
+                    "INSERT INTO user_devices(username,device_id,can_view,can_control,source) VALUES(?,?,?,?,?)",
+                    [(username, device_id, int(view), int(control), "manual" if device_id in explicit_devices else "alas")
+                     for device_id, (view, control) in normalized_devices.items()],
                 )
             if replace_alas:
                 conn.execute("DELETE FROM user_alas_configs WHERE username=?", (username,))
@@ -3632,10 +3704,15 @@ def replace_user_permissions(
                             for config_name, device_id, can_run, can_edit, _is_default, _grant_view in normalized_alas
                         ],
                     )
+            _reclaim_alas_device_views(conn, username, list(inherited))
+            _prune_control_grants(conn, username)
+            grant_count = conn.execute(
+                "SELECT COUNT(*) FROM user_devices WHERE username=?", (username,)
+            ).fetchone()[0]
             conn.commit()
             return {
                 "username": username,
-                "device_permissions": len(normalized_devices) if user["role"] != "admin" else 0,
+                "device_permissions": grant_count,
                 "alas_assignments": len(normalized_alas) if replace_alas else len(_binding_rows(conn, username)),
                 "alas_assignments_replaced": replace_alas,
             }
@@ -3658,10 +3735,10 @@ session_token_hash = storage_core.session_token_hash
 
 # 单账户并发登录会话上限；0 = 不限制。超出的按创建时间从最旧开始淘汰，
 # 只在登录时计算一次，不产生任何每请求开销。
-MAX_SESSIONS_PER_USER = max(0, int(os.environ.get("MAX_SESSIONS_PER_USER", "5") or "5"))
+MAX_SESSIONS_PER_USER = max(0, _read_env_int("MAX_SESSIONS_PER_USER", DEFAULTS["MAX_SESSIONS_PER_USER"], minimum=0))
 
 # 会话列表里最多展示多少行（纯展示上限，避免管理员页面被大量会话拖慢）。
-SESSION_LIST_LIMIT = max(1, min(500, int(os.environ.get("SESSION_LIST_LIMIT", "200") or "200")))
+SESSION_LIST_LIMIT = _read_env_int("SESSION_LIST_LIMIT", DEFAULTS["SESSION_LIST_LIMIT"], minimum=1, maximum=500)
 
 # 会话行里记录的客户端信息长度上限（只用于展示，避免恶意头把行撑大）。
 SESSION_CLIENT_IP_MAX_LENGTH = 64
@@ -3713,11 +3790,14 @@ def _session_payload(row, effective_expires_at: int, sid: str | None = None) -> 
 
 def create_session(
     username: str,
-    ttl_seconds: int = SESSION_IDLE_SECONDS,
+    ttl_seconds: int | None = None,
     *,
+    remember: bool = False,
+    authenticated_hash: str | None = None,
     client_ip: str | None = None,
     user_agent: str | None = None,
     device_id: str | None = None,
+    previous_sid: str | None = None,
 ) -> dict:
     """Create a session with a bounded idle lifetime and a fixed absolute cap.
 
@@ -3726,21 +3806,44 @@ def create_session(
     ``MAX_SESSIONS_PER_USER`` is set, the oldest sessions beyond the cap are dropped in
     the same transaction (login-time only, no per-request cost).
     """
+    idle = rt.get("SESSION_IDLE_HOURS", 12) * 3600
+    limit = rt.get("MAX_SESSIONS_PER_USER", MAX_SESSIONS_PER_USER)
     try:
-        requested_idle_seconds = int(ttl_seconds)
+        requested_idle_seconds = idle if ttl_seconds is None else int(ttl_seconds)
     except (TypeError, ValueError, OverflowError):
-        requested_idle_seconds = SESSION_IDLE_SECONDS
-    requested_idle_seconds = max(1, min(SESSION_IDLE_SECONDS, requested_idle_seconds))
+        requested_idle_seconds = idle
+    requested_idle_seconds = max(1, min(idle, requested_idle_seconds))
     sid = secrets.token_urlsafe(32)
     csrf = secrets.token_urlsafe(24)
     ts = now_ts()
     idle_expires_at = ts + requested_idle_seconds
-    absolute_expires_at = ts + SESSION_ABSOLUTE_SECONDS
-    expires_at = min(idle_expires_at, absolute_expires_at)
+    absolute_expires_at = ts + rt.get("SESSION_MAX_DAYS", 7) * 86400
     recorded_ip = str(client_ip or "").strip()[:SESSION_CLIENT_IP_MAX_LENGTH] or None
     recorded_agent = str(user_agent or "").strip()[:SESSION_USER_AGENT_MAX_LENGTH] or None
     recorded_device = str(device_id or "").strip()[:64] or None
     with db_connect() as conn:
+        # Serialize issuance with password resets, role changes and revocations.
+        conn.execute("BEGIN IMMEDIATE")
+        account = conn.execute(
+            "SELECT role, password_hash FROM users WHERE username=? AND enabled=1", (username,)
+        ).fetchone()
+        if not account or (authenticated_hash is not None and account["password_hash"] != authenticated_hash):
+            raise ValueError("account_changed")
+        previous = conn.execute(
+            "SELECT device_id FROM sessions WHERE username=? ORDER BY created_at DESC,rowid DESC LIMIT 1",
+            (username,),
+        ).fetchone()
+        device_changed = bool(previous and previous["device_id"] and recorded_device and previous["device_id"] != recorded_device)
+        revoked = set()
+        if previous_sid:
+            old_hash = session_token_hash(previous_sid)
+            if conn.execute("DELETE FROM sessions WHERE sid=? AND username=?", (old_hash, username)).rowcount:
+                revoked.add(old_hash)
+        if remember is True and rt.get("REMEMBER_ENABLED", True):
+            days = rt.get("REMEMBER_ADMIN_DAYS", 7) if account["role"] == "admin" else rt.get("REMEMBER_USER_DAYS", 30)
+            duration = days * 86400
+            idle_expires_at = absolute_expires_at = ts + duration
+        expires_at = min(idle_expires_at, absolute_expires_at)
         cursor = conn.execute(
             """
             INSERT INTO sessions(
@@ -3770,20 +3873,23 @@ def create_session(
             conn.rollback()
             # 只有「账号不存在」或管理员显式停用会走到这里；到期账户允许登录。
             raise ValueError("account_expired_or_missing")
-        if MAX_SESSIONS_PER_USER:
+        if limit:
             # 用 rowid 而不是 sid 作为次序兜底：同一秒内登录的多个会话 created_at 相同，
             # 若按哈希排序会变成随机淘汰（实测踩到），rowid 才是真正的插入顺序。
-            conn.execute(
+            evicted = conn.execute(
                 """
                 DELETE FROM sessions
                 WHERE username=? AND rowid NOT IN (
                     SELECT rowid FROM sessions WHERE username=? ORDER BY created_at DESC, rowid DESC LIMIT ?
-                )
+                ) RETURNING sid
                 """,
-                (username, username, MAX_SESSIONS_PER_USER),
+                (username, username, limit),
             )
+            revoked.update(row["sid"] for row in evicted)
         conn.commit()
     return {
+        "revoked": revoked,
+        "device_changed": device_changed,
         "sid": sid,
         "csrf_token": csrf,
         "username": username,
@@ -3977,7 +4083,8 @@ def renew_session(sid: str | None) -> dict | None:
             conn.execute("DELETE FROM sessions WHERE sid=?", (sid_hash,))
             conn.commit()
             return None
-        next_idle_expires_at = min(current + SESSION_IDLE_SECONDS, absolute_expires_at)
+        # Never shorten a still-valid persistent session to the ordinary idle window.
+        next_idle_expires_at = min(max(idle_expires_at, current + rt.get("SESSION_IDLE_HOURS", 12) * 3600), absolute_expires_at)
         next_expires_at = min(next_idle_expires_at, absolute_expires_at)
         # last_seen_at 与续期同一条 UPDATE：不额外增加写放大。
         conn.execute(
@@ -4000,20 +4107,28 @@ def delete_session(sid: str | None) -> None:
         conn.commit()
 
 
-def delete_other_sessions(username: str, keep_sid: str | None) -> int:
-    username = (username or "").strip()
-    if not username:
-        return 0
+def delete_other_sessions(username: str, keep_sid: str) -> set[str]:
+    """Collect exactly the removed session IDs for WebSocket and ALAS revocation."""
+    keep_hash = session_token_hash(keep_sid)
     with db_connect() as conn:
-        if keep_sid:
-            cur = conn.execute(
-                "DELETE FROM sessions WHERE username=? AND sid<>?",
-                (username, session_token_hash(keep_sid)),
-            )
-        else:
-            cur = conn.execute("DELETE FROM sessions WHERE username=?", (username,))
+        conn.execute("BEGIN IMMEDIATE")
+        if not conn.execute("SELECT 1 FROM sessions WHERE username=? AND sid=? AND expires_at>?",
+                            (username, keep_hash, now_ts())).fetchone():
+            raise ValueError("session_expired")
+        removed = {row["sid"] for row in conn.execute(
+            "DELETE FROM sessions WHERE username=? AND sid<>? RETURNING sid", (username, keep_hash)
+        )}
         conn.commit()
-        return int(cur.rowcount or 0)
+    return removed
+
+
+def _delete_other_sessions(conn: sqlite3.Connection, username: str, keep_sid: str | None) -> int:
+    if keep_sid:
+        return conn.execute(
+            "DELETE FROM sessions WHERE username=? AND sid<>?",
+            (username, session_token_hash(keep_sid)),
+        ).rowcount
+    return conn.execute("DELETE FROM sessions WHERE username=?", (username,)).rowcount
 
 
 # 固定哑哈希：用户不存在时也执行一次同等代价的校验，消除登录响应时间差带来的用户名枚举。
@@ -4021,6 +4136,8 @@ _DUMMY_PASSWORD_HASH = hash_password(secrets.token_hex(16))
 
 
 def authenticate(username: str, password: str) -> dict | None:
+    if not isinstance(username, str) or not username.strip() or not isinstance(password, str) or not password:
+        return None
     user = get_user(username)
     if not user:
         verify_password(password, _DUMMY_PASSWORD_HASH)
@@ -4031,27 +4148,42 @@ def authenticate(username: str, password: str) -> dict | None:
     # 只有管理员显式停用才不允许登录。
     if not user_login_allowed(user):
         return None
+    verified = dict(user)
     if password_hash_needs_upgrade(user["password_hash"]):
+        upgraded = hash_password(password)
         with db_connect() as conn:
-            conn.execute("UPDATE users SET password_hash=? WHERE username=?", (hash_password(password), user["username"]))
+            changed = conn.execute(
+                "UPDATE users SET password_hash=? WHERE username=? AND password_hash=?",
+                (upgraded, username, user["password_hash"]),
+            ).rowcount
+            if not changed:
+                return None
             conn.commit()
-    return dict(user)
+        verified["password_hash"] = upgraded
+    return verified
 
 
-def acquire_lock(device_id: str, username: str, client_id: str, force: bool = False, ttl_seconds: int = 90) -> dict:
+def acquire_lock(
+    device_id: str, username: str, client_id: str, force: bool = False, ttl_seconds: int = 90,
+    *, only_if_free: bool = False,
+) -> dict:
     ts = now_ts()
     expires = ts + ttl_seconds
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        account = conn.execute("SELECT expires_at,enabled FROM users WHERE username=?", (username,)).fetchone()
-        if not user_is_active(account, ts):
-            conn.execute("DELETE FROM control_locks WHERE username=?", (username,))
+        if not _device_allowed(conn, username, device_id, "control", ts):
+            conn.execute("DELETE FROM control_locks WHERE device_id=? AND username=?", (device_id, username))
             conn.commit()
-            return {"ok": False, "owner": "", "expires_at": 0, "error": "account_disabled" if account and "enabled" in account.keys() and not bool(account["enabled"]) else "account_expired"}
+            return {"ok": False, "owner": "", "expires_at": 0, "error": "device_denied"}
         current = conn.execute("SELECT * FROM control_locks WHERE device_id=?", (device_id,)).fetchone()
         if current and current["expires_at"] < ts:
             conn.execute("DELETE FROM control_locks WHERE device_id=?", (device_id,))
             current = None
+
+        # Check inside BEGIN IMMEDIATE so a late auto-request cannot displace a newer owner.
+        if current and only_if_free:
+            conn.commit()
+            return {"ok": False, "owner": current["username"], "expires_at": current["expires_at"]}
 
         if current and not force:
             same_user = current["username"] == username
@@ -4078,9 +4210,8 @@ def renew_lock(device_id: str, username: str, client_id: str, ttl_seconds: int =
     expires = ts + ttl_seconds
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        account = conn.execute("SELECT expires_at,enabled FROM users WHERE username=?", (username,)).fetchone()
-        if not user_is_active(account, ts):
-            conn.execute("DELETE FROM control_locks WHERE username=?", (username,))
+        if not _device_allowed(conn, username, device_id, "control", ts):
+            conn.execute("DELETE FROM control_locks WHERE device_id=? AND username=?", (device_id, username))
             conn.commit()
             return False
         row = conn.execute("SELECT * FROM control_locks WHERE device_id=?", (device_id,)).fetchone()
@@ -4231,22 +4362,34 @@ def resolve_audit_alert(event_id: str, handled_by: str) -> dict | None:
 def query_audit_events(
     *,
     before_id: int | None = None,
+    keyword: str = "",
+    category: str = "",
+    with_total: bool = False,
     actor: str = "",
     action: str = "",
     outcome: str = "",
     severity: str = "",
     request_id: str = "",
+    device_id: str = "",
+    source_ip: str = "",
+    target: str = "",
     from_ts: int | None = None,
     to_ts: int | None = None,
     limit: int = 100,
 ) -> dict:
     return storage_audit.query_audit_events(
         before_id=before_id,
+        keyword=keyword,
+        category=category,
+        with_total=with_total,
         actor=actor,
         action=action,
         outcome=outcome,
         severity=severity,
         request_id=request_id,
+        device_id=device_id,
+        source_ip=source_ip,
+        target=target,
         from_ts=from_ts,
         to_ts=to_ts,
         limit=limit,
@@ -4255,6 +4398,10 @@ def query_audit_events(
         clean_name=_audit_clean_name,
         sqlite_int=_audit_sqlite_int,
     )
+
+
+def audit_facets() -> dict:
+    return storage_audit.audit_facets(connect=db_connect)
 
 
 def get_audit_event(audit_id: int | str) -> dict | None:

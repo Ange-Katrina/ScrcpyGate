@@ -17,7 +17,9 @@ from fastapi import FastAPI
 
 from . import security, storage
 from . import alas_visibility
-from .access_log import AccessLogWriter, QUEUE_MAX as ACCESS_QUEUE_MAX
+from . import runtime_settings as rt
+from .config_defaults import DEFAULTS
+from .access_log import AccessLogWriter
 from . import access_gate, geo_access, geo_updater
 from .account_access import account_expiration_monitor
 from .adb_monitor import adb_monitor
@@ -26,6 +28,8 @@ from .logging_config import log_event
 from .mirror_manager import manager
 from .mirror_runtime import VIEWER_DISCONNECT_GRACE
 from .services.alas_expiry_guard import stop_expired_user_alas
+from .services.alas_health_guard import health_check_loop
+from .services.push_service import push_loop
 
 
 log = logging.getLogger("webscrcpy.main")
@@ -38,10 +42,17 @@ ALAS_STATUS_CACHE_MAX_ENTRIES = 256
 class RuntimeState:
     """Mutable resources owned by one FastAPI application instance."""
 
+    viewer_policy_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    viewer_policy_snapshot: dict | None = None
+    viewer_policy_expires: float = 0.0
     audit_dispatcher: AuditDispatcher | None = None
     access_writer: AccessLogWriter | None = None
     mirror_autostop_task: asyncio.Task | None = None
     account_expiration_task: asyncio.Task | None = None
+    push_task: asyncio.Task | None = None
+    alas_health_task: asyncio.Task | None = None
+    alas_health_status: dict[str, str] = field(default_factory=dict)
+    alas_health_last_result: dict[str, Any] = field(default_factory=dict)
     alas_status_cache: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = field(default_factory=dict)
     alas_status_cache_ttl: int = ALAS_STATUS_CACHE_TTL_SECONDS
     alas_status_cache_max_entries: int = ALAS_STATUS_CACHE_MAX_ENTRIES
@@ -89,6 +100,20 @@ def _bounded_minutes(raw: Any, default: int, maximum: int) -> int:
     return max(0, min(value, maximum))
 
 
+async def connection_policy(connection: _AppConnection) -> dict:
+    """Coalesce simultaneous grid/control policy reads without caching per-user data."""
+    runtime = runtime_for(connection)
+    loop = asyncio.get_running_loop()
+    async with runtime.viewer_policy_lock:
+        if runtime.viewer_policy_snapshot is None or loop.time() >= runtime.viewer_policy_expires:
+            settings = await asyncio.to_thread(storage.get_settings, [*storage.VIEWER_STOP_SETTING_KEYS, "max_session_minutes"])
+            policy = storage.viewer_stop_settings(settings)
+            policy["max_session_minutes"] = _bounded_minutes(settings.get("max_session_minutes"), default=0, maximum=10080)
+            runtime.viewer_policy_snapshot = policy
+            runtime.viewer_policy_expires = loop.time() + 1
+        return runtime.viewer_policy_snapshot
+
+
 def auto_stop_minutes() -> int:
     missing = object()
     raw = storage.get_setting("auto_stop_minutes", missing)
@@ -103,15 +128,11 @@ def max_session_minutes() -> int:
     return _bounded_minutes(raw, default=0, maximum=10080)
 
 
-def disconnect_stop_delay_seconds() -> float:
-    """How long an unwatched session may keep running after its last viewer leaves.
-
-    ``auto_stop_minutes`` owns this window, matching the admin copy and the
-    idle sweep in :func:`mirror_autostop_loop`.  A zero setting keeps only the
-    short reconnect grace so an abandoned stream is still cleaned up.
-    """
-    minutes = auto_stop_minutes()
-    return float(minutes * 60) if minutes > 0 else VIEWER_DISCONNECT_GRACE
+def disconnect_stop_delay_seconds(abnormal: bool = False) -> float:
+    policy = storage.viewer_stop_settings()
+    if abnormal:
+        return policy["disconnect_seconds"]
+    return policy["unwatched_seconds"] or rt.get("MIRROR_VIEWER_DISCONNECT_GRACE", VIEWER_DISCONNECT_GRACE)
 
 
 async def mirror_autostop_loop() -> None:
@@ -141,13 +162,13 @@ async def mirror_autostop_loop() -> None:
             )
 
     while True:
-        await asyncio.sleep(10)
+        await asyncio.sleep(5)
         try:
-            minutes = auto_stop_minutes()
-            stopped = [] if minutes <= 0 else await manager.stop_idle_sessions(minutes * 60)
+            seconds = await asyncio.to_thread(disconnect_stop_delay_seconds)
+            stopped = await manager.stop_idle_sessions(seconds)
             for device_id in stopped:
-                await record_autostop_audit(device_id, {"idle_minutes": minutes})
-            session_limit = max_session_minutes()
+                await record_autostop_audit(device_id, {"idle_seconds": seconds})
+            session_limit = await asyncio.to_thread(max_session_minutes)
             if session_limit > 0:
                 expired = await manager.stop_expired_sessions(session_limit * 60)
                 for device_id in expired:
@@ -238,24 +259,33 @@ async def lifespan(app: FastAPI):
     autostop_loop = overrides.get("mirror_autostop_loop", mirror_autostop_loop)
     expiration_monitor = overrides.get("account_expiration_monitor", account_expiration_monitor)
     revoke_expired = overrides.get("revoke_expired_access_with_audit", revoke_expired_access_with_audit)
+    alas_health_loop_factory = overrides.get("alas_health_loop", health_check_loop)
     log.info("APP_STARTUP")
+    from .deployment import prepare
+    prepare()
     storage.init_db()
+    rt.install_saved(storage.get_setting(rt.KEY))
+    from .logging_config import setup_logging
+    setup_logging()
     # 登录保护：读取管理后台保存的安全机制配置（未设置项回落环境变量默认值）。
     security.refresh_login_guard_config()
-    # 登录保护：失败计数与 IP 封禁镜像到 SQLite（重启/发版不清零）。
-    security.enable_login_guard_persistence()
     # ALAS 嵌入：普通用户可见性规则由后台配置，启动时水合成内存快照（逐帧策略读取它）。
     alas_visibility.load_visibility_rules()
     dispatcher = dispatcher_factory(
         persist_audit_event_checked,
-        maxsize=security.env_int("AUDIT_QUEUE_SIZE", 512, 16, 65536),
+        maxsize=security.env_int("AUDIT_QUEUE_SIZE", DEFAULTS["AUDIT_QUEUE_SIZE"], 16, 65536),
     )
     state.audit_dispatcher = dispatcher
     access_writer_factory = overrides.get("AccessLogWriter", AccessLogWriter)
     access_writer = access_writer_factory(
         persist_access_batch_checked,
         on_drops=persist_access_drops,
-        maxsize=security.env_int("ACCESS_LOG_QUEUE_SIZE", ACCESS_QUEUE_MAX, 64, 65536),
+        maxsize=security.env_int(
+            "ACCESS_LOG_QUEUE_SIZE",
+            DEFAULTS["ACCESS_LOG_QUEUE_SIZE"],
+            64,
+            65536,
+        ),
     )
     state.access_writer = access_writer
     # 地域限制（GEO）：把求值器注册进网关，并让访问记录能带上国家码/库版本。
@@ -296,18 +326,27 @@ async def lifespan(app: FastAPI):
         state.account_expiration_task = asyncio.create_task(
             expiration_monitor(revoke_expired, maintenance=_run_storage_maintenance)
         )
+        state.push_task = asyncio.create_task(push_loop())
+        state.alas_health_task = asyncio.create_task(alas_health_loop_factory(state))
+        # 登录保护：失败计数与 IP 封禁镜像到 SQLite（重启/发版不清零）。
+        security.enable_login_guard_persistence()
         yield
     except BaseException as exc:
         primary_error = exc
         raise
     finally:
         log.info("APP_SHUTDOWN")
+        await asyncio.to_thread(security.stop_login_guard_persistence)
         tasks = (
             ("mirror_autostop", state.mirror_autostop_task),
             ("account_expiration", state.account_expiration_task),
+            ("push", state.push_task),
+            ("alas_health", state.alas_health_task),
         )
         state.mirror_autostop_task = None
         state.account_expiration_task = None
+        state.push_task = None
+        state.alas_health_task = None
         for component, task in tasks:
             if task is None:
                 continue
