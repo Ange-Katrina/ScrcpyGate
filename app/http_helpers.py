@@ -156,13 +156,17 @@ async def _read_request_body_limited(request: Request, limit: int = API_REQUEST_
         raise HTTPException(status_code=408, detail=REQUEST_BODY_IDLE_TIMEOUT_DETAIL) from exc
 
 
+def _reject_json_constant(_value: str):
+    raise ValueError("Non-finite numbers are not JSON")
+
+
 async def parse_body(request: Request) -> dict:
     body = await _read_request_body_limited(request)
-    ctype = request.headers.get("content-type", "")
-    if "application/json" in ctype:
+    ctype = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if ctype == "application/json" or (ctype.startswith("application/") and ctype.endswith("+json")):
         try:
-            payload = json.loads(body)
-        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError, TypeError) as exc:
+            payload = json.loads(body, parse_constant=_reject_json_constant)
+        except (ValueError, RecursionError) as exc:
             raise HTTPException(
                 status_code=400,
                 detail=i18n.translate("server.error.invalid_json"),

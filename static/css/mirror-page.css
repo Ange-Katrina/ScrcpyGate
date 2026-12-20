@@ -2044,7 +2044,8 @@
     .app .topnav .sg-lang-wrap:hover { background:var(--c-hover); }
     .app .topnav .sg-lang-select { font-family:inherit; font-size:12.5px; }
 
-#offline-retry[hidden], #offline-manage[hidden], #mirror-video-route[hidden] { display:none; }
+#offline-retry[hidden], #offline-manage[hidden], #mirror-video-route[hidden], #mirror-uplink-warning[hidden] { display:none; }
+#mirror-uplink-warning { color:var(--c-danger); font-weight:600; white-space:nowrap; }
 #mirror-video-route { font-size:11px; white-space:nowrap; color:inherit; opacity:.85; }
 .conn-actions :is(#offline-manage,#offline-pick) { min-height:38px; text-decoration:none; }
 @media(max-width:767px) { .conn-actions :is(#offline-manage,#offline-pick) { min-height:44px; } }

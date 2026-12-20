@@ -19,6 +19,7 @@ from . import viewer_policy
 from .booleans import parse_bool_strict
 from .config import secret_value
 from .config_defaults import DEFAULTS
+from .device_labels import DEFAULT_DEVICE_LABEL
 from .alas_secrets import (
     AlasTokenError,
     TOKEN_KEY_ENV,
@@ -908,7 +909,7 @@ def _clear_legacy_alas_token_safely() -> bool:
         return False
 
 
-def clear_alas_token() -> dict[str, object]:
+def clear_alas_token(*, settings: dict[str, str] | None = None) -> dict[str, object]:
     """Clear the stored ALAS token (recovery path when its encryption key is lost).
 
     Returns a redacted summary so the CLI can report what happened without ever
@@ -917,6 +918,8 @@ def clear_alas_token() -> dict[str, object]:
     with db_connect() as conn:
         row = conn.execute("SELECT value FROM settings WHERE key='alas_token'").fetchone()
         previous = str(row["value"] or "") if row else ""
+        if settings:
+            conn.executemany("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", settings.items())
         conn.execute("UPDATE settings SET value='' WHERE key='alas_token'")
         conn.execute("DELETE FROM settings WHERE key=?", (LEGACY_ALAS_TOKEN_PENDING_SETTING,))
         conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?, 'true')", (LEGACY_ENV_MIGRATED_SETTING,))
@@ -1538,7 +1541,7 @@ def migrate_legacy_data(*, generated_admin: bool = False) -> bool:
                 devices = []
                 fixed = env.get("FIXED_DEVICE", "").strip()
                 if fixed:
-                    devices.append((fixed, fixed, fixed))
+                    devices.append((fixed, DEFAULT_DEVICE_LABEL, fixed))
                 raw_devices = env.get("ADB_DEVICES", "")
                 if raw_devices:
                     try:
@@ -1557,7 +1560,7 @@ def migrate_legacy_data(*, generated_admin: bool = False) -> bool:
                     seen.add(device_id)
                     conn.execute(
                         "INSERT OR IGNORE INTO devices(id,name,address,enabled,created_at) VALUES(?,?,?,?,?)",
-                        (device_id, name or device_id, address, 1, time.strftime("%Y-%m-%d %H:%M:%S")),
+                        (device_id, name or DEFAULT_DEVICE_LABEL, address, 1, time.strftime("%Y-%m-%d %H:%M:%S")),
                     )
                 admins = [row["username"] for row in conn.execute("SELECT username FROM users WHERE role='admin'")]
                 users = [row["username"] for row in conn.execute("SELECT username FROM users")]
@@ -2452,14 +2455,22 @@ def public_device_id(device_id: str) -> str:
     return f"dev_{digest}"
 
 
+_PUBLIC_DEVICE_REF = re.compile(r"dev_[0-9a-f]{18}", re.ASCII)
+
+
 def resolve_device_ref(device_ref: str) -> str | None:
-    """Resolve an internal or opaque public ID with one device-list query."""
+    """Resolve indexed internal IDs first; scan only for plausible public IDs."""
     ref = (device_ref or "").strip()
     if not ref:
         return None
-    devices = list_all_devices()
-    if any(str(device["id"]) == ref for device in devices):
-        return ref
+    with db_connect() as conn:
+        row = conn.execute("SELECT id FROM devices WHERE id=?", (ref,)).fetchone()
+        if row:
+            # Older configurations can have arbitrary internal IDs.
+            return row["id"]
+        if not _PUBLIC_DEVICE_REF.fullmatch(ref):
+            return None
+        devices = conn.execute("SELECT id FROM devices").fetchall()
     for device in devices:
         if hmac.compare_digest(public_device_id(device["id"]), ref):
             return device["id"]
@@ -3439,7 +3450,7 @@ def create_device(name: str, address: str, enabled: bool = True) -> str:
             try:
                 conn.execute(
                     "INSERT INTO devices(id,name,address,enabled,created_at) VALUES(?,?,?,?,?)",
-                    (device_id, name or address or device_id, address, 1 if enabled else 0, created_at),
+                    (device_id, str(name or "").strip() or DEFAULT_DEVICE_LABEL, address, 1 if enabled else 0, created_at),
                 )
             except sqlite3.IntegrityError:
                 continue
@@ -3455,7 +3466,7 @@ def update_device(device_id: str, name: str, address: str, enabled: bool = True)
     with db_connect() as conn:
         cursor = conn.execute(
             "UPDATE devices SET name=?, address=?, enabled=? WHERE id=?",
-            (name or address or device_id, address, 1 if enabled else 0, device_id),
+            (str(name or "").strip() or DEFAULT_DEVICE_LABEL, address, 1 if enabled else 0, device_id),
         )
         conn.commit()
         return cursor.rowcount == 1
@@ -3471,7 +3482,8 @@ def upsert_device(device_id: str, name: str, address: str, enabled: bool = True)
                 address=excluded.address,
                 enabled=excluded.enabled
             """,
-            (device_id, name or address or device_id, address or device_id, 1 if enabled else 0, time.strftime("%Y-%m-%d %H:%M:%S")),
+            (device_id, str(name or "").strip() or DEFAULT_DEVICE_LABEL, address or device_id,
+             1 if enabled else 0, time.strftime("%Y-%m-%d %H:%M:%S")),
         )
         _grant_device_to_admins(conn, device_id)
         if not enabled:
@@ -4257,6 +4269,24 @@ def release_lock(device_id: str, username: str, force: bool = False, client_id: 
     return True
 
 
+def active_control_owner(device_id: str) -> tuple[str, str] | None:
+    """Read the current, permitted lease without renewing or cleaning up a lock."""
+    with readonly_db_connect() as conn:
+        # This optional read must not stall rate decisions behind a busy database.
+        conn.execute("PRAGMA busy_timeout=100")
+        conn.execute("BEGIN")
+        ts = now_ts()
+        row = conn.execute(
+            "SELECT username, client_id FROM control_locks WHERE device_id=? AND expires_at>=?",
+            (device_id, ts),
+        ).fetchone()
+        if row and row["client_id"] not in (None, "", "http") and _device_allowed(
+            conn, row["username"], device_id, "control", ts,
+        ):
+            return row["username"], row["client_id"]
+    return None
+
+
 def get_lock(device_id: str) -> dict | None:
     ts = now_ts()
     with db_connect() as conn:
@@ -4316,16 +4346,28 @@ def get_user_alas_config(username: str, device_id: str | None = None) -> dict | 
     )
 
 
-def list_user_alas_bindings(username: str | None = None, device_id: str | None = None) -> list[dict]:
+def list_user_alas_bindings(
+    username: str | None = None, device_id: str | None = None, *, public_labels: bool = False,
+) -> list[dict]:
     return storage_alas.list_user_alas_bindings(
         username,
         device_id,
         connect=db_connect,
+        public_labels=public_labels,
     )
 
 
 def list_user_alas_configs() -> list[dict]:
     return storage_alas.list_user_alas_configs(connect=db_connect)
+
+
+def alas_expiry_stop_allowed(
+    username: str, config_name: str, runtime_name: str, *, expected_access: tuple[bool, int | None] | None = None,
+) -> bool:
+    return storage_alas.expiry_stop_allowed(
+        username, config_name, runtime_name, now=now_ts(), connect=readonly_db_connect,
+        expected_access=expected_access,
+    )
 
 
 # Audit projections and read queries are owned by ``storage_audit``.  Keep

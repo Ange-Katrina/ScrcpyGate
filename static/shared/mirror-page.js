@@ -102,10 +102,60 @@ document.addEventListener('DOMContentLoaded',function(){
         toastTimer=setTimeout(function(){ toast.classList.remove('show'); },2600);
       }
       var moreMenuReturnFocus=null;
-      // 画质胶囊:配置值(qualityMetaBase)与客户端实测码率(measuredMbps)分开维护,
-      // 这样切换设备或打开画质面板时都能保留实时读数。
+      // 服务端报告的目标与本端接收/解码/显示样本不混用。
       var qualityMetaBase='—';
+      var qualityTargetMbps=null;
+      var videoStats=null;
       var encoderText='';
+      var uplinkBudget=null;
+      var uplinkBudgetObservedUs=0;
+      var uplinkBudgetEpoch='';
+      var retiredBudgetEpochs=[];
+      function setUplinkBudget(budget,observedUs,epoch,handshake){
+        var at=Number.isSafeInteger(observedUs)&&observedUs>0?observedUs:0;
+        var scope=at&&typeof epoch==='string'?epoch:'';
+        // Video hello, queued presence messages and cached device lists may
+        // arrive out of order. A new gateway process is accepted only on a
+        // live authenticated socket handshake, never from cached HTTP.
+        if(uplinkBudgetEpoch&&scope!==uplinkBudgetEpoch){
+          if(!scope||!handshake||retiredBudgetEpochs.indexOf(scope)>=0) return false;
+          retiredBudgetEpochs.push(uplinkBudgetEpoch);
+          if(retiredBudgetEpochs.length>4) retiredBudgetEpochs.shift();
+          uplinkBudgetObservedUs=0;
+        }
+        if(uplinkBudgetObservedUs&&at<=uplinkBudgetObservedUs) return false;
+        uplinkBudget=budget||null;
+        uplinkBudgetObservedUs=at;
+        uplinkBudgetEpoch=scope;
+        return true;
+      }
+      function uplinkBudgetDetails(budget,showViewers){
+        if(!budget) return '';
+        var lines=[tr('设备有效视频预算')+' · '+(budget.effective_bps/1000000)+' Mbps'];
+        if(showViewers!==false) lines.push(tr('在线观看端')+' · '+budget.active_viewers);
+        lines.push(
+          tr('单端最低视频目标')+' · '+(budget.minimum_bps/1000000)+' Mbps',
+          tr('最低目标下可支撑的观看端')+' · '+budget.max_viewers_at_minimum,
+          tr('按目标码率估算，不代表实际流量或硬限速')
+        );
+        return lines.join('\n');
+      }
+      function renderUplinkBudget(live){
+        var warning=document.getElementById('mirror-uplink-warning');
+        var enabled=workbenchFeatureEnabled('status')&&workbenchFeatureEnabled('status_quality');
+        var showViewers=workbenchFeatureEnabled('status_viewers');
+        var budget=live&&enabled?uplinkBudget:null;
+        var detail=uplinkBudgetDetails(budget,showViewers);
+        if(warning){
+          var insufficient=!!budget&&budget.insufficient===true;
+          var label=insufficient?tr('上行预算不足'):'';
+          if(insufficient&&showViewers) label+=' · '+budget.active_viewers+'/'+budget.max_viewers_at_minimum;
+          if(warning.textContent!==label) warning.textContent=label;
+          warning.hidden=!insufficient;
+          warning.title=insufficient?detail:'';
+        }
+        return detail;
+      }
       function encoderSummary(quality){
         var e=quality&&quality.encoder;
         if(!e) return '';
@@ -122,67 +172,97 @@ document.addEventListener('DOMContentLoaded',function(){
         if(e.max_size) lines.push(tr('长边上限')+' '+e.max_size+' px'+(e.max_fps?' · ≤'+e.max_fps+' fps':''));
         return '\n'+lines.join('\n');
       }
-      var measuredMbps=0;
-      var videoAverage=null;
       function rateText(mbps){
         return mbps>0&&mbps<0.05?'<0.1':mbps.toFixed(1);
       }
-      function averageText(){
-        if(!videoAverage) return '';
-        return '\n'+tr('接收均值')+' ('+videoAverage.seconds.toFixed(1)+' s) · '
-          +videoAverage.fps.toFixed(1)+' fps · '+rateText(videoAverage.mbps)+' Mbps';
+      function metric(value,unit,digits){
+        if(!Number.isFinite(value)) return '—';
+        return (digits===undefined?String(Math.round(value)):value.toFixed(digits))+(unit?' '+unit:'');
       }
-      // 实测码率只在「投屏中」展示：投屏期间**始终**保留这一格（低到 0.0 也不隐藏），
-      // 停止投屏才收起。以前 measuredMbps<=0 就把整格去掉，结果读数在低位时
-      // 一会出现一会消失，状态条宽度跟着跳。
-      var rateShown=false;
-      function renderVideoRoute(){
+      function renderVideoRoute(state){
         var route=document.getElementById('mirror-video-route');
-        var state=window.ScrcpyGateV2 && window.ScrcpyGateV2.state;
-        if(!route)return;
+        if(!route) return '';
         route.hidden=watchState!=='playing'||!state||!(state.rtcActive||state.rawV2Transport);
         route.textContent=route.hidden?'':state.rtcActive?'WebRTC':state.rtcFallback?tr('WebSocket · 已回退'):'WebSocket';
-        route.title=route.hidden?'':state.rtcActive?'WebRTC':state.rawV2Transport;
+        return route.textContent;
       }
-      document.addEventListener('scrcpygate:videoroute',renderVideoRoute);
       function renderQualityMeta(){
-        renderVideoRoute();
         var el=document.getElementById('mirror-quality-meta');
-        if(!el) return;
-        var hasBase=!!qualityMetaBase&&qualityMetaBase!=='—';
-        if(!rateShown){ el.textContent=qualityMetaBase; el.removeAttribute('title'); return; }
-        // 配置码率/实测码率:实测值单独着色;移动端省略单位,避免状态栏尾部被挤出可视区。
-        var compact=window.matchMedia&&window.matchMedia('(max-width:767px)').matches;
-        var adapter=window.ScrcpyGateV2;
-        var video=adapter&&adapter.state&&adapter.state.videoEl;
-        var decoded=watchState==='playing'&&video&&video.readyState>=2&&video.videoWidth&&video.videoHeight
-          ? video.videoWidth+'×'+video.videoHeight : '';
-        var label=qualityMetaBase;
-        if(decoded&&hasBase) {
-          var separator=label.indexOf(' · ');
-          if(separator>=0) label=Math.min(video.videoWidth,video.videoHeight)+'p'+label.slice(separator);
+        var fps=document.getElementById('mirror-fps');
+        var pill=document.getElementById('pill-quality');
+        var state=window.ScrcpyGateV2&&window.ScrcpyGateV2.state;
+        var route=renderVideoRoute(state);
+        var live=streamLive();
+        var budgetDetail=renderUplinkBudget(live);
+        if(!el||!fps) return;
+        fps.hidden=!live;
+        if(!live){
+          el.textContent=qualityMetaBase;
+          fps.textContent='—';
+          fps.removeAttribute('title');
+          el.removeAttribute('title');
+          if(pill) pill.removeAttribute('title');
+          return;
         }
-        el.textContent=hasBase?label+' / ':'';
-        el.title=(hasBase?tr('目标码率 / 接收码率'):tr('接收码率'))+
-          (decoded?'\n'+tr('实际解码尺寸')+' '+decoded:'')+encoderText+averageText();
-        var rate=document.createElement('span');
-        rate.className='pill-rate';
-        rate.textContent=videoAverage?rateText(measuredMbps)+(compact&&hasBase?'':' Mbps'):'—';
-        el.appendChild(rate);
+        var current=state&&(state.rtcActive?'webrtc':state.rawV2Transport);
+        var stats=videoStats&&videoStats.transport===current?videoStats:null;
+        var m=stats&&stats.sample||{};
+        var video=state&&state.videoFrameReady&&state.videoEl;
+        var decoded=video&&video.readyState>=2&&video.videoWidth&&video.videoHeight
+          ?video.videoWidth+'×'+video.videoHeight:'';
+        var label=qualityMetaBase==='—'?'':qualityMetaBase;
+        if(decoded){
+          var separator=label.indexOf(' · ');
+          label=Math.min(video.videoWidth,video.videoHeight)+'p'+(separator>=0?label.slice(separator):'');
+        }
+        var compact=window.matchMedia&&window.matchMedia('(max-width:767px)').matches;
+        el.textContent=label?label+' / ':'';
+        var receive=document.createElement('span');
+        receive.className='pill-rate';
+        receive.textContent=Number.isFinite(m.receivedMbps)
+          ?rateText(m.receivedMbps)+(compact&&label?'':' Mbps'):'—';
+        el.appendChild(receive);
+        // Keep the historical Raw reception number; WebRTC leads with decoded
+        // FPS, with the independent display/receive measurements in the tooltip.
+        var showDecoded=current==='webrtc'&&Number.isFinite(m.decodedFps);
+        var headline=showDecoded?m.decodedFps:m.receivedFps;
+        fps.textContent=Number.isFinite(headline)?Math.round(headline)+' fps':'— fps';
+        var target=stats&&Number.isFinite(stats.targetMbps)?stats.targetMbps:qualityTargetMbps;
+        var detail=[
+          tr('目标码率 / 接收码率')+' · '+(Number.isFinite(target)?rateText(target)+' Mbps':'—')+' / '+
+            (Number.isFinite(m.receivedMbps)?rateText(m.receivedMbps)+' Mbps':'—'),
+          tr('目标为服务端最近报告值'),
+          tr('实际解码尺寸')+' · '+(decoded||'—'),
+          tr('接收帧率')+' · '+metric(m.receivedFps,'fps',1),
+          tr('解码帧率')+' · '+metric(m.decodedFps,'fps',1),
+          tr('显示帧率')+' · '+metric(m.presentedFps,'fps',1),
+          tr('媒体往返时延')+' (RTT) · '+metric(m.rttMs,'ms'),
+          tr('浏览器丢帧')+' · '+metric(m.browserDropped)
+        ];
+        if(route) detail.unshift(route+(current&&current!=='webrtc'?' ('+current+')':''));
+        if(current==='webrtc'){
+          detail.push(tr('WebRTC 丢帧')+' · '+metric(m.rtcDropped));
+          detail.push(tr('RTP 丢包')+' · '+metric(m.rtpPacketsLost));
+        }
+        if(Number.isFinite(m.seconds)) detail.push(tr('采样间隔')+' · '+metric(m.seconds,'s',1));
+        if(!stats||!stats.sample) detail.push(tr(stats&&stats.status==='unavailable'?'视频统计不可用':'等待视频统计'));
+        if(m.average) detail.push(tr('接收均值')+' ('+m.average.seconds.toFixed(1)+' s) · '+
+          m.average.fps.toFixed(1)+' fps · '+rateText(m.average.mbps)+' Mbps');
+        if(budgetDetail) detail.push(budgetDetail);
+        el.title=detail.join('\n')+encoderText;
+        fps.title=tr(showDecoded?'实测解码帧率；静止画面会自动降低帧率，不代表卡顿':
+          '实测接收帧率；静止画面会自动降低帧率，不代表卡顿')+'\n'+el.title;
+        if(pill) pill.title=el.title;
       }
-      /* 实测帧率：紧挨分辨率显示（用户要求「分辨率旁边增加帧数」）。
-         投屏中始终占位（0 也显示），停止后收起；明显掉帧时变色。 */
-      var measuredFps=0;
-      var fpsShown=false;
-      function renderQualityFps(){
-        var el=document.getElementById('mirror-fps');
-        if(!el) return;
-        if(!fpsShown){ el.hidden=true; el.textContent='—'; el.classList.remove('is-low'); return; }
-        el.hidden=false;
-        el.textContent=videoAverage?Math.round(measuredFps)+' fps':'— fps';
-        el.title=tr('实测接收帧率；静止画面会自动降低帧率，不代表卡顿')+averageText();
-        el.classList.remove('is-low');
-      }
+      document.addEventListener('scrcpygate:videoroute',renderQualityMeta);
+      document.addEventListener('scrcpygate:mirror-budget',function(event){
+        var detail=event&&event.detail||{};
+        if(!selectedDevice||!streamLive()) return;
+        var id=String(selectedDevice.id);
+        if(!detail.budgets&&String(detail.deviceId||'')!==id) return;
+        var sample=detail.budgets&&detail.budgets[id]||detail;
+        if(setUplinkBudget(sample.budget,sample.observedUs,sample.epoch,detail.handshake)) renderQualityMeta();
+      });
       function closeMoreMenu(restoreFocus){
         var pop=document.getElementById('cb-pop');
         var btn=document.getElementById('cb-more-btn');
@@ -656,6 +736,7 @@ document.addEventListener('DOMContentLoaded',function(){
           document.getElementById('mirror-quality-name').textContent=d.quality && d.quality.name || '未加载';
           encoderText=encoderSummary(d.quality);
           qualityMetaBase=d.quality && d.quality.meta || '—';
+          qualityTargetMbps=d.quality?d.quality.targetMbps:null;
           renderQualityMeta();
           controlState=deviceControlState(d);
           controlOwner=controlState==='self'?currentMirrorUsername():String(d.controller||'');
@@ -683,12 +764,15 @@ document.addEventListener('DOMContentLoaded',function(){
         document.getElementById('mirror-viewers').textContent='—';
         document.getElementById('mirror-quality-name').textContent=tr('未加载');
         qualityMetaBase='—';
+        qualityTargetMbps=null;
         setWatchState('idle');
         renderQualityMeta();
         apOnDeviceChange();
       }
       function loadMirrorDevices(options){
         options=options || {};
+        var budgetDevice=selectedDevice&&selectedDevice.id;
+        var budgetWatch=watchRequestGeneration;
         return window.ScrcpyGateApi.configured('devices.list',{query:{permission:'watch'},cache:options.fresh?false:undefined}).then(function(payload){
           var previousId=selectedDevice && selectedDevice.id;
           var nextItems=listPayload(payload).map(normalizeMirrorDevice).filter(function(d){return d.id;});
@@ -724,6 +808,15 @@ document.addEventListener('DOMContentLoaded',function(){
               requestedDeviceRef='';
               clearRequestedDeviceRef();
             }
+          }
+          // Reuse the existing catalog refresh, even if presence is offline.
+          // Its observed version prevents a delayed or cached older response
+          // from undoing a newer live event.
+          if(!deviceListStale&&selectedDevice&&selectedDevice.id===budgetDevice&&streamLive()&&
+              budgetWatch===watchRequestGeneration){
+            var quality=selectedDevice.quality;
+            if(setUplinkBudget(quality&&quality.encoder&&quality.encoder.auto_budget,
+                quality&&quality.autoBudgetObservedUs,quality&&quality.autoBudgetEpoch)) renderQualityMeta();
           }
           // 列表签名未变化时 selectDevice/renderDeviceList 不会执行，这里补一次视图同步。
           syncViewSwitch();
@@ -878,13 +971,15 @@ document.addEventListener('DOMContentLoaded',function(){
           keyboardOn=false;
           if(controlState==='self'){ controlState='unknown'; controlOwner=''; }
         }
-        rateShown=live;
-        if(!live){ encoderText=''; measuredMbps=0; measuredFps=0; videoAverage=null; }
-        renderQualityMeta();
-        if(live!==fpsShown){
-          fpsShown=live;
-          renderQualityFps();
+        if(!live){
+          encoderText='';
+          uplinkBudget=null;
+          uplinkBudgetObservedUs=0;
+          uplinkBudgetEpoch='';
+          retiredBudgetEpochs=[];
         }
+        if(!watching) videoStats=null;
+        renderQualityMeta();
         if(watching){
           setFullscreenQuality(fullscreenActive,!fullscreenActive);
         }
@@ -1286,7 +1381,7 @@ document.addEventListener('DOMContentLoaded',function(){
           else if(name==='scrcpygate:videoopen'){ if(watchState==='connecting'||watchState==='resuming') setWatchState('websocket'); }
           else if(name==='scrcpygate:videohello'){ if(watchState==='websocket'||watchState==='connecting') setWatchState('hello'); syncVideoOrientation(); }
           else if(name==='scrcpygate:videokeyframe'){ if(watchState==='hello'||watchState==='websocket'||watchState==='resuming') setWatchState('keyframe'); }
-          else if(name==='scrcpygate:videoplaying'){ if(watchState==='keyframe'||watchState==='hello'||watchState==='websocket'||watchState==='resuming') setWatchState('playing'); syncVideoOrientation(); renderControl(); autoAcquireControlOnWatch(); autoAcquireControlOnFullscreen(); }
+          else if(name==='scrcpygate:videoplaying'){ if(watchState==='keyframe'||watchState==='hello'||watchState==='websocket'||watchState==='resuming') setWatchState('playing'); else renderQualityMeta(); syncVideoOrientation(); renderControl(); autoAcquireControlOnWatch(); autoAcquireControlOnFullscreen(); }
           else if(name==='scrcpygate:videofailed'){ if(watchState!=='idle'&&watchState!=='fail') setWatchState('fail'); }
         });
       });
@@ -1294,23 +1389,19 @@ document.addEventListener('DOMContentLoaded',function(){
         var detail=event&&event.detail||{};
         if(!selectedDevice||String(detail.deviceId||'')!==String(selectedDevice.id)||!streamLive()) return;
         encoderText=encoderSummary(detail);
+        setUplinkBudget(detail.encoder&&detail.encoder.auto_budget,detail.autoBudgetObservedUs,
+          detail.autoBudgetEpoch,detail.budgetHandshake);
         if(detail.meta) qualityMetaBase=String(detail.meta);
+        qualityTargetMbps=detail.targetMbps;
         var nameEl=document.getElementById('mirror-quality-name');
         if(nameEl&&detail.name) nameEl.textContent=String(detail.name);
         renderQualityMeta();
       });
-      document.addEventListener('scrcpygate:videorate',function(event){
+      document.addEventListener('scrcpygate:videostats',function(event){
         var detail=event&&event.detail||{};
-        videoAverage=detail.average||null;
-        measuredMbps=Math.max(0,Number(detail.mbps)||0);
-        if(!rateShown&&streamLive()){ rateShown=true; }
+        if(!selectedDevice||String(detail.deviceId||'')!==String(selectedDevice.id)||!streamLive()) return;
+        videoStats=detail;
         renderQualityMeta();
-      });
-      document.addEventListener('scrcpygate:videofps',function(event){
-        var detail=event&&event.detail||{};
-        measuredFps=Math.max(0,Number(detail.fps)||0);
-        if(!fpsShown&&streamLive()){ fpsShown=true; }
-        renderQualityFps();
       });
       var resumeButton=document.getElementById('viewer-resume');
       document.addEventListener('scrcpygate:viewer-countdown',function(event){
@@ -3483,7 +3574,7 @@ document.addEventListener('DOMContentLoaded',function(){
         status_viewers:['mirror-viewers-label','mirror-viewers-block'],
         status_control:['mirror-control-label','ctrl-state'],
         status_alas:['mirror-alas-label','mirror-alas-dot','mirror-alas-status'],
-        status_quality:['mirror-quality-label','mirror-quality-name','mirror-fps','mirror-quality-meta','mirror-video-route'],
+        status_quality:['mirror-quality-label','mirror-quality-name','mirror-fps','mirror-quality-meta','mirror-video-route','mirror-uplink-warning'],
         notifications:['notify-btn','notify-pop']
       };
       // 画面上的「开始观看」不属于控制栏，仍随 watch 开关一起隐藏。
@@ -3495,10 +3586,10 @@ document.addEventListener('DOMContentLoaded',function(){
         ['pill-viewers',['mirror-viewers-label','mirror-viewers-block']],
         ['pill-control',['mirror-control-label','ctrl-state']],
         ['mirror-alas-status-block',['mirror-alas-label','mirror-alas-dot','mirror-alas-status']],
-        ['pill-quality',['mirror-quality-label','mirror-quality-name','mirror-fps','mirror-quality-meta','mirror-video-route']]
+        ['pill-quality',['mirror-quality-label','mirror-quality-name','mirror-fps','mirror-quality-meta','mirror-video-route','mirror-uplink-warning']]
       ];
       var workbenchFeatures={};
-      function workbenchFeatureEnabled(id){ return workbenchFeatures[id]!==false; }
+      function workbenchFeatureEnabled(id){ return !workbenchFeatures||workbenchFeatures[id]!==false; }
       function dockButtonVisible(el){
         if(!el||el.hidden) return false;
         var node=el;
@@ -3910,10 +4001,7 @@ document.addEventListener('DOMContentLoaded',function(){
         return minutes?minutes+'分'+seconds+'秒':seconds+'秒';
       }
       /* 把当前实时缓冲归档。mode: local / multi / participant。没有内容就不归档。 */
-      function tlArchiveCurrent(mode,reason){
-        var api=timelineApi();
-        var rawApiRef=rawApi();
-        var payload=(api&&typeof api.json==='function')?api.json():null;
+      function tlArchiveCurrent(mode,reason,payload){
         if(!payload) return null;
         var entries=payload.entries||[];
         var rawEntries=(payload.raw&&payload.raw.entries)||[];
@@ -3928,10 +4016,14 @@ document.addEventListener('DOMContentLoaded',function(){
         }
         var rawTrimmed=rawEntries.length-keptRaw.length;
         payload.raw=Object.assign({},payload.raw||{},{entries:keptRaw,stats:Object.assign({},(payload.raw&&payload.raw.stats)||{},{total:keptRaw.length,stored:keptRaw.length,trimmed:rawTrimmed})});
+        // The retained local archive must not share nested live buffer objects.
+        try{ payload=JSON.parse(JSON.stringify(payload)); }catch(e){ return null; }
         var ended=Date.now();
         var started=recordStartedAt||Number(payload.stats&&payload.stats.since)||ended;
         var duration=Number(payload.stats&&payload.stats.duration_ms)||(ended-started);
-        var deviceName=(selectedDevice&&selectedDevice.name)||String(payload.device_id||'')||'未知设备';
+        var selectedId=selectedDevice&&String(selectedDevice.id||selectedDevice.device_id||'');
+        var deviceName=(selectedId&&selectedId===payload.device_id&&selectedDevice.name)
+          ||String(payload.device_id||'')||'未知设备';
         var name=tlArchiveModeLabel(mode)+' · '+deviceName+' · '+tlArchiveStamp(new Date(ended));
         var item={
           id:'rec-'+ended+'-'+Math.random().toString(16).slice(2,6),
@@ -3940,6 +4032,7 @@ document.addEventListener('DOMContentLoaded',function(){
           reason:String(reason||'stopped'),
           device:deviceName,
           device_id:String(payload.device_id||''),
+          record_session:String(payload.record_session||''),
           started_at:started,
           ended_at:ended,
           duration_ms:duration,
@@ -3954,9 +4047,11 @@ document.addEventListener('DOMContentLoaded',function(){
         return item;
       }
       /* 记录结束：先归档，再清空实时缓冲（这就是「自动清理旧记录」）。 */
-      function tlArchiveAndClearLive(mode,reason){
-        var item=tlArchiveCurrent(mode,reason);
+      function tlArchiveAndClearLive(mode,reason,scope){
         var api=timelineApi();
+        var payload=(api&&typeof api.json==='function')?api.json():null;
+        if(!payload||(scope&&(payload.device_id!==scope.device_id||payload.record_session!==scope.session))) return null;
+        var item=tlArchiveCurrent(mode,reason,payload);
         if(api&&typeof api.clear==='function') api.clear();
         var rawApiRef=rawApi();
         if(rawApiRef&&typeof rawApiRef.clear==='function') rawApiRef.clear();
@@ -4017,7 +4112,10 @@ document.addEventListener('DOMContentLoaded',function(){
           info.appendChild(stats);
           var actions=document.createElement('div');
           actions.className='tl-arch-actions';
-          [['copy','复制'],['export','导出'],['view','查看'],['delete','删除']].forEach(function(pair){
+          var buttons=[['copy','复制'],['export','导出'],['view','查看']];
+          if(tlArchiveBundleScope(item)) buttons.push(['bundle','导出本次汇总']);
+          buttons.push(['delete','删除']);
+          buttons.forEach(function(pair){
             var btn=document.createElement('button');
             btn.type='button';
             btn.className='tl-arch-btn'+(pair[0]==='delete'?' danger':'');
@@ -4052,6 +4150,10 @@ document.addEventListener('DOMContentLoaded',function(){
         if(act==='copy') tlArchiveCopyItem(id);
         else if(act==='export') tlArchiveExportItem(id);
         else if(act==='view') tlArchiveOpen(id);
+        else if(act==='bundle'){
+          var item=tlArchiveFind(id), scope=tlArchiveBundleScope(item);
+          if(scope) tlBundleExport(scope,item.payload);
+        }
         else if(act==='delete') tlArchiveDeleteItem(id);
       }
       function tlArchiveFind(id){
@@ -4059,12 +4161,18 @@ document.addEventListener('DOMContentLoaded',function(){
         for(var i=0;i<tlArchive.length;i++){ if(tlArchive[i].id===target) return tlArchive[i]; }
         return null;
       }
+      function tlArchiveBundleScope(item){
+        if(!item||item.mode!=='multi'||!item.device_id||!item.record_session||!item.payload
+            ||item.payload.device_id!==item.device_id||item.payload.record_session!==item.record_session) return null;
+        return {device_id:item.device_id,session:item.record_session};
+      }
       function tlArchiveText(item){
         var p=(item&&item.payload)||{};
         var lines=[];
         lines.push('ScrcpyGate 投屏记录（旧记录）');
         lines.push('名称: '+String(item.name||''));
         lines.push('方式: '+tlArchiveModeLabel(item.mode)+'  设备: '+String(p.device_id||'')+'  通道: '+String(p.transport||''));
+        if(item.mode!=='local') lines.push('会话: '+(item.record_session||'旧记录未标注'));
         lines.push('时间: '+tlArchiveStamp(new Date(Number(item.ended_at)||Date.now()))+'  时长: '+tlArchiveDurationText(item.duration_ms));
         var stats=p.stats||{};
         lines.push('事件: '+Number(stats.total||0)+'  警告: '+Number(stats.warn||0)+'  错误: '+Number(stats.error||0));
@@ -4193,6 +4301,10 @@ document.addEventListener('DOMContentLoaded',function(){
         return api&&typeof api.state==='function'?api.state():null;
       }
       // 参与者（普通用户）在邀请/参与期间也能打开面板看自己那份记录。
+      function recordNoticeMatchesView(detail){
+        var s=recordState();
+        return !!(s&&detail&&s.device_id===detail.device_id&&s.scope_session===detail.session);
+      }
       function recordParticipantActive(){
         var s=recordState();
         return !!(s&&(s.armed||s.invite));
@@ -4206,7 +4318,10 @@ document.addEventListener('DOMContentLoaded',function(){
       // 宫格观看端：记录通知来自宫格自己的 WebSocket，适配器状态里没有会话／没有
       // is_initiator，这里留一份只读影子，让面板与悬浮窗在宫格模式下也能显示「参与中」。
       var gridRecord={session:null,clientId:''};
-      function recordSession(){ var s=recordState(); return (s&&s.session)||gridRecord.session; }
+      function recordSession(){
+        var s=recordState(), session=(s&&s.session)||gridRecord.session;
+        return localRecord.active&&session&&session.stopped?null:session;
+      }
       function recordIsInitiator(){ var s=recordState(); return !!(s&&s.is_initiator); }
       function recordIsParticipant(){
         var s=recordState();
@@ -4242,10 +4357,11 @@ document.addEventListener('DOMContentLoaded',function(){
       }
       function startLocalRecord(){
         if(!localRecord.active){
+          var api=timelineApi();
+          if(!api||typeof api.startLocal!=='function'||!api.startLocal()) return false;
           localRecord.active=true;
           localRecord.startedAt=Date.now();
           recordStartedAt=localRecord.startedAt;
-          var api=timelineApi();
           // 纯前端的会话边界，直接在时间线上留一条，便于事后对照。
           if(api&&typeof api.push==='function'){
             api.push('record_start','info','开始仅本端投屏记录',{scope:'local'});
@@ -4257,6 +4373,7 @@ document.addEventListener('DOMContentLoaded',function(){
         recordMode='local';
         tlRenderSession();
         tlRenderFloat();
+        return true;
       }
       function stopLocalRecord(){
         if(!localRecord.active) return;
@@ -4266,6 +4383,7 @@ document.addEventListener('DOMContentLoaded',function(){
           api.push('record_stop','info','停止仅本端投屏记录',{scope:'local'});
         }
         rawState('record_stop',{mode:'local',duration_ms:Date.now()-(localRecord.startedAt||Date.now())});
+        if(api&&typeof api.stopLocal==='function') api.stopLocal();
         // 结束即归档：这次记录进「旧记录」卡片，实时缓冲清空（自动清理）。
         tlArchiveAndClearLive('local','stopped');
         tlRenderSession();
@@ -4412,9 +4530,11 @@ document.addEventListener('DOMContentLoaded',function(){
         var inviteClientId=String((invite&&invite.client_id)||'');
         closeRecordInvite();
         if(!api||typeof api.respond!=='function'||!sessionId) return;
-        api.respond(sessionId,accept,inviteClientId).then(function(){
-          showToast(accept?'已参与记录，管理员停止后会收到你这份记录':'已拒绝参与记录');
-          if(accept) recordMode='multi';
+        api.respond(sessionId,accept,inviteClientId).then(function(result){
+          var closed=accept&&result&&result.capture_closed;
+          showToast(closed?'这次记录已停止，本端没有继续采集'
+            :accept?'已参与记录，管理员停止后会收到你这份记录':'已拒绝参与记录');
+          if(accept&&!closed) recordMode='multi';
           tlRenderSession();
           tlRenderFloat();
         }).catch(function(error){
@@ -4570,18 +4690,19 @@ document.addEventListener('DOMContentLoaded',function(){
           tlRenderSession();
           return;
         }
+        var stopping=recordSession(), original=recordState();
+        if(!stopping||!original) return;
+        var scope={device_id:original.device_id,session:stopping.session};
         var btn=document.getElementById('tl-stop');
         if(btn) btn.disabled=true;
         api.stop().then(function(){
+          if(!recordNoticeMatchesView(scope)||localRecord.active) return;
           showToast('已停止记录，正在等各参与端上传');
-          tlRenderSession();
-          tlRenderFloat();
-          // 发起端**不会**收到 record_stopped 通知（服务端只通知参与端），所以这里自己收尾：
-          // 归档成旧记录并清空实时缓冲（用户要求「结束记录后自动清理旧记录」）。
-          tlArchiveAndClearLive('multi','stopped');
+          tlArchiveAndClearLive('multi','stopped',scope);
           tlRenderSession();
           tlRenderFloat();
         }).catch(function(error){
+          if(!recordNoticeMatchesView(scope)||localRecord.active) return;
           showToast('停止失败：'+apiErrorText(error));
           tlRenderSession();
         });
@@ -4623,11 +4744,13 @@ document.addEventListener('DOMContentLoaded',function(){
           fallback();
         }
       }
-      function tlBundleExport(){
+      function tlBundleExport(scope,archivedLocal){
         var api=recordApi();
         if(!api||typeof api.bundleJson!=='function') return;
         try{
-          var blob=new Blob([JSON.stringify(api.bundleJson(),null,2)],{type:'application/json'});
+          if(!scope||!scope.device_id||!scope.session) scope=null;
+          var bundle=api.bundleJson(scope,archivedLocal);
+          var blob=new Blob([JSON.stringify(bundle,null,2)],{type:'application/json'});
           var url=URL.createObjectURL(blob);
           var link=document.createElement('a');
           var stamp=new Date().toISOString().replace(/[:.]/g,'-');
@@ -4637,7 +4760,7 @@ document.addEventListener('DOMContentLoaded',function(){
           link.click();
           document.body.removeChild(link);
           window.setTimeout(function(){ URL.revokeObjectURL(url); },4000);
-          showToast('已导出多端汇总 JSON');
+          showToast(scope&&!bundle.remote.length?'已导出本端记录；此标签页未保留这次的参与端记录':'已导出多端汇总 JSON');
         }catch(err){
           showToast('导出失败：'+(err&&err.message?err.message:'未知错误'));
         }
@@ -4672,7 +4795,7 @@ document.addEventListener('DOMContentLoaded',function(){
         var localBtn=document.getElementById('tl-mode-local');
         if(localBtn) localBtn.addEventListener('click',function(){
           closeRecordModeDialog();
-          startLocalRecord();
+          if(!startLocalRecord()) return;
           tlOpen();
           showToast('仅记录本端；需要多端协同时可在面板里重新选择记录方式');
         });
@@ -4771,7 +4894,9 @@ document.addEventListener('DOMContentLoaded',function(){
         document.addEventListener('scrcpygate:record-responded',function(){ tlRenderSession(); });
         document.addEventListener('scrcpygate:record-started',function(){ tlRenderSession(); });
         document.addEventListener('scrcpygate:record-participants',function(){ tlRenderSession(); });
-        document.addEventListener('scrcpygate:record-bundle',function(){ tlRenderSession(); });
+        document.addEventListener('scrcpygate:record-bundle',function(e){
+          if(recordNoticeMatchesView(e&&e.detail)) tlRenderSession();
+        });
         // 服务端在握手后对齐会话（晚到者补邀请、发起端刷新页面后拿回主导权）。
         document.addEventListener('scrcpygate:record-session',function(e){
           var detail=e&&e.detail||{};
@@ -4789,11 +4914,21 @@ document.addEventListener('DOMContentLoaded',function(){
           tlRenderSession();
           tlRenderFloat();
         });
-        // 宫格观看端的上传请求：适配器的单画面通道会自己上传，这里只处理宫格转发的。
+        // Archive the participant's cutoff before the network reply. The adapter
+        // has already detached the immutable upload and no longer collects.
         document.addEventListener('scrcpygate:record-upload-request',function(e){
           var detail=e&&e.detail||{};
           var api=recordApi();
-          if(!detail.grid||!api||typeof api.upload!=='function') return;
+          if(!detail.grid){
+            if(detail.capture_ended&&!localRecord.active){
+              closeRecordInvite();
+              tlArchiveAndClearLive('participant','stopped');
+            }
+            tlRenderSession();
+            tlRenderFloat();
+            return;
+          }
+          if(!api||typeof api.upload!=='function') return;
           var clientId=String(detail.client_id||'');
           if(!clientId) return;
           api.upload(detail.session,clientId).then(function(){
@@ -4810,8 +4945,7 @@ document.addEventListener('DOMContentLoaded',function(){
           var detail=e&&e.detail||{};
           if(detail.grid&&gridRecord.session) gridRecord.session.stopped=true;
           closeRecordInvite();
-          // 记录结束：自动归档成旧记录卡片，并清空实时缓冲（用户要求）。
-          tlArchiveAndClearLive(recordIsInitiator()?'multi':'participant','stopped');
+          if(!localRecord.active&&detail.capture_ended) tlArchiveAndClearLive('participant','stopped');
           tlRenderSession();
           tlRenderFloat();
           // 记录已经结束：下次点「投屏记录」要重新问记录方式（用户反馈：结束后
@@ -4829,15 +4963,24 @@ document.addEventListener('DOMContentLoaded',function(){
         });
         document.addEventListener('scrcpygate:record-uploaded',function(e){
           var detail=e&&e.detail||{};
-          showToast(detail.delivered===false?'记录未能送达发起端，本端仍保留':'已把本端记录上传给发起端');
-          // 参与端上传完成 = 这次参与结束：同样归档并清空实时缓冲。
-          if(!recordIsInitiator()){
-            tlArchiveAndClearLive('participant','uploaded');
-          }
+          if(!recordNoticeMatchesView(detail)) return;
+          if(!detail.receipt_notified) showToast(detail.delivered===true?'本端记录已送达发起端'
+            :detail.pending?'本端记录已暂存，等待发起端接收':'记录未能送达发起端，本端仍保留');
           tlRenderSession();
           tlRenderFloat();
         });
-        document.addEventListener('scrcpygate:record-upload-failed',function(){ tlRenderSession(); });
+        document.addEventListener('scrcpygate:record-upload-confirmed',function(e){
+          if(!recordNoticeMatchesView(e&&e.detail)) return;
+          showToast('发起端已收到本端记录');
+          tlRenderSession();
+        });
+        document.addEventListener('scrcpygate:record-upload-failed',function(e){
+          var detail=e&&e.detail||{};
+          if(recordNoticeMatchesView(detail)&&!localRecord.active){
+            showToast('上传未完成，采集已停止。本端快照仍保留在此标签页。','error');
+          }
+          tlRenderSession();
+        });
         document.addEventListener('keydown',function(e){
           if(e.key!=='Escape') return;
           if(tlArchiveDialog&&tlArchiveDialog.classList.contains('open')){ e.preventDefault(); tlArchiveClose(); return; }
@@ -5039,6 +5182,8 @@ document.addEventListener('DOMContentLoaded',function(){
           };
           if(moreActionBusy) window.setTimeout(releaseKeyboard,600); else releaseKeyboard();
         }
+        if(workbenchFeatureEnabled('status_quality')) renderQualityMeta();
+        else renderUplinkBudget(false);
         normalizeStatusPill();
       }
       window.addEventListener('scrcpygate:workbench-features',function(e){

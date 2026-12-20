@@ -235,12 +235,18 @@ installer-managed bridge deployment.
 
 Keep the SQLite database and its matching `.alas-token-encryption-key` together.
 Protect backups like credentials and copy them off the deployment host. If an
-online snapshot fails and the script falls back to a file copy, stop the service
-and make a fresh backup before relying on it.
+online snapshot or transfer fails, the command exits without publishing an archive
+or pruning prior backups. Retry; if necessary stop the service, confirm no other
+process is writing to the database, then make a fresh backup. A file copy is for
+a stopped/absent service, not a substitute for a live SQLite snapshot. If devices
+were paired using the container's ADB server, back up `data/.android/` privately
+as well; the application archive does not include its pairing identity.
 
 To restore, verify the archive and its checksum, preserve the current data and
 configuration, then run `./deploy.sh --restore /path/to/backup.tar.gz`. Use
 `--no-restart` if you need to put the YAML file back before starting the service.
+Use `--data-only` only after the service is stopped. It checks Docker for an active
+writer and does not stop or start the service itself, even on a copy failure.
 Check the restored configuration and device access before discarding the old copy.
 
 ### Updates

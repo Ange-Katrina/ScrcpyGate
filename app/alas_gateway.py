@@ -11,7 +11,8 @@ import os
 import secrets
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import lru_cache
 from urllib.parse import urlparse
 
 
@@ -43,21 +44,29 @@ _sessions: dict[str, GatewayRecord] = {}
 
 def configured_origin() -> str:
     """Return a normalized ALAS origin, or an empty string when disabled."""
-    raw = str(os.environ.get(ALAS_ORIGIN_ENV, "") or "").strip()
-    if not raw:
+    return _configured_origin(os.environ.get(ALAS_ORIGIN_ENV, "").strip())
+
+
+@lru_cache(maxsize=8)
+def _configured_origin(raw: str) -> str:
+    if not raw or any(char.isspace() for char in raw):
         return ""
     try:
         parsed = urlparse(raw)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             return ""
-        if parsed.username or parsed.password or parsed.path not in ("", "/"):
+        if parsed.username is not None or parsed.password is not None or parsed.path not in ("", "/"):
             return ""
         if parsed.params or parsed.query or parsed.fragment:
             return ""
         port = parsed.port
+        if port == 0:
+            return ""
     except ValueError:
         return ""
     host = parsed.hostname.lower().rstrip(".")
+    if not host:
+        return ""
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"
     default_port = 443 if parsed.scheme == "https" else 80
@@ -69,15 +78,15 @@ def enabled() -> bool:
     return bool(configured_origin())
 
 
-def _prune(now: float) -> None:
-    for collection in (_tickets, _sessions):
-        for key, record in tuple(collection.items()):
-            if record.expires_at <= now:
-                collection.pop(key, None)
-    while len(_tickets) > MAX_TICKETS:
-        _tickets.pop(next(iter(_tickets)), None)
-    while len(_sessions) > MAX_GATEWAY_SESSIONS:
-        _sessions.pop(next(iter(_sessions)), None)
+def _make_room(collection: dict[str, GatewayRecord], limit: int, now: float) -> None:
+    """Sweep only on capacity pressure, before inserting under the lock."""
+    if len(collection) < limit:
+        return
+    for key, record in tuple(collection.items()):
+        if record.expires_at <= now:
+            collection.pop(key, None)
+    while len(collection) >= limit:
+        collection.pop(next(iter(collection)), None)
 
 
 def issue_ticket(
@@ -100,7 +109,7 @@ def issue_ticket(
     )
     token = secrets.token_urlsafe(32)
     with _lock:
-        _prune(now)
+        _make_room(_tickets, MAX_TICKETS, now)
         _tickets[token] = record
     return token
 
@@ -111,40 +120,26 @@ def redeem_ticket(token: str) -> GatewayRecord | None:
         return None
     now = time.time()
     with _lock:
-        _prune(now)
         record = _tickets.pop(value, None)
         if not record or record.expires_at <= now:
             return None
         # The ticket is a one-time, short-lived hand-off. Once redeemed, the
         # origin-scoped gateway session gets its own full lifetime.
-        expires_at = now + GATEWAY_SESSION_TTL_SECONDS
-        gateway_record = GatewayRecord(
-            session_id=record.session_id,
-            username=record.username,
-            role=record.role,
-            config_name=record.config_name,
-            device_id=record.device_id,
-            expires_at=expires_at,
-            context_id=secrets.token_urlsafe(12),
+        gateway_record = replace(
+            record, expires_at=now + GATEWAY_SESSION_TTL_SECONDS, context_id=secrets.token_urlsafe(12),
         )
         sid = secrets.token_urlsafe(32)
+        _make_room(_sessions, MAX_GATEWAY_SESSIONS, now)
         _sessions[sid] = gateway_record
-        return GatewayRecord(
-            session_id=gateway_record.session_id,
-            username=gateway_record.username,
-            role=gateway_record.role,
-            config_name=gateway_record.config_name,
-            device_id=gateway_record.device_id,
-            expires_at=gateway_record.expires_at,
-            gateway_id=sid,
-            context_id=gateway_record.context_id,
-        )
+        return replace(gateway_record, gateway_id=sid)
 
 
 def cookie_name(context_id: str | None) -> str:
     """Return the per-tab cookie name for a validated public context selector."""
     value = str(context_id or "").strip()
-    if not value or len(value) > 64 or any(not (char.isalnum() or char in "_-") for char in value):
+    if not value or len(value) > 64 or not value.isascii():
+        return ""
+    if any(not (char.isalnum() or char in "_-") for char in value):
         return ""
     return f"{ALAS_COOKIE}_{value}"
 
@@ -155,7 +150,6 @@ def get_session(gateway_sid: str | None) -> GatewayRecord | None:
         return None
     now = time.time()
     with _lock:
-        _prune(now)
         record = _sessions.get(value)
         if not record or record.expires_at <= now:
             _sessions.pop(value, None)

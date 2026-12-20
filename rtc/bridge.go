@@ -83,7 +83,7 @@ func (h *hub) offer(ctx context.Context, m message) {
 		return
 	}
 	h.close(m.Peer)
-	pc, err := peer()
+	pc, err := peer(false)
 	if err != nil {
 		emit(message{Type: "error", ID: m.ID, Error: "could not create peer"})
 		return
@@ -246,7 +246,7 @@ func runBridge(ctx context.Context, cancel context.CancelFunc) error {
 			h.close(id)
 		}
 	}()
-	pc, err := peer()
+	pc, err := peer(true)
 	if err != nil {
 		return err
 	}

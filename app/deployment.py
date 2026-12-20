@@ -17,7 +17,7 @@ BOOLEAN_KEYS = {k for k, v in DEFAULTS.items() if type(v) is bool} | {
 
 def _environment():
     for key in sorted(BOOLEAN_KEYS | (rt.FIELDS.keys() & DEFAULTS.keys())):
-        raw = os.getenv(key, "").strip()
+        raw = rt.environment_value(key)
         if not raw:
             continue
         try:
@@ -53,10 +53,16 @@ def _environment():
 
 
 def prepare():
-    from . import security
+    from . import alas_gateway, security
     from .config import secret_value
 
     _environment()
+    if os.getenv(alas_gateway.ALAS_ORIGIN_ENV, "").strip():
+        gateway = alas_gateway.configured_origin()
+        if not gateway:
+            raise ValueError("Invalid ALAS_EMBED_ORIGIN")
+        if gateway == security.normalize_origin(os.getenv("PUBLIC_BASE_URL")):
+            raise ValueError("ALAS_EMBED_ORIGIN must differ from PUBLIC_BASE_URL")
     for name in ("INITIAL_ADMIN_PASSWORD", "GEO_LICENSE_KEY"):
         secret_value(name)
     guard = {field: os.environ[key] for field, (_, key, *_) in security.LOGIN_GUARD_FIELDS.items()

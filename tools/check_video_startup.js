@@ -118,24 +118,31 @@ test('short GOP catches sustained lag only, restores normal speed and leaves oth
 });
 
 test('touch diagnostics separate missing sequences, unsubmitted packets and browser drops', () => {
-  let finish, stats, drops = 4;
+  let finish, stats, drops = 4, now = 100;
   const el = Object.assign(new EventTarget(), {
     requestVideoFrameCallback() {}, getVideoPlaybackQuality: () => ({ droppedVideoFrames: drops })
   });
-  const ctx = { state: { videoEl: el, watchActive: true, rawV2SequenceSeen: true, rawV2Sequence: 0xffffffff },
-    document: {}, performance, window: { setTimeout(fn) { finish = fn; } },
+  const ctx = { state: { videoEl: el, watchActive: true, rawV2Transport: 'raw-v2', rawV2SequenceSeen: true,
+    rawV2Sequence: 0xffffffff }, document: new EventTarget(), performance: {now: () => now},
+    window: { setTimeout(fn) { finish = fn; return 1; }, clearTimeout() {} },
+    mediaRouteSnapshot: () => ({media:'raw-v2'}),
     videoRecordAllowed: () => true, videoRecord(k,l,t,data) { stats = data; } };
   vm.runInNewContext(section('var touchProbe = null;', 'function ensurePlayer()') +
     'recordTouchCadence();', ctx);
   ctx.touchProbe({ sequence: 1 });
-  ctx.touchProbe.stats.fed++;
+  ctx.touchProbe.fed();
   ctx.touchProbe({ sequence: 5 });
   drops += 2;
   el.dispatchEvent(new Event('seeking'));
+  now += 2000;
   finish();
   el.dispatchEvent(new Event('seeking'));
   assert.deepEqual([stats.received, stats.fed, stats.missing_sequences, stats.browser_dropped, stats.seeks],
     [2, 1, 3, 2, 1]);
+  assert.equal(stats.receive_gap_ms, 0);
+  assert.equal(stats.decoded, null);
+  assert.equal(stats.first_compositor_frame_ms, null);
+  assert.equal(stats.android_applied_ms, null);
   assert.equal(ctx.touchProbe, null);
 });
 
@@ -166,7 +173,7 @@ test('already open MSE drains a burst once and ignores teardown', () => {
     const buffer = Object.assign(new EventTarget(), {updating:true});
     let released = 0;
     const player = {mseReady:true, mediaSource:{readyState:'open', sourceBuffers:[buffer]},
-      feed(){}, releaseBuffer(){released++;}};
+      bufferControllers:{video:{queue:new Uint8Array(1)}}, feed(){}, releaseBuffer(){released++;}};
     for (const packet of [idr,delta,delta]) raw.feedAccessUnit(player, {readyState:1}, packet);
     if (cancel) raw.cancelStartup(player);
     buffer.dispatchEvent(new Event('updateend'));
@@ -195,10 +202,10 @@ test('steady playback bounds jitter without inventing frames or replaying an idl
 });
 
 test('busy SourceBuffer flushes a pending tail once during playback and ignores teardown', () => {
-  for (const mode of ['active', 'cancel', 'empty', 'disabled']) {
+  for (const mode of ['smooth', 'grid', 'cancel', 'empty']) {
     const buffer = Object.assign(new EventTarget(), {updating:true});
     let releases = 0;
-    const player = {mseReady:true, sgSmoothPlayback:mode !== 'disabled',
+    const player = {mseReady:true, sgSmoothPlayback:mode === 'smooth',
       mediaSource:{readyState:'open', sourceBuffers:[buffer]},
       bufferControllers:{video:{queue:new Uint8Array(mode === 'empty' ? 0 : 42)}},
       feed(){}, releaseBuffer(){ releases++; }};
@@ -207,8 +214,26 @@ test('busy SourceBuffer flushes a pending tail once during playback and ignores 
     buffer.updating = false;
     buffer.dispatchEvent(new Event('updateend'));
     buffer.dispatchEvent(new Event('updateend'));
-    assert.equal(releases, mode === 'active' ? 1 : 0);
+    assert.equal(releases, mode === 'smooth' || mode === 'grid' ? 1 : 0);
   }
+});
+
+test('a buffer cleanup starting inside updateend cannot strand the last queued picture', () => {
+  const buffer = Object.assign(new EventTarget(), {updating:true});
+  const controller = {queue:new Uint8Array(1)};
+  let appends = 0;
+  const player = {mseReady:true, mediaSource:{readyState:'open', sourceBuffers:[buffer]},
+    bufferControllers:{video:controller}, feed(){}, releaseBuffer(){
+      if (!buffer.updating) { appends++; controller.queue = new Uint8Array(); }
+    }};
+  raw.feedAccessUnit(player, {readyState:4}, delta);
+  // JMuxer's earlier updateend listener started SourceBuffer.remove().
+  buffer.dispatchEvent(new Event('updateend'));
+  assert.equal(appends, 0);
+  buffer.updating = false;
+  buffer.dispatchEvent(new Event('updateend'));
+  buffer.dispatchEvent(new Event('updateend'));
+  assert.equal(appends, 1);
 });
 
 test('adaptive rate restores only its own changes and keeps headroom after waiting', () => {

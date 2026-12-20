@@ -26,8 +26,9 @@ from .adb_monitor import adb_monitor
 from .audit_dispatcher import AuditDispatcher
 from .logging_config import log_event
 from .mirror_manager import manager
+from .mirror_record import record_registry
 from .mirror_runtime import VIEWER_DISCONNECT_GRACE
-from .services.alas_expiry_guard import stop_expired_user_alas
+from .services.alas_expiry_guard import AlasExpiryWorker
 from .services.alas_health_guard import health_check_loop
 from .services.push_service import push_loop
 
@@ -51,6 +52,7 @@ class RuntimeState:
     account_expiration_task: asyncio.Task | None = None
     push_task: asyncio.Task | None = None
     alas_health_task: asyncio.Task | None = None
+    alas_expiry_worker: AlasExpiryWorker | None = None
     alas_health_status: dict[str, str] = field(default_factory=dict)
     alas_health_last_result: dict[str, Any] = field(default_factory=dict)
     alas_status_cache: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = field(default_factory=dict)
@@ -164,6 +166,8 @@ async def mirror_autostop_loop() -> None:
     while True:
         await asyncio.sleep(5)
         try:
+            # Release expired diagnostic snapshots even with no viewers or requests.
+            await asyncio.to_thread(record_registry.purge)
             seconds = await asyncio.to_thread(disconnect_stop_delay_seconds)
             stopped = await manager.stop_idle_sessions(seconds)
             for device_id in stopped:
@@ -220,33 +224,26 @@ def _run_storage_maintenance() -> None:
 
 
 def revoke_expired_access_with_audit() -> set[str]:
+    """Only perform authoritative local cleanup and record the expiry."""
     expired = storage.revoke_expired_access()
     for username in expired:
-        user = storage.get_user(username)
-        expires_at = user["expires_at"] if user else None
-        storage.record_audit_event(
-            "system",
-            "account_expired",
-            actor_role="system",
-            outcome="success",
-            target_type="account",
-            target_id=username,
-            metadata={"expires_at": expires_at},
-            dedupe_key=f"account_expired:{username}:{expires_at}",
-        )
-        # 「到期后自动停止其 ALAS 配置」只有后台设置打开时才做事；停止是幂等的
-        # （只停仍在运行的配置），所以每 10s 的监控轮询不会反复操作。
-        for config_name in stop_expired_user_alas(username):
+        try:
+            user = storage.get_user(username)
+            expires_at = user["expires_at"] if user else None
             storage.record_audit_event(
                 "system",
-                "account_expired_alas_stop",
+                "account_expired",
                 actor_role="system",
                 outcome="success",
-                target_type="alas_config",
-                target_id=f"{username}:{config_name}",
-                metadata={"expires_at": expires_at, "config_name": config_name},
-                dedupe_key=f"account_expired_alas:{username}:{config_name}:{expires_at}",
+                target_type="account",
+                target_id=username,
+                metadata={"expires_at": expires_at},
+                dedupe_key=f"account_expired:{username}:{expires_at}",
             )
+        except Exception as exc:
+            # Local cleanup has already committed. An audit write must not
+            # prevent the connection registry from seeing the revoked user.
+            log_event(log, "ACCOUNT_EXPIRY_AUDIT_FAILED", level=logging.ERROR, error_type=type(exc).__name__)
     return expired
 
 
@@ -305,6 +302,7 @@ async def lifespan(app: FastAPI):
     geo_updater.start()
     primary_error: BaseException | None = None
     cleanup_error: BaseException | None = None
+    alas_expiry_worker = state.alas_expiry_worker = AlasExpiryWorker()
 
     def note_cleanup_error(component: str, error: BaseException) -> None:
         nonlocal cleanup_error
@@ -324,7 +322,8 @@ async def lifespan(app: FastAPI):
         await adb_monitor.start()
         state.mirror_autostop_task = asyncio.create_task(autostop_loop())
         state.account_expiration_task = asyncio.create_task(
-            expiration_monitor(revoke_expired, maintenance=_run_storage_maintenance)
+            expiration_monitor(revoke_expired, maintenance=_run_storage_maintenance,
+                               after_revoke=alas_expiry_worker.submit_many)
         )
         state.push_task = asyncio.create_task(push_loop())
         state.alas_health_task = asyncio.create_task(alas_health_loop_factory(state))
@@ -336,6 +335,8 @@ async def lifespan(app: FastAPI):
         raise
     finally:
         log.info("APP_SHUTDOWN")
+        state.alas_expiry_worker = None
+        alas_expiry_worker.begin_shutdown()
         await asyncio.to_thread(security.stop_login_guard_persistence)
         tasks = (
             ("mirror_autostop", state.mirror_autostop_task),
@@ -357,6 +358,11 @@ async def lifespan(app: FastAPI):
                 pass
             except BaseException as exc:
                 note_cleanup_error(component, exc)
+        try:
+            if not await asyncio.to_thread(alas_expiry_worker.stop):
+                log.warning("ALAS_EXPIRY_WORKER_STOP_TIMEOUT")
+        except BaseException as exc:
+            note_cleanup_error("alas_expiry", exc)
         try:
             await manager.stop_all()
         except BaseException as exc:

@@ -72,7 +72,7 @@ func messages(ctx context.Context) <-chan message {
 	return ch
 }
 
-func peer() (*webrtc.PeerConnection, error) {
+func peer(upstream bool) (*webrtc.PeerConnection, error) {
 	var se webrtc.SettingEngine
 	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
 	se.SetIncludeLoopbackCandidate(os.Getenv("SG_RTC_LOOPBACK") == "1")
@@ -88,6 +88,11 @@ func peer() (*webrtc.PeerConnection, error) {
 		if err := json.Unmarshal([]byte(raw), &iceServers); err != nil {
 			return nil, fmt.Errorf("ICE configuration: %w", err)
 		}
+	}
+	// A device behind LAN NAT may only be reachable via a validated
+	// peer-reflexive pair. Do not defer its nomination on the direct link.
+	if upstream && len(iceServers) == 0 {
+		se.SetPrflxAcceptanceMinWait(0)
 	}
 	return webrtc.NewAPI(webrtc.WithSettingEngine(se)).NewPeerConnection(webrtc.Configuration{ICEServers: iceServers})
 }

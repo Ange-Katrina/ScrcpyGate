@@ -49,8 +49,10 @@ execute inside that musl-based image; it stays for non-Alpine hosts that point
 - Upstream: https://github.com/webstream-labs/jmuxer/tree/v2.0.7
 - Purpose: H264 remuxing and MSE playback in the browser.
 - License: MIT (`static/vendor/JMUXER_LICENSE`)
-- SHA-256: `70381d825b1a2462885fb797bb952692e20993bc76d8f5cf5e13d7d4b0a2d6ae`
+- SHA-256 of the checked-in LF file: `4c5f204d50f114d116ff6884f4282c1e77d593ccb03c332c98488c07ca315e92`
 
+Git normalizes the file to LF. The previously listed SHA-256 `70381d825b1a2462885fb797bb952692e20993bc76d8f5cf5e13d7d4b0a2d6ae`
+corresponds to the same content with CRLF line endings.
 Update the version, hash, and bundled license when replacing this file.
 
 ## Lucide Icons

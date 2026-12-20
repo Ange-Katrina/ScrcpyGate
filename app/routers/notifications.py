@@ -7,6 +7,7 @@ import asyncio
 from fastapi import APIRouter, HTTPException, Request
 
 from .. import i18n, security, storage
+from ..booleans import InvalidBooleanValue, parse_bool_strict
 from ..http_helpers import parse_body
 from ..storage_notifications import DEFAULT_NOTIFICATION_LIMIT, MAX_NOTIFICATION_LIMIT
 
@@ -43,7 +44,11 @@ async def api_notifications_read(request: Request):
     raw_ids = payload.get("ids")
     if raw_ids is not None and not isinstance(raw_ids, list):
         raise HTTPException(status_code=400, detail=i18n.translate("server.error.invalid_request"))
-    mark_all = bool(payload.get("all")) or bool(payload.get("mark_all"))
+    try:
+        flags = [parse_bool_strict(payload[key]) for key in ("all", "mark_all") if key in payload]
+    except InvalidBooleanValue as exc:
+        raise HTTPException(status_code=400, detail=i18n.translate("server.error.invalid_request")) from exc
+    mark_all = any(flags)
     if not mark_all and not raw_ids:
         raise HTTPException(status_code=400, detail=i18n.translate("server.error.invalid_request"))
     result = await asyncio.to_thread(

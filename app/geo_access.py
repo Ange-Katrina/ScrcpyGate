@@ -126,14 +126,6 @@ def _env_text(name: str, default: str = "") -> str:
     return str(os.environ.get(name, default) or default).strip()
 
 
-def _env_float(name: str, default: float, minimum: float, maximum: float) -> float:
-    try:
-        value = float(str(os.environ.get(name, "") or "").strip() or default)
-    except (TypeError, ValueError):
-        return default
-    return max(minimum, min(maximum, value))
-
-
 def normalize_country(value: object) -> str:
     """两位 ISO 国家码（大写）；``HK``/``MO``/``TW`` 与 ``CN`` 是彼此独立的值。"""
     text = str(value or "").strip().upper()

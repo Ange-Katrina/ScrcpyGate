@@ -34,6 +34,32 @@ class AutomaticControlChecks(unittest.IsolatedAsyncioTestCase):
                                            acquired_at INTEGER, expires_at INTEGER);
             """)
         self.enterContext(patch.object(storage, "db_connect", connect))
+        self.enterContext(patch.object(storage, "readonly_db_connect", connect))
+
+    async def test_feedback_lookup_neither_revives_nor_removes_expired_or_unusable_lease(self):
+        clock = self.enterContext(patch.object(storage, "now_ts", return_value=1000))
+        self.assertTrue(storage.acquire_lock("device", "alice", "channel", ttl_seconds=30)["ok"])
+        self.assertEqual(storage.active_control_owner("device"), ("alice", "channel"))
+        self.assertIsNone(storage.active_control_owner("other-device"))
+        clock.return_value = 1031
+        self.assertIsNone(storage.active_control_owner("device"))
+        clock.return_value = 1000
+        # The read didn't delete the row: no lease mutations during feedback selection.
+        self.assertEqual(storage.active_control_owner("device"), ("alice", "channel"))
+        for statement in ("UPDATE user_devices SET can_control=0", "UPDATE devices SET enabled=0",
+                          "UPDATE users SET expires_at=1000", "UPDATE control_locks SET client_id='http'"):
+            with self.subTest(statement=statement), storage.db_connect() as db:
+                db.execute(statement)
+                db.commit()
+                self.assertIsNone(storage.active_control_owner("device"))
+                db.executescript("""
+                    UPDATE user_devices SET can_control=1;
+                    UPDATE devices SET enabled=1;
+                    UPDATE users SET expires_at=NULL;
+                    UPDATE control_locks SET client_id='channel';
+                """)
+        self.assertTrue(storage.release_lock("device", "alice", client_id="channel"))
+        self.assertIsNone(storage.active_control_owner("device"))
 
     async def test_admin_auto_request_does_not_take_control(self):
         socket = AsyncMock()

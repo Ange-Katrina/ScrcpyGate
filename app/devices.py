@@ -3,6 +3,7 @@ import sqlite3
 from typing import Any
 
 from . import i18n, storage
+from .device_labels import DEFAULT_DEVICE_LABEL, public_device_label
 from .rtc_bridge import RTCBridge
 
 # 网络 ADB 地址必须带端口；只有点号而没有冒号的输入通常是漏写了端口
@@ -152,7 +153,9 @@ def device_payload(
         public=public_id or not include_address,
     )
     status = dict(statuses.get(real_id) or {})
-    name = str(device.get("name") or "Device").strip() or "Device"
+    name = str(device.get("name") or "").strip() or DEFAULT_DEVICE_LABEL
+    if not include_address:
+        name = public_device_label(name, address=device.get("address"), device_id=real_id)
     payload = {
         "id": exposed_id,
         "device_id": exposed_id,

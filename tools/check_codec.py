@@ -217,12 +217,17 @@ class CaptureChecks(unittest.IsolatedAsyncioTestCase):
             with patch.object(runtime.storage, "get_settings", return_value={}), \
                     patch.object(runtime.storage, "get_setting", side_effect=lambda key, default="": default), \
                     patch.object(runtime.adb_monitor, "ensure_connected", AsyncMock(return_value=status)), \
-                    patch.object(runtime.rt, "_live", {"SCRCPY_BITRATE_MODE":"cbr"}), \
+                    patch.object(runtime.rt, "_live", {"SCRCPY_BITRATE_MODE": "cbr",
+                                                        "SCRCPY_I_FRAME_INTERVAL": 7,
+                                                        "SCRCPY_LOW_LATENCY_ENCODER_HINTS": False}), \
                     patch.object(Scrcpy, "scrcpy_start", start):
                 session = runtime.MirrorSession("test", DEVICE["address"], asyncio.get_running_loop())
                 session._wait_for_stream_health = AsyncMock(return_value=True)
                 self.assertTrue(await session.start({"video_bit_rate": 6000000, "max_size": 1920, "max_fps": 60}))
                 self.assertIn("send_frame_meta=true", commands[0])
+                for command in commands:
+                    self.assertRegex(command, r"i-frame-interval=7[, ]")
+                    self.assertNotIn("priority=0", command)
                 self.assertIn("video_encoder=OMX.example.avc", commands[0])
                 self.assertIn("bitrate-mode=2", commands[0])
                 self.assertIn("video_bit_rate=4000000", commands[-1])

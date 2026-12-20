@@ -307,7 +307,7 @@ def public_user_alas_bindings(user: dict, device_id: str | None = None) -> list[
         if not bindings and device_id is None:
             bindings = [alas_binding_for_user(user, allow_admin_global=True)]
     else:
-        bindings = storage.list_user_alas_bindings(user["username"], device_id)
+        bindings = storage.list_user_alas_bindings(user["username"], device_id, public_labels=True)
     return [
         {
             "config_name": binding["config_name"],

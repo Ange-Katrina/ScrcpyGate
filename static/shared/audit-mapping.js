@@ -186,7 +186,7 @@
     token_invalid: true, host_rejected: true, origin_denied: true, origin_rejected: true,
     untrusted_proxy_headers: true, rate_limited: true, adb_unavailable: true, adb_failed: true,
     missing_device_context: true, response_too_large: true, encoded_response_unfilterable: true,
-    connection_failed: true, invalid_target: true, adb_unreachable: true, device_unreachable: true, account_status: true, not_found: true, internal_error: true, http_status: true,
+    connection_failed: true, invalid_target: true, adb_unreachable: true, device_unreachable: true, not_found: true, internal_error: true, http_status: true,
     unhandled_exception: true, upstream_unreachable: true, state_missing: true, chain_link_mismatch: true,
     event_hash_mismatch: true, chain_head_mismatch: true, protocol_state_required: true,
     restricted_input_field: true, invalid_event_data: true, invalid_input_event: true,

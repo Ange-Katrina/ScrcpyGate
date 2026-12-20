@@ -18,7 +18,6 @@ from starlette.websockets import WebSocketDisconnect
 
 from . import i18n, storage
 from .rtc_bridge import RTCBridge
-from .auto_rate import monitor as monitor_rate
 from .booleans import InvalidBooleanValue, parse_bool_strict
 from .mirror_manager import exposed_snapshot, manager
 from . import runtime_settings as rt
@@ -271,14 +270,21 @@ class _VideoStreamState:
         payload.update(rtc=True, rtc_epoch=generation)
         return True
 
-    async def release_rtc(self, client):
-        client.rtc_active = False
+    async def release_rtc(self, client, *, resume_session=None):
+        was_active, client.rtc_active = client.rtc_active, False
         bridge, self.bridge = self.bridge, None
-        self.epoch = None
+        epoch, self.epoch = self.epoch, None
         self.answered = False
         task, self.negotiation = self.negotiation, None
         sent, self.offered = self.offered, False
         try:
+            # The browser has already abandoned this peer. Queue its Raw v2
+            # keyframe before waiting for signaling cleanup, but never prime
+            # a replacement generation or bypass the regular WS data path.
+            if (was_active and resume_session is not None and not client.terminated
+                    and resume_session.running and epoch == resume_session._current_video_generation()
+                    and bridge is getattr(resume_session.scrcpy, "rtc", None)):
+                resume_session.prime_client(client, reason="rtc_fallback")
             if task is not None and task is not asyncio.current_task():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
@@ -315,14 +321,17 @@ class _VideoStreamState:
             client.rtc_active = True
             client.clear_queue()
         elif kind == "rtc_fallback":
-            resume = client.rtc_active
-            await self.release_rtc(client)
-            if resume and not client.terminated and session.running:
-                session.prime_client(client, reason="rtc_fallback")
+            await self.release_rtc(client, resume_session=session)
 
 
 def _video_hello_payload(session, client: ClientSession, public_id: str) -> dict:
     legacy = session.effective_stream_mode == "legacy"
+    scrcpy = getattr(session, "scrcpy", None)
+    # Expose only the transport class of the currently opened video source.
+    # Never expose the device address or infer it from the browser's protocol.
+    upstream = None
+    if getattr(session, "running", False) and getattr(scrcpy, "video_socket", None) is not None:
+        upstream = "webrtc-helper" if isinstance(getattr(scrcpy, "rtc", None), RTCBridge) else "adb-forward"
     return {
         "type": "hello",
         "client_id": client.id,
@@ -330,6 +339,7 @@ def _video_hello_payload(session, client: ClientSession, public_id: str) -> dict
         "video_transport": "legacy-annexb" if legacy else "raw-v2",
         "video_packet_unit": "nal" if legacy else "access_unit",
         "video_codec": "h264",
+        "video_upstream": upstream,
         "video_protocol_version": 0 if legacy else 1,
         "session": exposed_snapshot(session, public_id),
     }
@@ -361,10 +371,21 @@ async def _video_sender(
                 await asyncio.wait_for(websocket.send_json(payload), timeout=rt.get("VIDEO_SEND_TIMEOUT_SECONDS", VIDEO_SEND_TIMEOUT_SECONDS))
                 continue
             if isinstance(frame, StreamNotice):
-                if frame.payload.get("type") == "rtc_ready" and not state.bind_rtc(client, session, frame.payload):
+                kind = frame.payload.get("type")
+                if kind == "rtc_ready" and not state.bind_rtc(client, session, frame.payload):
                     continue
-                # 控制面通知（投屏记录邀请/上传请求/参与者状态/汇总回传）。
-                await asyncio.wait_for(websocket.send_json(frame.payload), timeout=rt.get("VIDEO_SEND_TIMEOUT_SECONDS", VIDEO_SEND_TIMEOUT_SECONDS))
+                timeout = rt.get("VIDEO_SEND_TIMEOUT_SECONDS", VIDEO_SEND_TIMEOUT_SECONDS)
+                if kind == "rate_probe":
+                    rate = getattr(getattr(session, "scrcpy", None), "auto_rate", None)
+                    sample = rate.samples.get(client.id) if rate is not None else None
+                    token = frame.payload["token"]
+                    if sample is None or not sample.begin_send(token):
+                        continue  # queued on a superseded transport
+                    await asyncio.wait_for(websocket.send_json(frame.payload), timeout=timeout)
+                    sample.finish_send(token, time.monotonic())
+                else:
+                    # 控制面通知（投屏记录邀请/上传请求/参与者状态/汇总回传）。
+                    await asyncio.wait_for(websocket.send_json(frame.payload), timeout=timeout)
                 continue
             if isinstance(frame, StreamTermination):
                 state.end_reason = "session_limit" if frame.reason == "session_limit" else "stream_terminated"
@@ -631,10 +652,11 @@ async def video_socket(
         client.watch_policy = hello["policy"]
         hello["limit_seconds"] = _remaining_limit(client)
         await websocket.send_json(hello)
-        # 多端投屏记录：晚一步接入的观看端在这里补一条邀请，发起端重连后在这里拿回主导权
-        # （前端把「本机会话 id + 角色」存在 localStorage，重连时作为 claim 带上来）。
+        # Resume tokens never travel in the WebSocket URL. A reconnecting participant
+        # defers the invitation until the ordinary authenticated HTTP attach check.
         try:
-            record_registry.attach_client(device_id, client.id, username)
+            if query_params.get("record_resume") != "1":
+                record_registry.attach_client(device_id, client.id, username)
         except Exception:  # noqa: BLE001 - 记录协同失败不能影响观看
             log.exception("MIRROR_RECORD_ATTACH_FAILED device=%s client=%s", device_id, client.id)
         sender_task = asyncio.ensure_future(_video_sender(websocket, client, device_id, user, stream_state, session))
@@ -643,7 +665,6 @@ async def video_socket(
             _video_receiver(websocket, client, session, device_id, username, session_check, stream_state)
         )
         stream_tasks.append(receiver_task)
-        stream_tasks.append(asyncio.create_task(monitor_rate(session)))
         try:
             await manager.broadcast(
                 {
@@ -692,6 +713,12 @@ async def video_socket(
         _release_video_connection(username)
         session.remove_client(client.id)
         departed = session.last_client_left_at
+        # The original seat is no longer live. Do not hold its replacement
+        # behind unrelated RTC detach, watch history or audit completion.
+        try:
+            record_registry.note_client_left(device_id, client.id)
+        except Exception:  # noqa: BLE001
+            log.exception("MIRROR_RECORD_NOTE_LEFT_FAILED device=%s client=%s", device_id, client.id)
         for task in stream_tasks:
             task.cancel()
         if stream_tasks:
@@ -719,11 +746,6 @@ async def video_socket(
                     username,
                     type(exc).__name__,
                 )
-        # 多端投屏记录：把这个观看端标成已离开，并告知发起端（不落盘，仅内存中继）。
-        try:
-            record_registry.note_client_left(device_id, client.id)
-        except Exception:  # noqa: BLE001 - 记录协同失败不能影响观看端清理
-            log.exception("MIRROR_RECORD_NOTE_LEFT_FAILED device=%s client=%s", device_id, client.id)
         if departed is not None:
             abnormal = stream_state.end_reason in ("network_loss", "error", "disconnect", "cancelled")
             delay = await asyncio.to_thread(disconnect_stop_delay_seconds, abnormal)

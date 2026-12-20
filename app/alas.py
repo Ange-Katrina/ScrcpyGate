@@ -2,6 +2,7 @@ import json
 import logging
 import time
 import re
+from collections.abc import Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request
@@ -423,9 +424,11 @@ def hidden_feature_targets() -> list[dict]:
 
 
 def save_settings(payload: dict) -> None:
+    # Validate the entire form before publishing a new endpoint and its credential.
+    changes = {}
     if "enabled" in payload:
         enabled = parse_bool_strict(payload.get("enabled"))
-        storage.set_setting("alas_enabled", "true" if enabled else "false")
+        changes["alas_enabled"] = "true" if enabled else "false"
     if payload.get("base_url") is not None:
         raw = str(payload.get("base_url") or "").strip().rstrip("/") or "http://127.0.0.1:22267"
         try:
@@ -438,29 +441,29 @@ def save_settings(payload: dict) -> None:
                 raise
             candidates = runtime_url_candidates(raw)
             resolved = candidates[0]
-        storage.set_setting("alas_base_url", resolved)
+        changes["alas_base_url"] = resolved
     raw_default_config = payload.get("default_config", payload.get("current_config"))
     if raw_default_config is not None:
         config = sanitize_config_name(raw_default_config)
-        storage.set_setting("alas_current_config", config)
+        changes["alas_current_config"] = config
     visible_value = payload.get("workbench_alas_visible", payload.get("workbenchAlasVisible"))
     if visible_value is not None:
-        if isinstance(visible_value, bool):
-            visible = visible_value
-        else:
-            visible = str(visible_value).strip().lower() in ("1", "true", "yes", "on")
-        storage.set_setting("workbench_alas_visible", "true" if visible else "false")
-    if "clear_token" in payload and parse_bool_strict(payload.get("clear_token")):
-        storage.clear_alas_token()
-    elif str(payload.get("api_token") or "").strip():
+        changes["workbench_alas_visible"] = "true" if parse_bool_strict(visible_value) else "false"
+    clear_token = "clear_token" in payload and parse_bool_strict(payload["clear_token"])
+    if clear_token:
+        # Keep legacy migration markers and file cleanup, including the CLI recovery path.
+        storage.clear_alas_token(settings=changes)
+        return
+    if str(payload.get("api_token") or "").strip():
         token = str(payload.get("api_token") or "").strip()
-        if len(token) > 512 or any(ch in token for ch in "\r\n\t "):
+        if len(token) > 512 or not token.isascii() or not token.isprintable() or " " in token:
             raise ValueError("invalid ALAS token")
         try:
             encrypted = alas_secrets.encrypt_token(token)
         except alas_secrets.AlasTokenError as exc:
             raise ValueError("ALAS token encryption is not configured") from exc
-        storage.set_setting("alas_token", encrypted)
+        changes["alas_token"] = encrypted
+    storage.set_settings(changes)
 
 
 def sanitize_config_name(value: object) -> str:
@@ -537,7 +540,12 @@ def is_loopback_endpoint(host: str) -> bool:
     return normalized in LOOPBACK_ADB_HOSTS or normalized.startswith("127.")
 
 
-def request_api(path: str, method: str = "GET", params: dict | None = None, body: object | None = None, timeout: float = 3.0):
+def request_api(
+    path: str, method: str = "GET", params: dict | None = None, body: object | None = None,
+    timeout: float = 3.0, *, deadline: float | None = None, before_open: Callable[[], bool] | None = None,
+):
+    if deadline is not None and time.monotonic() >= deadline:
+        return None, 503, "ALAS operation deadline exceeded"
     settings = _settings(True)
     if not settings.get("enabled"):
         return None, 400, "ALAS control is disabled"
@@ -548,6 +556,12 @@ def request_api(path: str, method: str = "GET", params: dict | None = None, body
     url, req = _build_api_request(settings, path, method, params, body)
     try:
         opener, _target = build_outbound_opener(url)
+        if before_open is not None and not before_open():
+            return None, 409, "ALAS operation was cancelled"
+        if deadline is not None:
+            timeout = min(timeout, deadline - time.monotonic())
+            if timeout <= 0:
+                return None, 503, "ALAS operation deadline exceeded"
         with opener.open(req, timeout=timeout) as resp:
             return _read_api_json(resp), resp.getcode(), None
     except HTTPError as exc:
@@ -629,7 +643,10 @@ def list_configs() -> dict:
     return {"ok": True, "configs": configs}
 
 
-def status_for_config(config_name: str, include_configs: bool = False) -> dict:
+def status_for_config(
+    config_name: str, include_configs: bool = False, *,
+    deadline: float | None = None, before_open: Callable[[], bool] | None = None,
+) -> dict:
     settings = _settings(True)
     config_name = sanitize_config_name(config_name or settings.get("current_config") or "alas")
     result = {
@@ -647,13 +664,14 @@ def status_for_config(config_name: str, include_configs: bool = False) -> dict:
     if not settings.get("token_set"):
         result.update({"ok": False, "error": "ALAS API token is not configured"})
         return result
+    options = {"deadline": deadline, "before_open": before_open} if deadline is not None or before_open is not None else {}
     if include_configs:
-        payload, _, err = request_api("configs", timeout=2.0)
+        payload, _, err = request_api("configs", timeout=2.0, **options)
         if err:
             result.update({"ok": False, "error": err})
         elif isinstance(payload, dict) and isinstance(payload.get("configs"), list):
             result["configs"] = [str(item) for item in payload["configs"] if str(item)]
-    payload, _, err = request_api("status", params={"config": config_name}, timeout=2.0)
+    payload, _, err = request_api("status", params={"config": config_name}, timeout=2.0, **options)
     if err:
         result.update({"ok": False, "error": err})
         return result
@@ -669,21 +687,35 @@ def control(action: str) -> dict:
     return control_for_config(action, current)
 
 
-def control_for_config(action: str, config_name: str) -> dict:
+def control_for_config(
+    action: str, config_name: str, *, deadline: float | None = None, before_open: Callable[[], bool] | None = None,
+    refresh_status: bool = True,
+) -> dict:
     current = sanitize_config_name(config_name)
     if action == "toggle":
-        current_status = status_for_config(current, False).get("status")
+        state = status_for_config(current, False)
+        current_status = state.get("status")
+        if (not state.get("ok") or state.get("config") != current
+                or current_status not in {"running", "stopped", "idle", "error"}):
+            return {"ok": False, "error": state.get("error") or "ALAS status is not ready", "status_code": 502}
         action = "stop" if current_status == "running" else "restart"
     if action == "restart":
         payload, code, err = request_api("restart", method="POST", params={"config": current}, timeout=8.0)
         if err and code == 404:
-            request_api("stop", method="POST", params={"config": current}, timeout=5.0)
-            payload, code, err = request_api("start", method="POST", params={"config": current}, timeout=8.0)
+            payload, code, err = request_api("stop", method="POST", params={"config": current}, timeout=5.0)
+            if not err and not (isinstance(payload, dict) and payload.get("ok") is False):
+                payload, code, err = request_api("start", method="POST", params={"config": current}, timeout=8.0)
     else:
-        payload, code, err = request_api(action, method="POST", params={"config": current}, timeout=8.0)
+        options = {"deadline": deadline, "before_open": before_open} if deadline is not None or before_open is not None else {}
+        payload, code, err = request_api(action, method="POST", params={"config": current}, timeout=8.0, **options)
     if err:
         return {"ok": False, "error": err, "status_code": code}
-    return {"ok": True, "action": action, "config": current, "result": payload, "alas": status_for_config(current, False)}
+    if isinstance(payload, dict) and payload.get("ok") is False:
+        return {"ok": False, "error": "ALAS operation failed", "status_code": 502}
+    result = {"ok": True, "action": action, "config": current, "result": payload}
+    if refresh_status:
+        result["alas"] = status_for_config(current, False)
+    return result
 
 
 def get_config(config_name: str | None = None) -> dict:

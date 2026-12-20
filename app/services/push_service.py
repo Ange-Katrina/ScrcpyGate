@@ -18,6 +18,7 @@ from .. import storage
 from ..alas_network import _NoRedirectHandler, _PinnedHTTPHandler, _PinnedHTTPSHandler
 from ..alas_response import ResponseBodyTooLarge, read_bounded_response
 from ..alas_secrets import decrypt_push_config, encrypt_push_config
+from ..device_labels import public_device_label
 from ..logging_config import log_event
 
 log = logging.getLogger("webscrcpy.push")
@@ -250,9 +251,13 @@ def queue_device_offline(device_id: str, device_name: str, incident: int) -> Non
             "AND (u.role='admin' OR (ud.device_id=? AND ud.can_view=1))",
             (int(time.time()), device_id),
         ).fetchall()
+        if not users:
+            return
+        device = conn.execute("SELECT address FROM devices WHERE id=?", (device_id,)).fetchone()
+    name = public_device_label(device_name, address=device["address"] if device else "", device_id=device_id)
     for user in users:
         _enqueue(f"device_offline:{device_id}:{incident}:{user['username']}", user["username"],
-                 "device_offline", {"device": device_name})
+                 "device_offline", {"device": name})
 
 
 def queue_account_events() -> None:
@@ -311,6 +316,9 @@ def deliver_pending() -> None:
             datetime.fromtimestamp(int(data["expires_at"]), tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
             if data.get("expires_at") else ""
         )
+        # A pending alert can have been queued by an older version.
+        if event == "device_offline" and data.get("device"):
+            data["device"] = public_device_label(data["device"])
         message = data.get("device", "") if event == "device_offline" else f"{data.get('days', 0)} 天 · {expires_at}"
         variables = {key: str(value) for key, value in {
             "event": event, "username": row["username"], "qq": row["qq"],

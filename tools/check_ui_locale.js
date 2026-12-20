@@ -1,0 +1,68 @@
+// Run with node --test tools/check_ui_locale.js.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const source = fs.readFileSync(require.resolve('../static/shared/i18n.js'), 'utf8');
+
+function boot(serverLocale, initialStorage) {
+  const storage = new Map(Object.entries(initialStorage || {}));
+  // The DOM takes a snapshot; a listener added inside the change event
+  // first participates in the next dispatch, not in the one running now.
+  const listeners = [];
+  const select = {
+    value: '', options: [{value:'zh-CN'}, {value:'en'}],
+    addEventListener(name, fn) { if (name==='change') listeners.push(fn); },
+    change() { for (const fn of listeners.slice()) fn(); }
+  };
+  const document = Object.assign(new EventTarget(), {
+    readyState: 'loading',
+    documentElement: {},
+    querySelector: () => select,
+    querySelectorAll: () => [select],
+    getElementById: () => null,
+    createElement: () => ({}),
+    head: {appendChild() {}},
+    cookie: ''
+  });
+  const window = {};
+  vm.runInNewContext(source, {window, document, localStorage: {
+    getItem: key => storage.get(key) || null,
+    setItem: (key,value) => storage.set(key,value)
+  }});
+  // The server injects its configuration after the early language script.
+  window.ScrcpyGateConfig = {locale: serverLocale};
+  document.dispatchEvent(new Event('DOMContentLoaded'));
+  return {i18n:window.ScrcpyGateI18n, document, select, storage};
+}
+
+test('first visit uses the server-resolved locale without pinning it', () => {
+  const {i18n, document, select, storage} = boot('en-US');
+  assert.equal(i18n.getLang(), 'en-US');
+  assert.equal(document.documentElement.lang, 'en-US');
+  assert.equal(select.value, 'en');
+  assert.equal(storage.size, 0);
+  assert.equal(document.cookie, '');
+});
+
+test('legacy local preference is honored, recent shared preference wins over it', () => {
+  const legacy = boot('zh-CN', {'scrcpygate-lang':'en'});
+  assert.equal(legacy.i18n.getLang(),'en-US');
+  assert.match(legacy.document.cookie,/^scrcpygate_locale=en-US;/);
+  const shared = boot('en-US', {'scrcpygate-lang':'en-US','scrcpygate:locale':'zh-CN'});
+  assert.equal(shared.i18n.getLang(),'zh-CN');
+  assert.equal(shared.document.documentElement.lang,'zh-CN');
+});
+
+test('each language change emits once and persists the same locale as ALAS', () => {
+  const {i18n, document, select, storage} = boot('zh-CN');
+  const events = [];
+  i18n.on(value => events.push(value));
+  for(const value of ['en','zh-CN','en','zh-CN','en']) {
+    select.value = value;
+    select.change();
+  }
+  assert.deepEqual(events, ['en-US','zh-CN','en-US','zh-CN','en-US']);
+  assert.equal(storage.get('scrcpygate:locale'), 'en-US');
+  assert.match(document.cookie, /^scrcpygate_locale=en-US;/);
+});

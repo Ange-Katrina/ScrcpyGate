@@ -13,6 +13,8 @@ import json
 import sqlite3
 from collections.abc import Callable
 
+from .device_labels import public_device_label
+
 ConnectionFactory = Callable[[], sqlite3.Connection]
 
 DEFAULT_NOTIFICATION_LIMIT = 20
@@ -44,10 +46,18 @@ def notification_payload(row: sqlite3.Row | dict) -> dict:
         data = {}
     if not isinstance(data, dict):
         data = {}
+    kind = str(row["kind"] or "")
+    # Existing inbox rows may outlive the device they described. Redact only
+    # legacy labels in the relevant fields while keeping history and counts.
+    label_key = "device" if kind in {"session_disconnected", "device_unavailable"} else ""
+    if kind == "permission_changed" and data.get("scope") == "device":
+        label_key = "detail"
+    if label_key and data.get(label_key):
+        data[label_key] = public_device_label(data[label_key])
     read_at = row["read_at"] if "read_at" in keys else None
     return {
         "id": int(row["id"]),
-        "kind": str(row["kind"] or ""),
+        "kind": kind,
         "severity": str(row["severity"] or "info"),
         "data": data,
         "href": str(row["href"] or ""),

@@ -36,6 +36,92 @@ class MultiViewerChecks(unittest.IsolatedAsyncioTestCase):
     async def sequences(self, client):
         return [_raw_v2_sequence(await client.get_frame()) for _ in range(client.queue.qsize())]
 
+    def _lease(self, viewer):
+        viewer.linked_control_id = "control-" + viewer.id
+        lock = {"device_id": "d", "username": viewer.username, "client_id": viewer.linked_control_id}
+
+        def owned_by(device_id, username, client_id):
+            return bool(lock and (device_id, username, client_id) == (
+                lock["device_id"], lock["username"], lock["client_id"],
+            ))
+
+        def release(device_id, username, *, force=False, client_id=None):
+            if not lock or force or owned_by(device_id, username, client_id):
+                lock.clear()
+                return True
+            return False
+
+        self.enterContext(patch.object(ws.storage, "get_lock", side_effect=lambda _: dict(lock) or None))
+        self.enterContext(patch.object(ws.storage, "lock_owned_by", side_effect=owned_by))
+        self.enterContext(patch.object(ws.storage, "release_lock", side_effect=release))
+        return lock
+
+    async def test_admin_disconnect_spectator_preserves_other_viewer_control(self):
+        spectator = self.join("spectator")
+        spectator.linked_control_id = "control-spectator"
+        same_user_other_viewer = ClientSession("other-video", self.first.username, AsyncMock())
+        same_user_other_viewer.linked_control_id = "other-control"
+        self.assertTrue(self.session.attach_client(
+            same_user_other_viewer, self.session.reserve_viewer(self.first.username),
+        ))
+        lock = self._lease(self.first)
+        for viewer in (spectator, same_user_other_viewer):
+            disconnected = await self.manager.disconnect_client("d", viewer.id)
+            self.assertEqual(disconnected["client_id"], viewer.id)
+            self.assertEqual(lock.get("client_id"), self.first.linked_control_id)
+            self.assertTrue(self.session.running)
+
+        disconnected = await self.manager.disconnect_client("d", self.first.id)
+        self.assertEqual(disconnected["username"], self.first.username)
+        self.assertFalse(lock)
+
+    async def test_stop_self_releases_linked_control(self):
+        lock = self._lease(self.first)
+        departed = await self.manager.disconnect_client_for_user("d", self.first.id, self.first.username)
+        self.assertEqual(departed["client_id"], self.first.id)
+        self.assertFalse(lock)
+
+    async def test_admin_snapshot_attributes_control_to_linked_viewer(self):
+        second = ClientSession("second-video", self.first.username, AsyncMock())
+        second.linked_control_id = "second-control"
+        self.assertTrue(self.session.attach_client(second, self.session.reserve_viewer(self.first.username)))
+        lock = self._lease(self.first)
+        rows = {row["client_id"]: row["has_control"] for row in await self.manager.admin_client_snapshot()}
+        self.assertEqual(rows, {self.first.id: True, second.id: False})
+        lock["client_id"] = self.first.id  # legacy lease keyed directly to the video viewer
+        rows = {row["client_id"]: row["has_control"] for row in await self.manager.admin_client_snapshot()}
+        self.assertEqual(rows, {self.first.id: True, second.id: False})
+
+    async def test_readdress_waits_to_reuse_device_until_old_transport_stops(self):
+        stopping, finish = asyncio.Event(), asyncio.Event()
+
+        async def stop_old_transport():
+            stopping.set()
+            await finish.wait()
+            self.session.running = False
+            return True
+
+        other = Mock(available=True)
+        self.manager.sessions["other"] = other
+        with patch.object(self.session, "stop", side_effect=stop_old_transport), \
+                patch.object(ws.storage, "get_device", return_value={"address": "new-target", "enabled": True}):
+            updating = asyncio.create_task(self.manager.reconfigure_device("d", "new-target"))
+            reconnecting = None
+            try:
+                await asyncio.wait_for(stopping.wait(), timeout=2)
+                reconnecting = asyncio.create_task(self.manager.get_or_create("d"))
+                self.assertIs(await asyncio.wait_for(self.manager.get_or_create("other"), timeout=2), other)
+                self.assertFalse(reconnecting.done())
+                self.assertIs(self.manager.sessions["d"], self.session)
+            finally:
+                finish.set()
+                self.assertTrue(await asyncio.wait_for(updating, timeout=2))
+                if reconnecting is not None:
+                    active = await asyncio.wait_for(reconnecting, timeout=2)
+                    self.assertIs(active, self.session)
+                    self.assertEqual(active.address, "new-target")
+            self.assertFalse(self.manager._reconfiguring_devices)
+
     async def test_static_screen_click_publishes_without_another_picture(self):
         def packet(data, flags=0):
             return struct.pack(">QI", flags, len(data)) + data

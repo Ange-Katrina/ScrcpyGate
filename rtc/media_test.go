@@ -169,7 +169,7 @@ func TestSlowViewerIsolation(t *testing.T) {
 	if len(fast.box.queue) != 1 || <-fast.box.queue != d {
 		t.Fatal("fast viewer blocked")
 	}
-	if len(slow.box.queue) != 1 || <-slow.box.queue != key || slow.box.Drops != 1 {
+	if len(slow.box.queue) != 1 || <-slow.box.queue != key || !slow.box.waiting {
 		t.Fatal("lost queued key")
 	}
 	h.publish(d)
@@ -193,5 +193,22 @@ func TestNoOldFrameReplay(t *testing.T) {
 	h.release("v", &viewer{})
 	if !h.activate("v", v) || len(v.box.queue) != 0 {
 		t.Fatal("late callback or stale replay")
+	}
+}
+
+func TestPublishedFrameOwnsItsBytes(t *testing.T) {
+	var a assembler
+	a.config.prepare(completeKey())
+	p := pkt(1, 10, true, 0x41, 0x9a, 0x21)
+	first := a.push(p)
+	if first == nil {
+		t.Fatal("missing first frame")
+	}
+	p.Payload[2] = 0x22
+	p.SequenceNumber++
+	p.Timestamp++
+	second := a.push(p)
+	if second == nil || !bytes.Equal(first.Data, deltaBytes) || bytes.Equal(first.Data, second.Data) {
+		t.Fatal("the published frame aliases packet memory or the next frame")
 	}
 }

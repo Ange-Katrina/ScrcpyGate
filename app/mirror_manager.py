@@ -22,8 +22,10 @@ from .devices import public_adb_payload, public_lock_payload, session_payload, s
 from .mirror_runtime import (
     VIEWER_DISCONNECT_GRACE,
     VIEWER_RESERVATION_TTL,
+    ClientSession,
     EventClient,
     MirrorSession,
+    auto_budget_observation,
     release_control_lock,
 )
 from .video_options import public_video_options, settings_to_video_options
@@ -50,6 +52,7 @@ class MirrorManager:
         self.events: dict[str, EventClient] = {}
         self._lock = asyncio.Lock()
         self._target_locks: dict[str, asyncio.Lock] = {}
+        self._reconfiguring_devices: dict[str, asyncio.Event] = {}
         self._broadcast_locks: dict[str | None, asyncio.Lock] = {}
         self._disconnect_stop_tasks: dict[str, asyncio.Task] = {}
         self._reservation_expiry_tasks: dict[tuple[str, str], asyncio.Task] = {}
@@ -194,19 +197,26 @@ class MirrorManager:
         return task
 
     async def get_or_create(self, device_id: str) -> MirrorSession:
-        async with self._lock:
-            cached = self.sessions.get(device_id)
-            if cached and cached.available:
-                return cached
-            device = await asyncio.to_thread(storage.get_device, device_id)
-            if not device or not bool(device["enabled"]):
-                raise KeyError("unknown or disabled device")
-            if cached:
-                self.sessions.pop(device_id, None)
-            loop = asyncio.get_running_loop()
-            session = MirrorSession(device_id, device["address"], loop)
-            self.sessions[device_id] = session
-            return session
+        while True:
+            async with self._lock:
+                reconfigured = self._reconfiguring_devices.get(device_id)
+                if reconfigured is None:
+                    cached = self.sessions.get(device_id)
+                    if cached and cached.available:
+                        return cached
+                    device = await asyncio.to_thread(storage.get_device, device_id)
+                    if not device or not bool(device["enabled"]):
+                        raise KeyError("unknown or disabled device")
+                    if cached:
+                        self.sessions.pop(device_id, None)
+                    loop = asyncio.get_running_loop()
+                    session = MirrorSession(device_id, device["address"], loop)
+                    self.sessions[device_id] = session
+                    return session
+            # Old/new ADB addresses have different target guards but share one
+            # device lease. Don't publish a replacement until stop has released
+            # the old lease and broadcast its stopped state.
+            await reconfigured.wait()
 
     async def reserve_viewer(self, device_id: str, username: str) -> str:
         try:
@@ -393,6 +403,18 @@ class MirrorManager:
                 rows.append({"device_id": device_id, **client})
         return rows
 
+    async def _release_departing_viewer_control(self, device_id: str, client: ClientSession) -> None:
+        # A viewer can leave while another viewer (even another tab of the
+        # same user) controls the device. Never force-release the device lock.
+        for client_id in client.control_lease_ids():
+            if release_control_lock(device_id, client.username, client_id=client_id, only_if_owned=True):
+                await self.broadcast({
+                    "type": "control_lock",
+                    "device_id": device_id,
+                    "lock": await asyncio.to_thread(storage.get_lock, device_id),
+                })
+                return
+
     async def disconnect_client(self, device_id: str, client_id: str) -> dict[str, Any] | None:
         async with self._lock:
             session = self.sessions.get(device_id)
@@ -408,7 +430,7 @@ class MirrorManager:
                 "connected_at": client.connected_at,
             }
             client.terminate(4411, "viewer disconnected by administrator")
-        release_control_lock(device_id, client.username, force=True)
+        await self._release_departing_viewer_control(device_id, client)
         return payload
 
     async def disconnect_client_for_user(
@@ -451,8 +473,8 @@ class MirrorManager:
                 client.terminate(4412, "viewer stopped")
             else:
                 payload = None
-        if payload is not None:
-            release_control_lock(device_id, username, force=False, client_id=payload["client_id"])
+        if client is not None:
+            await self._release_departing_viewer_control(device_id, client)
             return payload
         if not token:
             return None
@@ -484,14 +506,27 @@ class MirrorManager:
 
     async def reconfigure_device(self, device_id: str, address: str) -> bool:
         """Stop a cached transport before changing its mutable ADB endpoint."""
-        self.cancel_disconnect_stop(device_id)
-        self.cancel_device_reservation_expiries(device_id)
-        async with self._lock:
-            session = self.sessions.get(device_id)
-        if not session:
-            return False
-        async with self.target_guard(session):
-            return await self._reconfigure_device_guarded(session, device_id, address)
+        while True:
+            async with self._lock:
+                reconfigured = self._reconfiguring_devices.get(device_id)
+                if reconfigured is None:
+                    session = self.sessions.get(device_id)
+                    if session is None:
+                        return False
+                    reconfigured = self._reconfiguring_devices[device_id] = asyncio.Event()
+                    break
+            await reconfigured.wait()
+        try:
+            self.cancel_disconnect_stop(device_id)
+            self.cancel_device_reservation_expiries(device_id)
+            async with self.target_guard(session):
+                if self.sessions.get(device_id) is not session:
+                    return False
+                return await self._reconfigure_device_guarded(session, device_id, address)
+        finally:
+            # Synchronous on the event loop so even cancellation wakes waiters.
+            self._reconfiguring_devices.pop(device_id)
+            reconfigured.set()
 
     async def _reconfigure_device_guarded(self, session: MirrorSession, device_id: str, address: str) -> bool:
         was_running = session.running
@@ -664,6 +699,10 @@ class MirrorManager:
                 log.warning("MIRROR_SHUTDOWN_STOP_FAILED device=%s error=%s", device_id, result)
 
     async def broadcast(self, message: dict[str, Any], allowed_users: set[str] | None = None) -> None:
+        # Device removal/reconfiguration can produce a stop without a session.
+        # Its budget clearing must still have the same ordering metadata.
+        if message.get("type") == "mirror_status" and message.get("running") is False and not message.get("session"):
+            message = {**message, **auto_budget_observation()}
         real_device_id = str(message.get("device_id") or "").strip()
         broadcast_key = real_device_id or None
         broadcast_lock = self._broadcast_locks.setdefault(broadcast_key, asyncio.Lock())
@@ -718,22 +757,30 @@ class MirrorManager:
         self.events[client_id] = client
         try:
             devices = await asyncio.to_thread(event_user_devices, username)
+            budget_observation = auto_budget_observation()
             snapshot = sessions_payload(devices, await self.snapshot(), public_id=True)
             async with client.send_lock:
-                await websocket.send_json({"type": "hello", "client_id": client_id, "username": username, "sessions": snapshot})
+                await websocket.send_json({
+                    "type": "hello", "client_id": client_id, "username": username, "sessions": snapshot,
+                    **budget_observation,
+                })
                 for encoded in client.pending:
                     await websocket.send_text(encoded)
                 client.pending.clear()
                 client.ready = True
+            next_check = time.monotonic() + EVENT_SESSION_RECHECK_SECONDS
             while True:
-                try:
-                    await asyncio.wait_for(
-                        websocket.receive_text(),
-                        timeout=EVENT_SESSION_RECHECK_SECONDS,
-                    )
-                except asyncio.TimeoutError:
-                    if session_check is None:
+                # Presence input must not postpone validation of the login
+                # session. Only a completed validation starts a new interval.
+                remaining = next_check - time.monotonic()
+                if remaining > 0:
+                    try:
+                        await asyncio.wait_for(websocket.receive_text(), timeout=remaining)
+                    except asyncio.TimeoutError:
+                        pass
+                    else:
                         continue
+                if session_check is not None:
                     try:
                         result = session_check()
                         if inspect.isawaitable(result):
@@ -750,6 +797,7 @@ class MirrorManager:
                     if not result:
                         await websocket.close(code=4403, reason="session revoked")
                         return
+                next_check = time.monotonic() + EVENT_SESSION_RECHECK_SECONDS
         except WebSocketDisconnect:
             pass
         finally:

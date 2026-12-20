@@ -28,6 +28,37 @@ Both Compose entrypoints load `.env` through an optional `env_file`. A missing f
 | Logging | `LOG_LEVEL` | `INFO` | Application log level. |
 | Documentation | `ENABLE_API_DOCS` | `false` | Enables the API documentation endpoints. |
 
+## Automatic bitrate feedback
+
+For **Auto** network mode, set **Quality & transport → Runtime settings → Encoder** globally or per device.
+Alternatively set `encoder.SG_AUTO_RATE_POLICY` in runtime YAML or use the environment variable
+`SG_AUTO_RATE_POLICY`. Device and global admin overrides take precedence over environment/YAML.
+The encoder reads the setting on the **next device stream start**, not when another tab joins the existing stream.
+The control lease itself is checked throughout that stream.
+
+| Value | Which viewer’s feedback influences the same shared encoder? |
+| --- | --- |
+| `shared` (default) | Keep the existing logic: any viewer's sustained high RTT/WebRTC loss can lower the target. |
+| `controller_first` | Use the controller’s network feedback (RTT, loss and probe timeouts) if the current device lease matches exactly one live, non-grid viewer that previously acknowledged a probe. Otherwise use the shared policy. A healthy spectator does not hide a controller’s timeout. |
+
+Both modes count **all** viewers for the per-device budget (`SG_AUTO_UPLINK_MBPS`, default 10 Mbps, 20% headroom).
+Queue overflow/drops at the gateway and measured fanout overshoot can still lower the shared target, even under
+controller-first. One poor spectator can receive worse playback; this is not independent per-viewer encoding or a traffic shaper.
+
+The workbench reports the effective video budget after the 20% reserve, the active viewer count and the estimated
+capacity at the minimum shared target (normally 0.1 Mbps per viewer). For example, 0.5 Mbps configured leaves
+0.4 Mbps for video: four viewers fit at the minimum; the fifth shows **Uplink budget too low**. The warning does
+not block or disconnect viewers. Actual traffic can still exceed the target, and changing the budget requires a new stream.
+
+`SG_AUTO_UPLINK_MBPS` may come from the shell or Compose `--env-file`. If omitted there, the regular service still uses
+its own `.env` value. An explicitly empty value falls through to runtime YAML or the built-in default. Saved global/device
+settings still take precedence; a new budget applies when that device starts its next stream.
+
+To undo the policy on this version, set `shared` and start a new device stream. **Before reverting to V8**,
+select **Inherit** for this new key in each global/device scope that saved it and save the changes.
+Remove the key from runtime YAML as well. Saving an explicit `shared` is not enough on older releases
+which do not recognize the key. Existing V8 settings need no migration.
+
 ## Minimal reverse-proxy setup
 
 Set the public URL and source boundary when using a reverse proxy.
@@ -42,6 +73,16 @@ SESSION_COOKIE_SECURE=true
 ```
 
 Only enable `TRUST_PROXY` for trusted proxy addresses. Do not enable `ALLOW_NULL_ORIGIN` or `ALLOW_MISSING_WEBSOCKET_ORIGIN` to work around a source validation problem.
+
+## Stopping ALAS on account expiry
+
+The account expiry policy defaults to off. When enabled, an expired or disabled account's running ALAS config is
+stopped automatically only if no other active account is assigned and allowed to run it. A regular co-runner also
+needs view access to the enabled bound device. The guard does not stop anything if it cannot check the permissions.
+Access revocation, control lock cleanup and the expiry audit do not wait for the ALAS Runtime. Automatic
+stops are best effort in a bounded background queue: a slow or unavailable Runtime can delay the stop,
+and the worker rechecks the current account and shared permissions just before sending it. This does not
+modify the permissions for manual ALAS controls.
 
 ## Advanced variables
 

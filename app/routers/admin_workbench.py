@@ -59,7 +59,6 @@ def _apply_layout_to_switches(
 async def admin_workbench(request: Request):
     """读取两个角色的开关、菜单编排与功能目录。"""
     security.require_admin(request)
-    await asyncio.to_thread(storage.get_setting, workbench_features.SETTING_KEY, "")
     return await asyncio.to_thread(_payload)
 
 

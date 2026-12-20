@@ -21,6 +21,7 @@ def main():
           };
           window.ScrcpyGateApi = {};
         }""")
+        page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared/raw-v2.js"))
         page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared/viewer-policy.js"))
         page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared/v2-adapter.js"))
         page.evaluate("""async () => {
@@ -137,7 +138,164 @@ def main():
           if (notices.length!==1) throw Error('missing fullscreen response');
           ScrcpyGateApi.configured = originalApi;
         }""")
+        # A single viewer can receive multiple foreground events while waiting for
+        # access diagnosis, a backoff timer, or the start response. Exercise all
+        # three phases without waiting through the production retry delays.
+        page.evaluate("""async () => {
+          const check = (ok, why) => { if (!ok) throw Error(why); };
+          const state = ScrcpyGateV2.state;
+          const realTimer = window.setTimeout, realClear = window.clearTimeout;
+          const realRandom = Math.random, realRequest = ScrcpyGateApi.request;
+          const retryMs = ScrcpyGateV2.videoReconnect.retryDelays;
+          const timers = new Set();
+          let hidden=false, diagnose, finish, started=0;
+          const settle = () => new Promise(r => realTimer(r, 0));
+          const show = () => {
+            hidden=true; document.dispatchEvent(new Event('visibilitychange'));
+            hidden=false; document.dispatchEvent(new Event('visibilitychange'));
+          };
+          ScrcpyGateV2.suspendWatchForSwitch();
+          try {
+            Object.defineProperty(document,'hidden',{configurable:true,get:()=>hidden});
+            Math.random = () => 0.5;
+            window.setTimeout = (fn, ms, ...args) => {
+              if (!retryMs.includes(ms)) return realTimer(fn, ms, ...args);
+              const timer={fn,ms}; timers.add(timer); return timer;
+            };
+            window.clearTimeout = id => { if (!timers.delete(id)) realClear(id); };
+            window.ScrcpyGateAccess = {check: () => new Promise(r => { diagnose=r; })};
+            const reply = {ok:true, viewer_token:'first', sessions:{F:{running:true}}};
+            ScrcpyGateApi.request = async path => {
+              if (!path.endsWith('/start')) return {ok:true};
+              started++;
+              return started===1 ? reply : new Promise(r => { finish=r; });
+            };
+            await ScrcpyGateApi.configured('sessions.create',{body:{deviceId:'F'}});
+            const count = sockets.length;
+            sockets.at(-1).onclose({code:1006});
+            for(let i=0;i<7;i++) show();
+            check(state.watchActive && timers.size===0 && started===1, 'foreground cannot consume retries or bypass access check');
+            diagnose({blocked:false}); await settle();
+            const timer = timers.values().next().value;
+            show(); show();
+            check(timers.size===1 && timers.has(timer) && timer.ms===1000, 'foreground keeps the original retry deadline');
+            timers.delete(timer); timer.fn(); await settle();
+            for(let i=0;i<7;i++) show();
+            check(state.watchActive && started===2 && !timers.size, 'foreground cannot create parallel reservations');
+            finish({...reply, viewer_token:'fresh'}); await settle();
+            check(sockets.length===count+1 && sockets.at(-1).url.includes('viewer_token=fresh'), 'retry still opens a fresh socket');
+            sockets.at(-1).onclose({code:1006});
+            await settle();
+            show();
+            diagnose({blocked:true}); await settle();
+            check(!state.watchActive && !timers.size && started===2, 'denied access cannot be retried from foreground');
+          } finally {
+            ScrcpyGateV2.suspendWatchForSwitch();
+            delete document.hidden;
+            delete window.ScrcpyGateAccess;
+            Math.random=realRandom; ScrcpyGateApi.request=realRequest;
+            window.setTimeout=realTimer; window.clearTimeout=realClear;
+          }
+        }""")
         page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared/mirror-grid.js"))
+        # Drive a real tile button and its HTTP/WS adapter. Only the server, decoder,
+        # and long backoff delays are simulated; verify decoded input as well as UI state.
+        page.evaluate("""async () => {
+          const assert = (ok, why) => { if (!ok) throw Error(why); };
+          const realTimer = window.setTimeout.bind(window), realRequest = ScrcpyGateApi.request;
+          const delays = [], starts = [], stopped = [], reservations = new Set(), fed = [], acks = [];
+          const oldPlayer = window.JMuxer;
+          const host = document.createElement('div');
+          document.body.append(host);
+          let pending, delayStart = false;
+          const grid = ScrcpyGateMirrorGrid.create({slotCount:1});
+          const settle = () => new Promise(r => realTimer(r, 0));
+          const wait = async f => {
+            for (let i=0; i<100; i++) { if (f()) return; await new Promise(r => realTimer(r, 10)); }
+            throw Error('grid transition timed out');
+          };
+          ScrcpyGateV2.suspendWatchForSwitch();
+          try {
+            window.setTimeout = (fn, ms, ...args) => {
+              if ([1500, 3000, 6000].includes(ms)) { delays.push(ms); ms = 0; }
+              return realTimer(fn, ms, ...args);
+            };
+            window.JMuxer = class {
+              constructor(opts) { this.opts = opts; this.frameDuration = 33; }
+              feed(x) { fed.push(x.video[3]); }
+              destroy() {}
+            };
+            ScrcpyGateApi.request = async (path, opts) => {
+              if (path.endsWith('/stop-self')) { stopped.push(opts.body); return {ok:true}; }
+              assert(path.endsWith('/start'), 'unexpected request: ' + path);
+              starts.push(opts.body);
+              const token = 'tile-' + starts.length;
+              reservations.add(token);
+              if (delayStart) await new Promise(r => { pending = r; });
+              return {ok:true, viewer_token:token};
+            };
+            const hello = ws => {
+              const url = new URL(ws.url), token = url.searchParams.get('viewer_token');
+              assert(url.searchParams.get('view') === 'grid' && reservations.delete(token),
+                'reconnect must consume a fresh grid reservation');
+              ws.readyState = 1;
+              ws.send = raw => { const msg = JSON.parse(raw); if (msg.type === 'rate_ack') acks.push([token, msg]); };
+              ws.onopen();
+              ws.onmessage({data:JSON.stringify({type:'hello', client_id:'c-'+token, video_transport:'raw-v2'})});
+            };
+            const probe = (ws, token) => ws.onmessage({data:JSON.stringify({type:'rate_probe', token})});
+            const packet = (ws, seq, key) => {
+              const bytes=new Uint8Array(36), view=new DataView(bytes.buffer);
+              bytes.set([83,71,86,50,1, key ? 1 : 0, 0,32]);
+              view.setUint32(8,seq); view.setUint32(12,1); view.setUint32(28,4);
+              bytes.set([0,0,1,key ? 0x65 : 0x41],32);
+              ws.onmessage({data:bytes.buffer});
+            };
+            const close = ws => { ws.readyState=3; return ws.onclose({code:1006}); };
+            grid.mount(host); grid.render([{id:'G',name:'G',online:true,permission:true}]);
+            grid.setThumbnailFps(5);
+            await grid.setActive(true);
+            const begin = sockets.length;
+            host.querySelector('[data-action="start"]').click();
+            await wait(() => sockets.length === begin+1);
+            let ws=sockets.at(-1); hello(ws); packet(ws,30,true); packet(ws,31,false);
+            probe(ws,'first'); probe(ws,'');
+            ws.readyState=0; probe(ws,'not-open'); ws.readyState=1;
+            const retired = ws;
+            await close(ws);
+            await wait(() => sockets.length === begin+2);
+            ws=sockets.at(-1); hello(ws); packet(ws,1,false); packet(ws,2,true); packet(ws,3,false);
+            retired.readyState=1; probe(retired,'stale'); probe(ws,'second');
+            assert(JSON.stringify(acks) === JSON.stringify([
+              ['tile-1',{type:'rate_ack',token:'first'}],
+              ['tile-2',{type:'rate_ack',token:'second'}]
+            ]), 'only the current open grid socket acknowledges its probe');
+            assert(fed.join() === '101,65,101,65', 'new decoder must wait for restarted IDR');
+            assert(host.querySelector('[data-state="playing"]'), 'reconnected grid must return to playing');
+            assert(starts.every(x => x.profile==='grid' && x.max_fps===5), 'keep grid quality across reconnect');
+            // Brief successes at WS-open (or even one picture) cannot restart the retry budget.
+            for (let i=0; i<2; i++) {
+              const before=sockets.length;
+              await close(ws); await wait(() => sockets.length === before+1);
+              ws=sockets.at(-1); hello(ws);
+            }
+            await close(ws);
+            assert(delays.join() === '1500,3000,6000' && !grid.isLive('G'), 'three bounded attempts');
+            // Stop while the next start reservation is pending. No stale socket or reservation survives.
+            host.querySelector('[data-action="start"]').click();
+            await wait(() => starts.length===5); await settle();
+            ws=sockets.at(-1); hello(ws); delayStart=true;
+            await close(ws);
+            await wait(() => !!pending);
+            const before=sockets.length;
+            host.querySelector('[data-action="stop"]').click();
+            pending(); await wait(() => stopped.some(s => s.viewer_token==='tile-6'));
+            assert(!grid.isLive('G') && sockets.length===before, 'stopped tile cannot be resurrected');
+          } finally {
+            grid.destroy(); host.remove(); ScrcpyGateApi.request=realRequest;
+            window.JMuxer=oldPlayer; window.setTimeout=realTimer;
+          }
+        }""")
         page.evaluate("""async () => {
           ScrcpyGateV2.suspendWatchForSwitch();
           const check = (ok, name) => { if (!ok) throw Error(name); };

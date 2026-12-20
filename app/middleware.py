@@ -306,7 +306,7 @@ async def security_middleware(request: Request, call_next):
     request.state.request_id = request_id
     started = time.monotonic()
     request_locale = i18n.locale_from_request(request)
-    is_alas_proxy = request.url.path.startswith("/alas/embed/proxy")
+    is_alas_proxy = security.alas_proxy_path(request.url.path)
     is_alas_shell = request.url.path in {"/alas/embed", "/alas/embed/"}
     is_alas_origin = security.is_alas_origin_request(request)
     is_static_asset = request.url.path.startswith(("/static/", "/shared/", "/vendor/", "/css/"))
@@ -404,8 +404,11 @@ async def security_middleware(request: Request, call_next):
         else:
             csp_value = main_csp
         response.headers.setdefault("Content-Security-Policy", csp_value)
-        if request.url.path in {"/alas/gateway", "/alas/gateway/"}:
-            response.headers.setdefault("Cache-Control", "no-store")
+        # These responses can contain CSRF tokens, one-time gateway tickets,
+        # or private account/device data. Keep static asset caching unchanged.
+        if (request.url.path.startswith("/api/") or is_alas_shell or csp_nonce
+                or request.url.path in {"/alas/gateway", "/alas/gateway/"}):
+            response.headers["Cache-Control"] = "no-store"
         if security.secure_cookie_enabled():
             response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         return response

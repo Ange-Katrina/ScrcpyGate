@@ -1,0 +1,66 @@
+name: WebRTC regression checks
+
+# This is a test-only workflow. Publishing and deployments stay in Builds.yml.
+on:
+  push:
+    branches: [dev-WebRTC]
+  pull_request:
+    branches: [dev-WebRTC]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: webrtc-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: rtc/go.sum
+      - name: Install source and runtime check dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
+      - name: Check source boundaries and all project syntax
+        run: |
+          python tools/ci.py check-files
+          python -m ruff check --no-cache app adb_manager.py scrcpy.py tools rtc/check_lab.py
+          while IFS= read -r -d '' file; do node --check "$file"; done < <(git ls-files -z '*.js')
+          for file in deploy.sh docker-entrypoint.sh tools/*.sh rtc/*.sh; do sh -n "$file"; done
+      - name: Run backend and browser unit tests
+        env:
+          WEB_SCRCPY_DATA_DIR: ${{ runner.temp }}/scrcpygate-checks
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          mkdir -p "$WEB_SCRCPY_DATA_DIR"
+          python -m unittest discover -s tools -p 'check_*.py'
+          node --test tools/check_*.js
+      - name: Smoke-test real HTTP and WebSocket handlers on loopback
+        run: python -m tools.ci_native
+      - name: Verify RTC modules, race tests and static analysis
+        working-directory: rtc
+        run: |
+          go mod download
+          go mod verify
+          go test -mod=readonly -race -cover -count=1 ./...
+          go vet -mod=readonly ./...
+      - name: Build Linux amd64 gateway and ARM64 device helper
+        run: sh rtc/build.sh amd64
+      - name: Check for changes to versioned sources or unexpected outputs
+        run: |
+          git diff --exit-code HEAD --
+          test -z "$(git ls-files --others --exclude-standard)"

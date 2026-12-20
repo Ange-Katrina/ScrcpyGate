@@ -22,6 +22,7 @@ ROOT_FILES = (
     "VERSION",
     "adb_manager.py",
     "compose.host.yaml",
+    "compose.rtc.lan.yaml",
     "compose.rtc.yaml",
     "compose.build.yaml",
     "compose.yaml",
@@ -35,6 +36,9 @@ ROOT_FILES = (
     "scrcpy-server-auto-3.1",
     "scrcpy-server-auto-5.1",
     "rtc/README.md",
+    "rtc/build.sh",
+    "rtc/check_lab.py",
+    "rtc/env.lan.example",
     "rtc/go.mod",
     "rtc/go.sum",
     "rtc/main.go",
@@ -103,30 +107,30 @@ def _relative_path(root: Path, path: Path) -> str:
 
 
 def _release_files(root: Path) -> list[Path]:
-    paths: list[Path] = []
-    for relative in ROOT_FILES:
-        path = root / relative
-        if not path.is_file() or path.is_symlink():
-            raise ManifestError(f"required release input is missing or not a regular file: {relative}")
-        _relative_path(root, path)
-        if relative == ".env.example":
-            _validate_example(path)
-        paths.append(path)
-
+    # git status ignores local caches and overrides. Walk the index rather than
+    # reading every file in the working directory that looks like build input.
+    tracked = set(_run_git(root, "ls-files", "--cached", "-z").split("\0"))
+    missing = set(ROOT_FILES) - tracked
+    if missing:
+        raise ManifestError(f"required release input is not tracked: {min(missing)}")
+    paths = set(ROOT_FILES)
     for directory in ROOT_DIRECTORIES:
         base = root / directory
         if not base.is_dir() or base.is_symlink():
             raise ManifestError(f"required release directory is missing: {directory}")
-        for path in sorted(base.rglob("*")):
-            relative_parts = path.relative_to(root).parts
-            if any(part in SKIPPED_NAMES for part in relative_parts):
-                continue
-            if path.is_symlink():
-                raise ManifestError(f"release input cannot be a symbolic link: {path.relative_to(root)}")
-            if path.is_file():
-                _relative_path(root, path)
-                paths.append(path)
-    return sorted(set(paths), key=lambda path: path.relative_to(root).as_posix())
+        paths.update(name for name in tracked if name.startswith(directory + "/")
+                     and not (set(Path(name).parts) & SKIPPED_NAMES))
+
+    result = []
+    for relative in sorted(paths):
+        path = root / relative
+        if not path.is_file() or path.resolve() != path:
+            raise ManifestError(f"release input is missing, non-regular or symbolic: {relative}")
+        _relative_path(root, path)
+        if relative == ".env.example":
+            _validate_example(path)
+        result.append(path)
+    return result
 
 
 def _validate_example(path: Path) -> None:

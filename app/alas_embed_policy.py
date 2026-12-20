@@ -494,21 +494,6 @@ def _is_restricted_user_entry_label(value: object) -> bool:
     return compact in alas_visibility.visibility_rules()["labels"]
 
 
-def _route_marker_matches_words(value: object, marker: str) -> bool:
-    """Return True when ``marker`` names a whole word of ``value``.
-
-    Thin policy-side alias of the shared matcher in :mod:`app.alas_policy_json`, so the
-    HTTP layer (``proxy_decision`` / query / body checks) and the WebSocket layer use
-    exactly one implementation.  ALAS names its options in CamelCase, and a plain
-    substring test let the management marker ``manage`` match ``GameManager``: the two
-    ``GameManager_*`` options were then treated as restricted entries, so a bound user
-    saw them on the page while every click or edit was denied.  CJK markers keep plain
-    substring semantics because Chinese text has no word separators
-    (``管理员工具`` has to match ``管理``).
-    """
-    return alas_policy_json.marker_matches_words(value, marker)
-
-
 def _is_restricted_user_entry_route(value: object) -> bool:
     compact = _compact_text(value)
     if not compact:

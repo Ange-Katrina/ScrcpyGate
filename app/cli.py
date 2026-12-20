@@ -298,8 +298,7 @@ def main() -> int:
         print(json.dumps({"ok": after == "off", "mode_before": before, "mode_after": after}, sort_keys=True))
         return 0 if after == "off" else 1
 
-    storage.init_db()
-    print(f"unknown command: {command}", file=sys.stderr)
+    print("unknown command", file=sys.stderr)
     return 2
 
 

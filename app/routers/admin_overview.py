@@ -478,13 +478,13 @@ async def admin_dashboard_snapshot(request: Request):
                 "status": "unreachable",
                 "error": public_error_detail(exc),
             }
+        # Recompute only when this request replaced the local ALAS summary.
+        payload["attention"] = _dashboard_attention_items(
+            payload.get("devices") or [],
+            payload.get("users") or [],
+            payload.get("alas") or {},
+        )
     payload["updated_at"] = int(time.time())
-    # Recompute the pending list once the runtime ALAS state is known.
-    payload["attention"] = _dashboard_attention_items(
-        payload.get("devices") or [],
-        payload.get("users") or [],
-        payload.get("alas") or {},
-    )
     return payload
 
 

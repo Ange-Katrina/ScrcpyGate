@@ -1,0 +1,38 @@
+# Use last, after compose.build.yaml and compose.rtc.yaml, on Linux only.
+# Native UDP candidates on the host LAN; HTTP and ADB remain private.
+name: scrcpygate-rtc-lab
+
+services:
+  scrcpygate:
+    image: scrcpygate:rtc-lab
+    container_name: scrcpygate-rtc-lab
+    restart: "no"
+    network_mode: host
+    ports: !reset []
+    networks: !reset []
+    env_file: !reset []
+    environment:
+      SCRCPYGATE_IMAGE: scrcpygate:rtc-lab
+      WEB_SCRCPY_INTERNAL_BIND: 127.0.0.1
+      WEB_SCRCPY_INTERNAL_PORT: ${SG_RTC_LAB_HTTP_PORT:-5001}
+      PUBLIC_BASE_URL: http://127.0.0.1:${SG_RTC_LAB_HTTP_PORT:-5001}
+      ALLOWED_HOSTS: 127.0.0.1,localhost
+      ALLOWED_ORIGINS: http://127.0.0.1:${SG_RTC_LAB_HTTP_PORT:-5001},http://localhost:${SG_RTC_LAB_HTTP_PORT:-5001}
+      TRUST_PROXY: "false"
+      SESSION_COOKIE_SECURE: "false"
+      SCRCPY_SERVER_VERSION: "5.1"
+      SCRCPY_STREAM_MODE: raw
+      # Host networking would otherwise reuse the host's default ADB daemon
+      # (TCP 5037). This filesystem socket and the lab's keys stay in the container.
+      ADB_SERVER_SOCKET: localfilesystem:/tmp/scrcpygate-rtc-lab-adb.sock
+      ADB_PATH: ""
+      SG_RTC_TARGET: ${SG_RTC_LAB_TARGET:?Set SG_RTC_LAB_TARGET to one test Android ADB address}
+      SG_RTC_IPS: ${SG_RTC_LAB_LAN_IP:?Set SG_RTC_LAB_LAN_IP to the Linux host LAN IPv4 address}
+      SG_RTC_INTERFACES: ""
+      SG_RTC_ICE_JSON: "[]"
+      SG_RTC_TRACE_GAPS: ${SG_RTC_LAB_TRACE_GAPS:-0}
+    volumes:
+      - rtc-lab-data:/app/data
+
+volumes:
+  rtc-lab-data:

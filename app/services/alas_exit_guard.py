@@ -108,14 +108,27 @@ async def _run_after_grace(username: str, entry: dict) -> None:
         return
     entry["last_run_at"] = time.monotonic()
     try:
-        restarted = await asyncio.to_thread(_restart_stopped_configs, username, user)
+        restarted = await asyncio.to_thread(_restart_stopped_configs, username)
     except Exception:
         log_event(log, "ALAS_EXIT_GUARD_FAILED", level=logging.WARNING, user=username)
         return
     log_event(log, "ALAS_EXIT_GUARD_RUN", user=username, restarted=restarted)
 
 
-def _restart_stopped_configs(username: str, user: dict) -> list[str]:
+def _may_restart(username: str, config_name: str, device_id: str) -> bool:
+    """Apply the current account, binding and device gates to a deferred restart."""
+    user = storage.get_user(username)
+    if not user or not storage.user_is_active(user) or user["must_change_password"]:
+        return False
+    binding = storage.get_user_alas_binding(username, config_name, device_id or None)
+    if not binding or str(binding.get("device_id") or "") != device_id:
+        return False
+    if device_id and not storage.user_can(username, device_id, "view"):
+        return False
+    return user["role"] == "admin" or bool(device_id and binding.get("can_run"))
+
+
+def _restart_stopped_configs(username: str) -> list[str]:
     """Restart each bound config that is stopped or unhealthy (blocking)."""
     restarted: list[str] = []
     try:
@@ -123,21 +136,26 @@ def _restart_stopped_configs(username: str, user: dict) -> list[str]:
     except Exception:
         log_event(log, "ALAS_EXIT_GUARD_BINDINGS_FAILED", level=logging.WARNING, user=username)
         return restarted
-    is_admin = user.get("role") == "admin"
     seen: set[str] = set()
     for binding in bindings:
         name = str(binding.get("config_name") or "").strip()
         if not name or name in seen:
             continue
         seen.add(name)
-        if not is_admin and not binding.get("can_run"):
+        device_id = str(binding.get("device_id") or "")
+        if not _may_restart(username, name, device_id):
             continue
         try:
-            status = str(alas.status_for_config(name, False).get("status") or "")
+            state = alas.status_for_config(name, False)
+            status = str(state.get("status") or "")
         except Exception:
             log_event(log, "ALAS_EXIT_GUARD_STATUS_FAILED", level=logging.WARNING, user=username, config=name)
             continue
-        if status not in RESTARTABLE_STATUSES:
+        if not state.get("ok") or state.get("config") != name or status not in RESTARTABLE_STATUSES:
+            continue
+        # The upstream status check can take seconds; permissions can change
+        # while it runs, so check again immediately before the write.
+        if not _may_restart(username, name, device_id):
             continue
         try:
             result = alas.control_for_config("restart", name)

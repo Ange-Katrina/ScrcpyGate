@@ -10,7 +10,8 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from app.mirror_runtime import ClientSession, StreamNotice, StreamReset
 from app.mirror_websocket import _VideoStreamState
-from app.rtc_bridge import RTCBridge, SignalingPipe
+from app.rtc_bridge import RTCBridge, RTCSetupError, SignalingPipe
+from scrcpy import Scrcpy
 
 
 class SignalingChecks(unittest.IsolatedAsyncioTestCase):
@@ -49,6 +50,36 @@ class SignalingChecks(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.client.rtc_active)
         self.session.prime_client.assert_called_once_with(self.client, reason='rtc_fallback')
         self.bridge.detach.assert_awaited_once_with('one')
+
+    async def test_fallback_primes_before_slow_peer_cleanup(self):
+        await self.send("rtc_offer")
+        await self.state.negotiation
+        await self.send("rtc_playing")
+        started, ready = asyncio.Event(), asyncio.Event()
+
+        async def detach(_):
+            started.set()
+            await ready.wait()
+
+        self.bridge.detach.side_effect = detach
+        result = asyncio.create_task(self.send("rtc_fallback"))
+        try:
+            await asyncio.wait_for(started.wait(), 1)
+            self.assertFalse(self.client.rtc_active)
+            self.assertFalse(result.done())
+            self.session.prime_client.assert_called_once_with(self.client, reason="rtc_fallback")
+        finally:
+            ready.set()
+            await result
+
+    async def test_previous_generation_fallback_does_not_prime_new_stream(self):
+        await self.send("rtc_offer")
+        await self.state.negotiation
+        await self.send("rtc_playing")
+        self.session._current_video_generation.return_value = 9
+        await self.send("rtc_fallback")
+        self.session.prime_client.assert_not_called()
+        self.bridge.detach.assert_awaited_once_with("one")
 
     async def test_stale_signal_and_stale_ready(self):
         await self.send('rtc_offer', 7)
@@ -167,3 +198,196 @@ class SignalingChecks(unittest.IsolatedAsyncioTestCase):
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         bridge.host.discard.assert_called_once()
+
+
+class StartupChecks(unittest.TestCase):
+    def test_local_ice_offer_overlaps_device_install(self):
+        bridge = RTCBridge(["adb", "-s", "test"], "host", "agent")
+        host, agent, mirror = Mock(), Mock(), Mock()
+        agent.expect.side_effect = lambda kind, _: {"sdp": "answer"} if kind == "answer" else {}
+        gather = threading.Barrier(2, timeout=1)
+        installed = threading.Event()
+
+        def local_offer(kind, timeout):
+            gather.wait()
+            return {"sdp": "offer", "port": 1234}
+
+        def adb_run(args, **_):
+            if args[3] == "push":
+                gather.wait()
+            else:
+                self.assertEqual(args[3:6], ["shell", "chmod", "700"])
+                installed.set()
+
+        def worker(*args, **_):
+            if args[0][0] == "host":
+                return host
+            self.assertTrue(installed.is_set(), "agent launched before its executable was ready")
+            return agent
+
+        host.expect.side_effect = local_offer
+        module = "app.rtc_bridge."
+        with patch(module+"subprocess.run", side_effect=adb_run), \
+                patch(module+"SignalingPipe", side_effect=worker), \
+                patch(module+"socket.create_connection", return_value=mirror) as connect:
+            bridge.prepare()
+        connect.assert_called_once_with(("127.0.0.1", 1234), timeout=2)
+        self.assertEqual(bridge.video, mirror)
+        host.send.assert_called_once_with({"type": "upstream_answer", "sdp": "answer"})
+        self.assertEqual([c.args[0] for c in agent.expect.call_args_list], ["answer", "ice"])
+
+    def test_direct_ice_retry_is_bounded_and_uses_fresh_peers(self):
+        for external, fail_again in [(False, False), (False, True), (True, False)]:
+            bridge = RTCBridge(["adb", "-s", "test"], "host", "agent")
+            h1, a1, h2, a2 = Mock(), Mock(), Mock(), Mock()
+            h1.expect.return_value = {"port": 1234, "sdp": "first"}
+            h2.expect.return_value = {"port": 2345, "sdp": "second"}
+            a1.expect.side_effect = [{"sdp": "answer1"}, TimeoutError()]
+            a2.expect.side_effect = [{"sdp": "answer2"}, TimeoutError() if fail_again else {}]
+            first, second = Mock(), Mock()
+            with (patch.dict(os.environ, SG_RTC_ICE_JSON="[{}]" if external else "[]"),
+                  patch.object(bridge, "_install_agent") as install,
+                  patch("app.rtc_bridge.SignalingPipe", side_effect=[h1, a1, h2, a2]) as launch,
+                  patch("app.rtc_bridge.socket.create_connection", side_effect=[first, second])):
+                if fail_again or external:
+                    with self.assertRaisesRegex(RTCSetupError, "upstream_ice"):
+                        bridge.prepare()
+                else:
+                    bridge.prepare()
+                    self.assertIs(bridge.video, second)
+                install.assert_called_once()
+                self.assertEqual(launch.call_count, 2 if external else 4)
+                if not external:
+                    first.close.assert_called_once()
+                    h1.stop.assert_called_once()
+                    a1.stop.assert_called_once()
+                    a1.expect.assert_called_with("ice", 1.5)
+                    a2.expect.assert_called_with("ice", 2.5)
+                    self.assertEqual(a2.send.call_args.args[0]["sdp"], "second")
+
+    def test_preparation_error_is_staged_without_sdp(self):
+        bridge = RTCBridge([], "host", "agent")
+        with patch.object(bridge, "_install_agent"), \
+                patch("app.rtc_bridge.SignalingPipe", side_effect=TimeoutError("untrusted text")):
+            with self.assertRaisesRegex(RTCSetupError, r"^RTC setup failed at bridge_launch$") as failure:
+                bridge.prepare()
+        self.assertEqual(failure.exception.stage, "bridge_launch")
+
+    def simulate_start(self, *, rtc_failure=True, clean_forward=True, direct_failure=False, prepare_failure=False):
+        server = Scrcpy()
+        server.device_address = "test"
+        bridge = Mock()
+        routes, dials, removed, started = [], [], [], []
+        stages, stream_exit = [], Mock()
+        rtc_started = threading.Event()
+        direct_started = threading.Event()
+        if prepare_failure:
+            bridge.prepare.side_effect = RTCSetupError("upstream_ice")
+
+        def android():
+            via_rtc = server.rtc is bridge
+            process = Mock()
+            server.android_process = process
+            started.append((via_rtc, process))
+            (rtc_started if via_rtc else direct_started).set()
+
+        def connect_rtc():
+            self.assertTrue(rtc_started.wait(1))
+            if rtc_failure:
+                # An Android exit racing the agent handshake must not be
+                # published as a live-session exit after the direct retry.
+                server._notify_stream_exit("old transport exited")
+                raise TimeoutError("agent handshake missing")
+            return Mock()
+
+        def setup_forward():
+            routes.append(server.rtc is bridge)
+            server.local_port = 6700 + len(routes)
+
+        def dial(*, tcp_nodelay, **options):
+            self.assertTrue(tcp_nodelay)
+            via_rtc = server.rtc is bridge
+            self.assertTrue((rtc_started if via_rtc else direct_started).wait(1))
+            dials.append((via_rtc, options.get("expect_dummy", False)))
+            if direct_failure:
+                raise ConnectionError("direct transport did not start")
+            return Mock()
+
+        def remove(_adb, target, port):
+            self.assertEqual(target, "test")
+            removed.append(port)
+            return clean_forward
+
+        with patch("scrcpy.RTCBridge.select", return_value=bridge) as select, \
+                patch.object(server.adb_manager, "get_device_state", return_value="device"), \
+                patch.object(server, "setup_adb_forward", side_effect=setup_forward), \
+                patch.object(server, "start_server", side_effect=android), \
+                patch.object(server, "push_server_to_device", return_value=True), \
+                patch.object(bridge, "connect_video", side_effect=connect_rtc), \
+                patch.object(server, "_connect_forward_socket", side_effect=dial), \
+                patch("scrcpy._remove_adb_forward", side_effect=remove), \
+                patch.object(server, "receive_video_data") as video, \
+                patch.object(server, "handle_control_conn"):
+            ok = server.scrcpy_start(Mock(), 3000000, stream_exit_callback=stream_exit,
+                                     timing_callback=lambda stage, _: stages.append(stage))
+            select.assert_called_once()
+            self.assertEqual(bridge.connect_video.call_count, 0 if prepare_failure else 1)
+            self.assertEqual(bridge.stop.call_count, int(rtc_failure or prepare_failure))
+            if ok:
+                server.video_thread.join(1)
+                self.assertEqual(server.unexpected_exit_reason, "")
+            if ok:
+                video.assert_called_once()
+                stream_exit.assert_not_called()
+                server._notify_stream_exit("active transport exited")
+                stream_exit.assert_called_once_with("active transport exited")
+            else:
+                video.assert_not_called()
+                stream_exit.assert_not_called()
+            if rtc_failure and started and not prepare_failure:
+                started[0][1].terminate.assert_called_once()
+            # Capture which forward(s) were removed before retiring the fixture.
+            results = (ok, routes, dials, removed.copy(), stages)
+            if ok:
+                server.scrcpy_stop()
+            return results
+
+    def test_agent_handshake_failure_retries_direct_once(self):
+        ok, routes, dials, removed, stages = self.simulate_start()
+        self.assertTrue(ok)
+        self.assertEqual(routes, [True, False])
+        self.assertEqual(dials, [(False, True), (False, False)])
+        self.assertEqual(removed, [6701])
+        self.assertIn("rtc_adb_retry", stages)
+
+    def test_no_direct_retry_if_old_forward_could_not_be_retired(self):
+        with patch("scrcpy._remember_orphan_forward"):
+            ok, routes, dials, removed, stages = self.simulate_start(clean_forward=False)
+        self.assertFalse(ok)
+        self.assertEqual(routes, [True])
+        self.assertEqual(dials, [])
+        self.assertEqual(removed, [6701])
+        self.assertNotIn("rtc_adb_retry", stages)
+
+    def test_failed_direct_retry_does_not_start_a_third_attempt(self):
+        ok, routes, dials, removed, _ = self.simulate_start(direct_failure=True)
+        self.assertFalse(ok)
+        self.assertEqual(routes, [True, False])
+        self.assertEqual(dials, [(False, True)])
+        self.assertEqual(removed, [6701, 6702])
+
+    def test_successful_webrtc_takes_video_before_control(self):
+        ok, routes, dials, removed, stages = self.simulate_start(rtc_failure=False)
+        self.assertTrue(ok)
+        self.assertEqual(routes, [True])
+        self.assertEqual(dials, [(True, False)])
+        self.assertEqual(removed, [])
+        self.assertNotIn("rtc_adb_retry", stages)
+
+    def test_failed_preparation_starts_standard_adb_directly(self):
+        ok, routes, dials, removed, stages = self.simulate_start(prepare_failure=True)
+        self.assertTrue(ok)
+        self.assertEqual(routes, [False])
+        self.assertEqual(dials, [(False, True), (False, False)])
+        self.assertEqual(removed, [])
+        self.assertNotIn("rtc_adb_retry", stages)

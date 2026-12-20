@@ -139,16 +139,22 @@
   // arrives, regardless of which came first: sourceopen or the keyframe.
   var drains = new WeakMap();
   function drainAfterAppend(player) {
+    // The normal one-sample append empties the queue synchronously. Avoid
+    // touching the native SourceBuffer (or adding a listener) in that path.
+    var controller = player.bufferControllers && player.bufferControllers.video;
+    if (!controller || !controller.queue || !controller.queue.length ||
+        drains.has(player) || typeof player.releaseBuffer !== 'function') return;
     var source = player.mediaSource;
     var buffer = source && source.sourceBuffers && source.sourceBuffers[0];
-    var controller = player.bufferControllers && player.bufferControllers.video;
-    if (controller && controller.queue && !controller.queue.length) return;
-    if (!buffer || !buffer.updating || drains.has(player) || typeof player.releaseBuffer !== 'function') return;
+    if (!buffer || !buffer.updating) return;
     function drain() {
       if (drains.get(player) !== drain) return;
       drains.delete(player);
       if (player.mediaSource === source && player.mseReady && source.readyState === 'open') {
         player.releaseBuffer();
+        // A vendor cleanup listener can start remove() during this same
+        // updateend. If that kept the tail queued, wait for its completion.
+        drainAfterAppend(player);
       }
     }
     drains.set(player, drain);
@@ -184,14 +190,17 @@
     player.feed(input);
     // With flushingTime=0 the vendor retries a busy SourceBuffer only
     // when another frame arrives. Flush the end of a burst on updateend.
-    if (video && (video.readyState < 2 || player.sgSmoothPlayback)) drainAfterAppend(player);
+    if (video) drainAfterAppend(player);
     if (!packet.keyframe || !video || video.readyState >= 2) return;
     // Some MSE decoders need a second sample even on a static screen.
     // Repeat only an isolated IDR locally, never across a delta or teardown.
     startupTimers.set(player, setTimeout(function () {
       startupTimers.delete(player);
       if (video.readyState >= 2) return;
-      try { player.feed({ video: bytes, duration: input.duration, isLastVideoFrameComplete: true }); } catch (e) {}
+      try {
+        player.feed({ video: bytes, duration: input.duration, isLastVideoFrameComplete: true });
+        drainAfterAppend(player);
+      } catch (e) {}
     }, 150));
   }
 

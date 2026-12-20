@@ -73,7 +73,8 @@ def normalize_origin(value: str | None) -> str:
         port = parsed.port
     except ValueError:
         return ""
-    port = f":{port}" if port else ""
+    default_port = 443 if parsed.scheme == "https" else 80
+    port = f":{port}" if port is not None and port != default_port else ""
     host = parsed.hostname.lower().rstrip(".")
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"
@@ -122,14 +123,11 @@ def _allowed_origins_from_raw(allowed_origins_raw: str, public_base_raw: str) ->
 
 
 def allowed_origins() -> frozenset[str]:
-    origins = set(_allowed_origins_from_raw(
+    # An isolated iframe is a destination, not a trusted origin for the app.
+    return _allowed_origins_from_raw(
         _read_env_str("ALLOWED_ORIGINS", DEFAULTS["ALLOWED_ORIGINS"]),
         _read_env_str("PUBLIC_BASE_URL", DEFAULTS["PUBLIC_BASE_URL"]),
-    ))
-    origin = alas_gateway.configured_origin()
-    if origin:
-        origins.add(origin)
-    return frozenset(origins)
+    )
 
 
 def connection_origin(connection: Request | WebSocket) -> str:
@@ -152,11 +150,12 @@ def is_alas_origin_request(connection: Request | WebSocket) -> bool:
     return bool(expected and connection_origin(connection) == expected)
 
 
+def alas_proxy_path(path: str) -> bool:
+    return path == "/alas/embed/proxy" or path.startswith("/alas/embed/proxy/")
+
+
 def alas_route_allowed(path: str) -> bool:
-    normalized = str(path or "")
-    return normalized == "/healthz" or normalized in {"/alas/gateway", "/alas/gateway/", "/alas/access-status"} or normalized.startswith(
-        "/alas/embed/proxy"
-    )
+    return path in {"/healthz", "/alas/gateway", "/alas/gateway/", "/alas/access-status"} or alas_proxy_path(path)
 
 
 def alas_cookie_secure() -> bool:
@@ -188,11 +187,11 @@ def origin_allowed(origin: str | None, request_host_url: str | None = None) -> b
     normalized = normalize_origin(origin)
     if not normalized:
         return False
-    if normalized in allowed_origins():
-        return True
-    if request_host_url:
-        return normalized == normalize_origin(request_host_url.rstrip("/"))
-    return False
+    target = normalize_origin(request_host_url)
+    # Even an overly broad ALLOWED_ORIGINS must not cross this boundary.
+    if normalized == alas_gateway.configured_origin():
+        return normalized == target
+    return normalized == target or normalized in allowed_origins()
 
 
 @lru_cache(maxsize=64)
@@ -339,7 +338,7 @@ def enforce_http_boundary(request: Request) -> None:
         queue_audit_event(request, action="http_boundary", reason="host_rejected")
         raise HTTPException(status_code=400, detail=i18n.translate("server.security.bad_request"))
     origin = request.headers.get("origin")
-    if origin and not origin_check_exempt(request) and not origin_allowed(origin, str(request.base_url).rstrip("/")):
+    if origin and not origin_check_exempt(request) and not origin_allowed(origin, connection_origin(request)):
         log.warning("ORIGIN_REJECT path=%s origin=%s base=%s allowed=%s", request.url.path, origin, str(request.base_url).rstrip("/"), sorted(allowed_origins()))
         queue_audit_event(request, action="http_boundary", reason="origin_rejected")
         raise HTTPException(status_code=403, detail=i18n.translate("server.security.forbidden"))
@@ -462,9 +461,16 @@ def require_active_user(request: Request) -> dict:
 
 
 def csrf_valid(request: Request, provided: str) -> bool:
+    # compare_digest accepts only ASCII when comparing strings. An invalid
+    # client token must be denied rather than turn into a server error.
+    if not isinstance(provided, str) or not provided or not provided.isascii():
+        return False
     sess = get_current_session(request)
-    expected = str(sess.get("csrf_token", "")) if sess else ""
-    return bool(sess and provided and expected and secrets.compare_digest(provided, expected))
+    expected = sess.get("csrf_token") if sess else None
+    return bool(
+        isinstance(expected, str) and expected and expected.isascii()
+        and secrets.compare_digest(provided, expected)
+    )
 
 
 def verify_csrf_token(request: Request, provided: str) -> None:
@@ -502,10 +508,13 @@ def websocket_session(ws: WebSocket) -> dict | None:
 
 def websocket_session_valid(ws: WebSocket, username: str, session_id: str) -> bool:
     expected_session_id = str(session_id or "").strip()
-    if not expected_session_id:
+    if not expected_session_id or not expected_session_id.isascii():
         return False
     actual_session_id = websocket_session_id(ws)
-    if not actual_session_id or not secrets.compare_digest(actual_session_id, expected_session_id):
+    if (
+        not actual_session_id or not actual_session_id.isascii()
+        or not secrets.compare_digest(actual_session_id, expected_session_id)
+    ):
         return False
     session = storage.get_session(expected_session_id)
     if not session or session.get("username") != username:
@@ -545,12 +554,15 @@ def websocket_origin_allowed(ws: WebSocket) -> bool:
         return False
     if host_from_header(host) not in allowed_hosts():
         return False
+    target = connection_origin(ws)
+    gateway = alas_gateway.configured_origin()
+    if gateway and target == gateway:
+        # HTTP host routing does not run for WebSockets. Only the gateway's
+        # own proxy socket belongs on this origin; primary routes never do.
+        return alas_proxy_path(ws.url.path) and normalize_origin(origin) == gateway
     if not origin:
         return env_bool("ALLOW_MISSING_WEBSOCKET_ORIGIN", DEFAULTS["ALLOW_MISSING_WEBSOCKET_ORIGIN"])
-    proto = ws.headers.get("x-forwarded-proto") or ws.url.scheme.replace("ws", "http", 1)
-    if not origin_allowed(origin, f"{proto}://{host}"):
-        return False
-    return True
+    return origin_allowed(origin, target)
 
 
 def websocket_access_decision(ws: WebSocket):

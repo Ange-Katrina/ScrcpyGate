@@ -24,6 +24,7 @@ from ..video_options import (
     profile_payloads,
     resolve_default_projection_profile,
     settings_to_video_options,
+    stream_mode_or_default,
 )
 from .alas_service import (
     ADMIN_ALAS_OVERVIEW_CONCURRENCY,
@@ -89,8 +90,10 @@ def user_video_fallback(
     if resolved_default["using_emergency"]:
         default_options = emergency_video_options(enabled_modes, max_size_limit)
     else:
+        default_mode = str(settings.get("scrcpy_stream_mode") or "raw").strip().lower()
         default_options = normalize_video_options(
-            {"profile": resolved_default["profile_id"]},
+            {"profile": resolved_default["profile_id"],
+             "scrcpy_stream_mode": stream_mode_or_default(default_mode, enabled_modes)},
             DEFAULT_VIDEO_OPTIONS,
             profiles=projection_profiles,
             enabled_stream_modes=enabled_modes,
@@ -100,8 +103,7 @@ def user_video_fallback(
         )
 
     stored_profile = str((stored or {}).get("profile") or "").strip()
-    stored_valid = stored_profile in projection_profiles and stored_profile in enabled_presets
-    if stored_valid:
+    if stored_profile in projection_profiles and stored_profile in enabled_presets:
         try:
             stored_options = normalize_video_options(
                 {},
@@ -122,7 +124,7 @@ def user_video_fallback(
                     "using_emergency": False,
                 }
         except VideoOptionError:
-            stored_valid = False
+            pass
 
     return default_options, {
         "requested_preset_id": stored_profile,

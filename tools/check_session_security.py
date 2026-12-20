@@ -7,7 +7,10 @@ import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
+from fastapi import HTTPException
+from starlette.requests import Request
 from starlette.responses import Response
+from starlette.websockets import WebSocket
 
 from app import alas_gateway, security
 from app.account_access import UserConnectionRegistry
@@ -20,6 +23,47 @@ CHILD_ENV = {k: os.environ[k] for k in ("SYSTEMROOT", "APPDATA") if os.name == "
 
 
 class SessionSecurity(unittest.IsolatedAsyncioTestCase):
+    def test_gateway_origin_scoping(self):
+        primary = "https://app.example.test"
+        gateway = "https://alas.example.test"
+        env = dict(PUBLIC_BASE_URL=primary, ALAS_EMBED_ORIGIN=gateway,
+                   ALLOWED_ORIGINS=gateway, TRUST_PROXY="true", TRUSTED_PROXY_IPS="127.0.0.1")
+        # Model a TLS-terminating trusted proxy; never connect to a host.
+        def conn(host, origin, path, *, ws=False):
+            headers = [(b"host", host.encode()), (b"x-forwarded-proto", b"https")]
+            if origin:
+                headers.append((b"origin", origin.encode()))
+            scope = dict(type="websocket" if ws else "http", scheme="ws" if ws else "http",
+                         path=path, method="GET", headers=headers, client=("127.0.0.1", 1234),
+                         server=("localhost", 8080), query_string=b"")
+            return WebSocket(scope, None, None) if ws else Request(scope)
+
+        with patch.dict(os.environ, env):
+            main, embed = "app.example.test", "alas.example.test:443"
+            security.enforce_http_boundary(conn(main, primary, "/api/me"))
+            security.enforce_http_boundary(conn(embed, gateway, "/alas/embed/proxy/"))
+            security.enforce_http_boundary(conn(embed, None, "/alas/gateway"))
+            with self.assertRaises(HTTPException) as denied:
+                security.enforce_http_boundary(conn(main, gateway, "/api/me"))
+            self.assertEqual(denied.exception.status_code, 403)
+            for target, origin, path, expected in [
+                (main, primary, "/ws/events", True),
+                (embed, gateway, "/alas/embed/proxy/", True),
+                (main, gateway, "/ws/events", False),
+                (embed, gateway, "/ws/events", False),
+                (embed, primary, "/alas/embed/proxy/", False),
+                (embed, gateway, "/alas/embed/proxy-other", False),
+            ]:
+                with self.subTest(target=target, origin=origin, path=path):
+                    self.assertEqual(security.websocket_origin_allowed(conn(target, origin, path, ws=True)), expected)
+
+    def test_gateway_disabled_retains_configured_origin(self):
+        allowed = "https://client.example.test"
+        with patch.dict(os.environ, ALAS_EMBED_ORIGIN="", ALLOWED_ORIGINS=allowed):
+            self.assertTrue(security.origin_allowed(allowed, "https://app.example.test"))
+            self.assertEqual(security.normalize_origin("https://[::1]:443"), "https://[::1]")
+            self.assertNotEqual(security.normalize_origin("https://app.test:8443"), "https://app.test")
+
     def test_https_cookie(self):
         with patch.dict(os.environ, PUBLIC_BASE_URL="https://example.test", SESSION_COOKIE_SECURE="false"):
             response = Response()
@@ -46,6 +90,41 @@ class SessionSecurity(unittest.IsolatedAsyncioTestCase):
         second.close.assert_not_awaited()
         await registry.close_session_connections("viewer", "second")
         second.close.assert_awaited_once()
+
+    def test_private_responses_and_primary_handshake(self):
+        # Exercise the real ASGI routes with an isolated DB and in-process
+        # transport. No server, ADB device, or external gateway is required.
+        with tempfile.TemporaryDirectory() as directory:
+            subprocess.run([sys.executable, "-c", """
+import secrets
+from starlette.testclient import TestClient
+from app import storage
+from app.application import app
+storage.init_db()
+pw = secrets.token_urlsafe(24)
+storage.upsert_user("viewer", pw, "user")
+primary = "https://app.example.test"
+client = TestClient(app, base_url=primary, client=("127.0.0.1", 1234))
+try:
+    assert client.get("/api/me").status_code == 401
+    login = client.post("/api/auth/login", json={"username": "viewer", "password": pw},
+                        headers={"origin": primary})
+    assert login.status_code == 200, login.status_code
+    for path in ("/api/me", "/api/security/sessions", "/api/devices"):
+        response = client.get(path)
+        assert response.status_code == 200 and response.headers["cache-control"] == "no-store", path
+    assert client.get("/api/me").json()["csrf_token"] == login.json()["csrf_token"]
+    assert "immutable" in client.get("/shared/api.js?v=123").headers["cache-control"]
+    with client.websocket_connect("wss://app.example.test/ws/events", headers={"origin": primary}) as ws:
+        assert ws.receive_json()["type"] == "hello"
+    assert client.get("https://alas.example.test/api/me").status_code == 404
+    assert client.get("https://alas.example.test/alas/gateway", follow_redirects=False).status_code == 401
+finally:
+    client.close()
+"""], env={**CHILD_ENV, "WEB_SCRCPY_DATA_DIR": directory,
+            "INITIAL_ADMIN_PASSWORD": secrets.token_urlsafe(24),
+            "PUBLIC_BASE_URL": "https://app.example.test",
+            "ALAS_EMBED_ORIGIN": "https://alas.example.test"}, check=True)
 
     def test_rotation_eviction_and_disable(self):
         with tempfile.TemporaryDirectory() as directory:

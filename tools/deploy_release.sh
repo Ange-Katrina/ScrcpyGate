@@ -9,9 +9,10 @@
 #   sh tools/deploy_release.sh --image <ref> [--compose-dir DIR] [--service NAME] [--project NAME]
 #                             [--env-key KEY] [--health-url URL] [--timeout SECONDS] [--dry-run]
 #
-# 退出码：0 成功；2 健康检查失败但已回滚到上一版；3 回滚后仍不健康（或没有可回滚的版本）；
+# 退出码：0 成功；2 健康检查失败但已回滚到上一版；3 未能验证回滚后的镜像与健康状态；
 #        1 参数/环境错误（缺 docker/curl、compose.yaml 不支持 image 变量等）。
 set -eu
+umask 077
 
 IMAGE=""
 COMPOSE_DIR="$(pwd)"
@@ -58,103 +59,115 @@ done
 [ -n "$IMAGE" ] || { usage >&2; die "缺少 --image"; }
 [ -d "$COMPOSE_DIR" ] || die "找不到部署目录：$COMPOSE_DIR"
 [ -f "$COMPOSE_DIR/compose.yaml" ] || die "部署目录里没有 compose.yaml：$COMPOSE_DIR"
-command -v docker >/dev/null 2>&1 || die "找不到 docker"
-command -v curl >/dev/null 2>&1 || die "找不到 curl"
+case "$ENV_KEY" in ''|[0-9]*|*[!A-Za-z0-9_]*) die "--env-key 必须是有效的变量名" ;; esac
+case "$IMAGE" in -*|*[!a-zA-Z0-9._/@:-]*) die "镜像引用格式无效" ;; esac
 case "$TIMEOUT" in ''|*[!0-9]*) die "--timeout 必须是整数秒" ;; esac
-
+TIMEOUT=$(printf '%s' "$TIMEOUT" | sed 's/^0*//')
+[ -n "$TIMEOUT" ] && [ "$TIMEOUT" -le 86400 ] 2>/dev/null || die "--timeout 应为 1 至 86400 秒"
+COMPOSE_DIR=$(cd "$COMPOSE_DIR" && pwd -P)
 ENV_FILE="$COMPOSE_DIR/.env"
 
-# compose.yaml 必须真的插值这个键，否则写 .env 只是自我安慰（线上仍跑旧的 build tag）。
-grep -q "\${$ENV_KEY" "$COMPOSE_DIR/compose.yaml" \
-  || die "compose.yaml 没有使用 \${$ENV_KEY:-...} 作为 image，无法按引用部署（先同步新版 compose.yaml）"
+grep -Fq '${'"$ENV_KEY" "$COMPOSE_DIR/compose.yaml" \
+  || die "compose.yaml 没有使用 $ENV_KEY，无法按引用部署"
 
-env_value() { # FILE KEY
-  [ -f "$1" ] || return 0
-  sed -n "s/^[[:space:]]*$2=//p" "$1" | tail -n 1
+if [ "$DRY_RUN" = 1 ]; then
+  log "dry-run：目标 $IMAGE，项目 $PROJECT，服务 $SERVICE；验证运行镜像、$HEALTH_URL 和容器健康状态。不会调用 Docker 或改写 .env。"
+  exit 0
+fi
+command -v docker >/dev/null 2>&1 || die "找不到 docker"
+command -v curl >/dev/null 2>&1 || die "找不到 curl"
+
+compose() (unset "$ENV_KEY"; cd "$COMPOSE_DIR" && docker compose -f compose.yaml -p "$PROJECT" "$@")
+
+# A service name need not match its container or project name. Only act on an
+# existing single running replica; multiple IDs cannot identify a rollback target.
+service_container() {
+  cid=$(compose ps --quiet "$SERVICE") || return 1
+  case "$cid" in ''|*[!a-fA-F0-9]*) return 1 ;; esac
+  printf '%s\n' "$cid"
 }
 
-set_env_value() { # FILE KEY VALUE
-  file=$1 key=$2 value=$3
-  if [ -f "$file" ] && grep -q "^[[:space:]]*$key=" "$file"; then
-    tmp="$file.tmp.$$"
-    awk -v key="$key" -v value="$value" '
-      BEGIN { done = 0 }
-      $0 ~ "^[[:space:]]*" key "=" { print key "=" value; done = 1; next }
-      { print }
-      END { if (!done) print key "=" value }
-    ' "$file" > "$tmp"
-    mv "$tmp" "$file"
-  else
-    printf '%s=%s\n' "$key" "$value" >> "$file"
-  fi
-}
+set_env_value() (
+  ref=$1
+  tmp=$(mktemp "$ENV_FILE.tmp.XXXXXX") || exit 1
+  trap 'rm -f -- "$tmp"' 0
+  # Keep non-image settings unchanged and collapse duplicate image assignments.
+  if [ -f "$ENV_FILE" ]; then source=$ENV_FILE; else source=/dev/null; fi
+  awk -v key="$ENV_KEY" -v value="$ref" '
+    $0 ~ "^[[:space:]]*(export[[:space:]]+)?" key "[[:space:]]*=" {
+      if (!done) print key "=" value
+      done = 1; next
+    }
+    { print }
+    END { if (!done) print key "=" value }
+  ' "$source" > "$tmp" && mv "$tmp" "$ENV_FILE"
+)
 
-previous_image() {
-  running=$(docker inspect "$PROJECT" --format '{{.Config.Image}}' 2>/dev/null || true)
-  if [ -n "$running" ]; then printf '%s\n' "$running"; return 0; fi
-  env_value "$ENV_FILE" "$ENV_KEY"
+apply_image() {
+  set_env_value "$1" || return 1
+  # The calling shell takes precedence over .env in Compose interpolation.
+  # Select the requested reference explicitly, including on rollback.
+  (cd "$COMPOSE_DIR" && env "$ENV_KEY=$1" docker compose -f compose.yaml -p "$PROJECT" \
+    up -d --no-build --pull never "$SERVICE")
 }
 
 health_ok() {
+  expected=$1
   deadline=$(( $(date +%s) + TIMEOUT ))
-  while [ "$(date +%s)" -lt "$deadline" ]; do
-    code=$(curl -s -o /dev/null -w '%{http_code}' "$HEALTH_URL" 2>/dev/null || true)
-    if [ "$code" = "200" ]; then return 0; fi
-    sleep 2
+  while :; do
+    left=$((deadline - $(date +%s)))
+    [ "$left" -gt 0 ] || return 1
+    cid=$(service_container) || return 1
+    actual=$(docker inspect --format '{{.Image}}' "$cid") || return 1
+    [ "$actual" = "$expected" ] || return 1
+    state=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$cid") || return 1
+    case "$state" in
+      healthy|running)
+        [ "$left" -le 3 ] || left=3
+        code=$(curl -s --max-time "$left" -o /dev/null -w '%{http_code}' "$HEALTH_URL" 2>/dev/null) || code=""
+        [ "$code" != 200 ] || return 0 ;;
+      exited|dead) return 1 ;;
+    esac
+    sleep 1
   done
-  return 1
 }
 
-apply_image() { # REF
-  ref=$1
-  set_env_value "$ENV_FILE" "$ENV_KEY" "$ref"
-  if ! docker image inspect "$ref" >/dev/null 2>&1; then
-    log "拉取 $ref"
-    docker pull "$ref" >/dev/null
-  else
-    log "本地已有 $ref，跳过拉取"
-  fi
-  log "重建服务 $SERVICE（compose 项目 $PROJECT）"
-  ( cd "$COMPOSE_DIR" && docker compose -p "$PROJECT" up -d --no-build "$SERVICE" )
-}
+PREVIOUS_CID=$(service_container) || die "需要已运行的单实例 Compose 服务，未改动配置"
+PREVIOUS_ID=$(docker inspect --format '{{.Image}}' "$PREVIOUS_CID") || die "无法读取当前运行镜像"
+[ -n "$PREVIOUS_ID" ] || die "当前镜像 ID 为空"
+log "当前镜像：$PREVIOUS_ID；目标：$IMAGE"
 
-PREVIOUS=$(previous_image || true)
-log "当前版本：${PREVIOUS:-<未知>}"
-log "目标版本：$IMAGE"
-
-if [ "$DRY_RUN" = "1" ]; then
-  log "dry-run：会在 $ENV_FILE 写入 $ENV_KEY=$IMAGE，拉取/重建 $SERVICE，然后对 $HEALTH_URL 做 ${TIMEOUT}s 健康检查（失败则回滚到 ${PREVIOUS:-<无>}）"
-  exit 0
+# Prefer cached immutable or local-only references; never reuse a stale
+# namespace/tag in place of the requested published release.
+need_pull=true
+case "$IMAGE" in
+  *@sha256:*|sha256:*) docker image inspect "$IMAGE" >/dev/null 2>&1 && need_pull=false ;;
+  */*) : ;;   # published tag
+  *) docker image inspect "$IMAGE" >/dev/null 2>&1 && need_pull=false ;;
+esac
+if [ "$need_pull" = true ]; then
+  docker pull "$IMAGE" >/dev/null || die "拉取失败；未更改服务"
 fi
+TARGET_ID=$(docker image inspect --format '{{.Id}}' "$IMAGE") || die "无法确认目标镜像"
+[ -n "$TARGET_ID" ] || die "目标镜像 ID 为空"
 
+stamp=$(date -u +%Y%m%d-%H%M%S)-$$
+ROLLBACK_REF="scrcpygate:rollback-$stamp"
+docker image tag "$PREVIOUS_ID" "$ROLLBACK_REF" || die "无法保留当前运行镜像，未更改服务"
 if [ -f "$ENV_FILE" ]; then
-  backup="$ENV_FILE.release-$(date +%Y%m%d-%H%M%S).bak"
-  cp "$ENV_FILE" "$backup"
+  backup="$ENV_FILE.release-$stamp.bak"
+  (set -C; cat "$ENV_FILE" > "$backup") || die "无法备份配置，未更改服务"
   log "已备份 .env → $backup"
 fi
 
-if ! apply_image "$IMAGE"; then
-  log "应用 $IMAGE 失败"
-else
-  log "等待 $HEALTH_URL 返回 200（最多 ${TIMEOUT}s）"
-  if health_ok; then
-    running=$(docker inspect "$PROJECT" --format '{{.Image}}' 2>/dev/null || true)
-    log "部署成功：$IMAGE（容器镜像 ${running:-?}）"
-    exit 0
-  fi
-  log "健康检查未通过"
+if apply_image "$IMAGE" && health_ok "$TARGET_ID"; then
+  log "部署成功：$IMAGE（已验证运行镜像 $TARGET_ID）"
+  exit 0
 fi
-
-if [ -z "$PREVIOUS" ] || [ "$PREVIOUS" = "$IMAGE" ]; then
-  die "没有可回滚的上一版（之前记录的版本：${PREVIOUS:-<空>}），服务可能处于不可用状态"
-fi
-
-log "回滚到 $PREVIOUS"
-apply_image "$PREVIOUS" || true
-if health_ok; then
-  log "已回滚到 $PREVIOUS 并恢复健康；本次发布失败"
+log "部署或验证失败，回滚到 $ROLLBACK_REF"
+if apply_image "$ROLLBACK_REF" && health_ok "$PREVIOUS_ID"; then
+  log "已验证原镜像 $PREVIOUS_ID 恢复健康；本次发布失败"
   exit 2
 fi
-
-log "回滚后仍不健康，请人工介入"
+log "未能确认回滚镜像及健康状态，请人工介入"
 exit 3

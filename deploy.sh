@@ -380,7 +380,7 @@ SCRCPYGATE_UPDATE_IMAGE，避免更新通道被猜测。源码安装必须显式
       恢复备份：默认先停容器，把当前数据另存为恢复前归档
       （backups/scrcpygate-pre-restore-*.tar.gz），恢复后启动并过健康门；
       失败自动回滚到临时副本。--yes 跳过确认（非交互），--no-restart 恢复后
-      不启动服务，--data-only 完全不触碰容器。
+      不启动服务，--data-only 要求服务已停止，不启停服务容器。
   备份目录默认 $PWD/backups，可用 SCRCPYGATE_BACKUP_DIR 覆盖
 
 其他:
@@ -3822,12 +3822,13 @@ export_running_sqlite() {
   # 注意：本脚本不使用 local，函数内变量一律加前缀，避免覆盖调用者的同名全局变量
   # （此前 `destination` 就踩过：调用方刚算好的归档路径被这里冲掉，tar 于是写错了目标）。
   sqlite_export_target=$1
-  docker exec scrcpygate python -c "import sqlite3; source = sqlite3.connect('/app/data/webscrcpy.db'); target = sqlite3.connect('/tmp/.scrcpygate-backup.db'); source.backup(target); target.close(); source.close()" >/dev/null 2>&1 || return 1
-  if ! docker cp "scrcpygate:/tmp/.scrcpygate-backup.db" "$sqlite_export_target" >/dev/null 2>&1; then
-    docker exec scrcpygate rm -f /tmp/.scrcpygate-backup.db >/dev/null 2>&1 || true
+  sqlite_container_path="/tmp/.scrcpygate-backup-$$.db"
+  if ! docker exec scrcpygate python -c "import sqlite3, sys; source = sqlite3.connect('file:/app/data/webscrcpy.db?mode=ro', uri=True); target = sqlite3.connect(sys.argv[1]); source.backup(target); target.close(); source.close()" "$sqlite_container_path" >/dev/null 2>&1 ||
+     ! docker cp "scrcpygate:$sqlite_container_path" "$sqlite_export_target" >/dev/null 2>&1; then
+    docker exec scrcpygate rm -f "$sqlite_container_path" >/dev/null 2>&1 || true
     return 1
   fi
-  docker exec scrcpygate rm -f /tmp/.scrcpygate-backup.db >/dev/null 2>&1 || true
+  docker exec scrcpygate rm -f "$sqlite_container_path" >/dev/null 2>&1 || true
   return 0
 }
 
@@ -3849,15 +3850,20 @@ create_backup_archive() {
   chmod 700 "$bk_staging" 2>/dev/null || true
 
   bk_sqlite_mode="file-copy"
-  if [ "$bk_state" = running ]; then
-    if export_running_sqlite "$bk_staging/data/webscrcpy.db"; then
-      bk_sqlite_mode="online-backup"
-    else
-      [ "$bk_kind" != pre-update ] || die "更新前无法取得一致的数据库快照；已停止更新"
-      warn_msg "在线备份接口不可用，回退为直接复制数据库文件"
-    fi
+  # pre-restore records the former state, but restore_service has already
+  # stopped the writer. Never publish a partly copied snapshot of a live DB.
+  if [ "$bk_kind" != pre-restore ]; then
+    case "$bk_state" in
+      running)
+        export_running_sqlite "$bk_staging/data/webscrcpy.db" && [ -s "$bk_staging/data/webscrcpy.db" ] ||
+          die "无法取得一致的在线数据库快照；未创建归档、未清理旧备份。请重试或先停服再备份"
+        bk_sqlite_mode="online-backup"
+        ;;
+      absent|created|exited|dead) : ;;
+      *) die "容器状态不稳定，拒绝直接复制数据库；请确认服务已停止再备份" ;;
+    esac
   fi
-  if [ ! -f "$bk_staging/data/webscrcpy.db" ]; then
+  if [ "$bk_sqlite_mode" = file-copy ]; then
     [ -f "$bk_source_dir/webscrcpy.db" ] || die "未找到数据库文件: $bk_source_dir/webscrcpy.db"
     cp -p "$bk_source_dir/webscrcpy.db" "$bk_staging/data/webscrcpy.db" || die "无法复制数据库文件"
     for bk_sidecar in webscrcpy.db-wal webscrcpy.db-shm; do
@@ -3961,12 +3967,25 @@ prune_backups() {
   fi
 }
 
+confirmed_container_state() {
+  # A failed inspect does not prove that the writer is absent. Compare a
+  # successful exact-name list with the latest independently detected state.
+  observed_state=$(docker container ls --all --filter 'name=^/scrcpygate$' --format '{{.State}}') || return 1
+  observed_state=${observed_state:-absent}
+  [ "$observed_state" = "${EXISTING_SCRCPYGATE_STATE:-absent}" ] || return 1
+  printf '%s\n' "$observed_state"
+}
+
 backup_service() {
   require_docker
   prepare_deployment
   prepare_data_directory
   detect_scrcpygate_instance
-  container_state=${EXISTING_SCRCPYGATE_STATE:-absent}
+  # Do not pair another installation's live database with local keys.
+  container_state=$(confirmed_container_state) || die "容器状态已变化或无法确认，请重试备份"
+  if [ "$container_state" = running ]; then
+    [ "$(existing_container_data_dir)" = "$DATA_DIR" ] || die "运行中服务的数据挂载与此部署不匹配，未创建备份"
+  fi
 
   archive=$(backup_archive_path "${BACKUP_OUTPUT:-}")
   if [ -e "$archive" ]; then
@@ -4057,28 +4076,48 @@ wait_for_health_status() {
   done
 }
 
+restore_container_preflight() {
+  detect_scrcpygate_instance
+  restore_container_state=$(confirmed_container_state) || die "无法确认服务容器状态，未恢复数据"
+  if [ "$DATA_ONLY" = true ]; then
+    case "$restore_container_state" in
+      absent|created|exited|dead) ;;
+      *) die "--data-only 要求先停止 ScrcpyGate；未恢复数据、未启停服务容器" ;;
+    esac
+  elif [ "$restore_container_state" != absent ]; then
+    existing_instance_can_be_managed || die "当前服务不属于此部署；未恢复数据"
+    [ "$(existing_container_data_dir)" = "$DATA_DIR" ] || die "容器数据目录与此部署不匹配，未恢复数据"
+  fi
+}
+
 restore_rollback() {
   warn_msg "正在回滚到恢复前的数据目录..."
-  compose stop scrcpygate >/dev/null 2>&1 || true
-  rm -rf "$DATA_DIR"
-  if [ -n "${RESTORE_SAFETY_DIR:-}" ] && [ -d "$RESTORE_SAFETY_DIR" ]; then
-    if mv "$RESTORE_SAFETY_DIR" "$DATA_DIR"; then
-      RESTORE_SAFETY_DIR=""
-    else
-      warn_msg "无法移回恢复前的数据目录，请手工恢复: $RESTORE_SAFETY_DIR"
-    fi
+  if [ "$DATA_ONLY" != true ] && ! compose stop scrcpygate >/dev/null 2>&1; then
+    warn_msg "无法停止服务以回滚，请人工检查；旧数据目录: $RESTORE_SAFETY_DIR"
+    return 1
   fi
-  ensure_data_permissions >/dev/null 2>&1 || true
-  compose up -d >/dev/null 2>&1 || true
-  if wait_for_health_status; then
+  if [ -z "${RESTORE_SAFETY_DIR:-}" ] || [ ! -d "$RESTORE_SAFETY_DIR" ]; then
+    warn_msg "无法找到恢复前的数据目录"
+    return 1
+  fi
+  if ! rm -rf "$DATA_DIR" || ! mv "$RESTORE_SAFETY_DIR" "$DATA_DIR"; then
+    warn_msg "无法移回恢复前的数据目录，请手工恢复: $RESTORE_SAFETY_DIR"
+    return 1
+  fi
+  RESTORE_SAFETY_DIR=""
+  if [ "$DATA_ONLY" = true ] || [ "$NO_RESTART" = true ]; then
+    success_msg "已回滚到恢复前的数据，未启动服务"
+    return 0
+  fi
+  if compose up -d >/dev/null 2>&1 && wait_for_health_status; then
     success_msg "已回滚到恢复前的数据，服务健康"
   else
-    warn_msg "回滚后健康检查仍未通过，请查看日志: docker logs --tail=120 scrcpygate"
+    warn_msg "旧数据已移回，但服务未通过健康检查: docker logs --tail=120 scrcpygate"
+    return 1
   fi
 }
 
 restore_service() {
-  require_docker
   [ -n "${RESTORE_ARCHIVE:-}" ] || die "--restore 需要一个备份归档路径"
   [ -f "$RESTORE_ARCHIVE" ] || die "备份归档不存在: $RESTORE_ARCHIVE"
 
@@ -4102,7 +4141,7 @@ restore_service() {
     warn_msg "未找到 .sha256 校验文件，跳过完整性校验"
   fi
 
-  detect_scrcpygate_instance
+  restore_container_preflight
   panel_top "从备份恢复"
   panel_line "归档" "$RESTORE_ARCHIVE"
   panel_line "创建时间" "$(read_backup_manifest_field "$archive_manifest" created_at)"
@@ -4127,10 +4166,15 @@ restore_service() {
   [ -d "$extract_dir/data" ] || die "备份归档缺少 data/ 目录"
   [ -f "$extract_dir/data/webscrcpy.db" ] || die "备份归档缺少数据库文件"
 
-  # 运行中的容器持有数据库连接，换数据前必须先停下；--data-only 则完全不碰容器。
-  if [ "$DATA_ONLY" != true ] && [ -n "${EXISTING_SCRCPYGATE_STATE:-}" ]; then
+  # The confirmation prompt and extraction may take time. Recheck just
+  # before touching data; data-only mode must never stop a live writer itself.
+  restore_container_preflight
+  if [ "$DATA_ONLY" != true ] && [ "$restore_container_state" != absent ]; then
     log "正在停止服务容器..."
     compose stop scrcpygate >/dev/null 2>&1 || die "无法停止服务容器，未执行恢复"
+    detect_scrcpygate_instance
+    after_stop=$(confirmed_container_state) || die "无法确认服务已停止，未恢复数据"
+    case "$after_stop" in absent|created|exited|dead) ;; *) die "服务尚未停止，未恢复数据" ;; esac
   fi
 
   # 容器已停，此时的数据目录是静态的：先把它整体打成归档，作为可长期保存的恢复前快照。
@@ -4140,17 +4184,17 @@ restore_service() {
     pre_restore_parent=$(dirname -- "$PRE_RESTORE_ARCHIVE")
     mkdir -p "$pre_restore_parent" || die "无法创建备份目录: $pre_restore_parent"
     log "正在为当前数据留存恢复前归档..."
-    create_backup_archive "$DATA_DIR" "$PRE_RESTORE_ARCHIVE" pre-restore "${EXISTING_SCRCPYGATE_STATE:-absent}"
+    create_backup_archive "$DATA_DIR" "$PRE_RESTORE_ARCHIVE" pre-restore "$restore_container_state"
   fi
 
   RESTORE_SAFETY_DIR=""
   if [ -d "$DATA_DIR" ]; then
-    RESTORE_SAFETY_DIR="${DATA_DIR%/}.pre-restore-$(date -u +%Y%m%d-%H%M%S)"
+    RESTORE_SAFETY_DIR="${DATA_DIR%/}.pre-restore-$(date -u +%Y%m%d-%H%M%S)-$$"
+    [ ! -e "$RESTORE_SAFETY_DIR" ] && [ ! -L "$RESTORE_SAFETY_DIR" ] || die "恢复前安全副本路径已存在"
     mv "$DATA_DIR" "$RESTORE_SAFETY_DIR" || die "无法为当前数据目录创建安全副本"
   fi
-  mkdir -p "$DATA_DIR" || die "无法创建数据目录"
-  if ! cp -a "$extract_dir/data/." "$DATA_DIR/"; then
-    restore_rollback
+  if ! mkdir -p "$DATA_DIR" || ! cp -a "$extract_dir/data/." "$DATA_DIR/"; then
+    restore_rollback || die "复制备份内容失败，无法确认回滚，请人工检查"
     die "复制备份内容失败，已回滚"
   fi
   chmod 700 "$DATA_DIR" 2>/dev/null || true
@@ -4169,11 +4213,11 @@ restore_service() {
   else
     log "正在启动 ScrcpyGate..."
     if ! compose up -d; then
-      restore_rollback
+      restore_rollback || die "恢复后启动失败，无法确认回滚，请人工检查"
       die "恢复后启动失败，已回滚"
     fi
     if ! wait_for_health_status; then
-      restore_rollback
+      restore_rollback || die "恢复后健康检查未通过，无法确认回滚，请人工检查"
       die "恢复后健康检查未通过，已回滚"
     fi
   fi

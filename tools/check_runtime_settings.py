@@ -74,6 +74,27 @@ class RuntimeSettingsTests(unittest.TestCase):
             rt._live.clear()
             self.assertEqual(rt.encoder_options("phone")["SCRCPY_BITRATE_MODE"], "vbr")
 
+    def test_new_viewer_uses_admin_default_transport_unless_saved_or_unavailable(self):
+        from app.routers.admin_video import _build_video_updates
+        from app.services.domain_helpers import user_video_fallback, user_video_options
+
+        settings = dict(storage.DEFAULT_SETTINGS)
+        settings.update(_build_video_updates(
+            {"enabled_stream_modes": ["raw", "protocol", "legacy"], "scrcpy_stream_mode": "protocol"},
+            settings,
+        ))
+        with patch.object(storage, "get_settings", return_value=settings), \
+                patch.object(storage, "get_user_video_preference", return_value=None) as saved:
+            self.assertEqual(user_video_fallback("viewer", settings)[0]["scrcpy_stream_mode"], "protocol")
+            self.assertEqual(user_video_options("viewer")["scrcpy_stream_mode"], "protocol")
+            self.assertEqual(user_video_options("viewer", {"scrcpy_stream_mode": "legacy"})["scrcpy_stream_mode"],
+                             "legacy")
+            saved.return_value = {"profile": "balanced", "scrcpy_stream_mode": "legacy"}
+            self.assertEqual(user_video_options("viewer")["scrcpy_stream_mode"], "legacy")
+            saved.return_value = None
+            settings["scrcpy_enabled_stream_modes"] = "raw"
+            self.assertEqual(user_video_options("viewer")["scrcpy_stream_mode"], "raw")
+
     def test_network_does_not_rewrite_quality(self):
         from app.routers.admin_video import _build_video_updates
         settings = dict(storage.DEFAULT_SETTINGS, video_preset_balanced_max_fps="48")
@@ -128,6 +149,31 @@ class RuntimeSettingsTests(unittest.TestCase):
             options = rt.encoder_options("phone")
             self.assertTrue(options["auto_rate"])
             self.assertEqual(options["SG_AUTO_UPLINK_MBPS"], 4.5)
+
+    def test_controller_policy_configuration_defaults_precedence_and_next_stream(self):
+        from app.auto_rate import AutoRate
+        from app import deployment
+        key = "SG_AUTO_RATE_POLICY"
+        settings = {"video_bandwidth_profile": "h264:auto"}
+        with patch.dict(os.environ, {}, clear=True), patch.object(storage, "get_settings", return_value=settings), \
+                patch.multiple(rt, _live={}, _inherited={}, _sources={}):
+            self.assertEqual(rt.encoder_options("phone")[key], "shared")
+            os.environ[key] = "CONTROLLER_FIRST"
+            deployment._environment()
+            self.assertEqual(rt.encoder_options("phone")[key], "controller_first")
+            rt.install({key: "shared"})
+            current = AutoRate(3_500_000, policy=rt.encoder_options("phone")[key])
+            self.assertEqual(current.policy, "shared")
+            settings[rt.key("phone")] = json.dumps({key: "controller_first"})
+            self.assertEqual(rt.encoder_options("phone")[key], "controller_first")
+            self.assertEqual(current.policy, "shared")  # no mutation of running encoder
+            settings["video_bandwidth_profile"] = "h264:5mbps"
+            self.assertFalse(rt.encoder_options("phone")["auto_rate"])
+            os.environ[key] = "unsupported"
+            with self.assertRaisesRegex(ValueError, key):
+                deployment._environment()
+            with self.assertRaisesRegex(ValueError, key):
+                rt.validate({key: "unsupported"}, device=True)
 
     def test_network_ceiling(self):
         settings = {"video_bandwidth_preset": "2mbps"}

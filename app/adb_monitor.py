@@ -135,15 +135,20 @@ class AdbDeviceMonitor:
             self.autoconnect,
             self.startup_probe_timeout,
         )
+        # One owned loop performs the initial pass. Timing out the caller must
+        # not cancel a to_thread probe, release its device lock and launch a
+        # second copy while the original ADB operation is still running.
+        first_pass = asyncio.Event()
+        self._settings_changed.clear()
+        self._task = asyncio.create_task(self._run(first_pass), name="adb-device-monitor")
         if self.startup_probe_timeout > 0:
             try:
-                await asyncio.wait_for(self.check_all(), timeout=self.startup_probe_timeout)
+                await asyncio.wait_for(first_pass.wait(), timeout=self.startup_probe_timeout)
             except asyncio.TimeoutError:
                 log.warning("ADB_STARTUP_PROBE_TIMEOUT timeout=%s", self.startup_probe_timeout)
-            except Exception:
-                log.exception("ADB_STARTUP_PROBE_FAILED")
-        self._settings_changed.clear()
-        self._task = asyncio.create_task(self._run(), name="adb-device-monitor")
+            except asyncio.CancelledError:
+                await self.stop()
+                raise
 
     async def stop(self) -> None:
         if not self._task:
@@ -211,7 +216,6 @@ class AdbDeviceMonitor:
 
     async def ensure_connected(self, device: dict[str, Any], force: bool = False, *, capture: bool = False) -> dict[str, Any]:
         device_id = str(device.get("id") or "").strip()
-        address = str(device.get("address") or device_id).strip()
         if not device_id:
             return {"ok": False, "state": "unknown", "detail": "device id is empty"}
         lock = self._begin_operation(device_id)
@@ -298,14 +302,17 @@ class AdbDeviceMonitor:
         devices = await asyncio.to_thread(storage.list_all_devices)
         await asyncio.gather(*(check(dict(device)) for device in devices))
 
-    async def _run(self) -> None:
-        last_full_pass = 0.0
+    async def _run(self, first_pass: asyncio.Event) -> None:
+        last_full_pass = None
         while True:
             try:
                 now = time.monotonic()
-                if now - last_full_pass >= self.interval:
+                if last_full_pass is None or now - last_full_pass >= self.interval:
                     last_full_pass = now
-                    await self.check_all()
+                    try:
+                        await self.check_all()
+                    finally:
+                        first_pass.set()
                 if self.rotation_interval > 0:
                     await self.sync_display_rotation()
             except Exception as exc:
@@ -315,7 +322,7 @@ class AdbDeviceMonitor:
                 poll = min(self.rotation_interval or self.interval, self.interval)
                 await asyncio.wait_for(self._settings_changed.wait(), timeout=poll)
                 self._settings_changed.clear()
-                last_full_pass = 0.0
+                last_full_pass = None
             except asyncio.TimeoutError:
                 pass
 

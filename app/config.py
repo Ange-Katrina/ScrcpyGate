@@ -13,10 +13,8 @@ import os
 import math
 from pathlib import Path
 from collections.abc import Mapping
-from typing import TypeVar
 
 
-_T = TypeVar("_T")
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 
 

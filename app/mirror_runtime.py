@@ -61,6 +61,11 @@ VIDEO_RESET_COOLDOWN = max(
     0.1,
     _read_env_float("VIDEO_RESET_COOLDOWN", DEFAULTS["VIDEO_RESET_COOLDOWN"]),
 )
+# Leave a short window for an IDR already in flight before asking a lone
+# viewer's capture to reset. Measure cached GOP span against the newest video
+# picture, not against wall-clock silence after a static screen stops changing.
+_RTC_RAW_IDR_GRACE_SECONDS = 0.20
+_RTC_RAW_BOOTSTRAP_MAX_SPAN_SECONDS = 2.0
 CONTROL_LEASE_VERIFY_INTERVAL = max(
     0.5,
     _read_env_float("CONTROL_LEASE_VERIFY_INTERVAL", DEFAULTS["CONTROL_LEASE_VERIFY_INTERVAL"]),
@@ -153,6 +158,14 @@ _control_device_locks: dict[str, threading.Lock] = {}
 _control_lock_epochs: dict[str, int] = {}
 log = logging.getLogger("webscrcpy.mirror")
 ControlAuditCallback = Callable[..., Awaitable[None]]
+_AUTO_BUDGET_EPOCH = uuid.uuid4().hex
+
+
+def auto_budget_observation() -> dict[str, Any]:
+    return {
+        "auto_budget_epoch": _AUTO_BUDGET_EPOCH,
+        "auto_budget_observed_us": time.monotonic_ns() // 1_000,
+    }
 
 
 def _mirror_manager():
@@ -382,6 +395,12 @@ class StreamNotice:
     payload: dict[str, Any]
 
 
+@dataclass(frozen=True)
+class RawFallbackWait:
+    generation: int
+    source: Scrcpy
+
+
 @dataclass
 class ClientSession:
     id: str
@@ -408,7 +427,17 @@ class ClientSession:
     last_raw_sequence_delivered: int | None = None
     rtc_requested: bool = False
     rtc_active: bool = False
+    raw_after_rtc: bool = False
     terminated: bool = False
+    raw_fallback_wait: RawFallbackWait | None = field(default=None, repr=False, compare=False)
+    # Remember only this live connection's explicit refusal, not a browser/account identity.
+    declined_record_session: str = field(default="", repr=False, compare=False)
+
+    def control_lease_ids(self) -> tuple[str, ...]:
+        """A control WebSocket has its own ID, separate from the video viewer."""
+        # Older leases (including admin assignment to a viewer) can still
+        # use the video ID directly.
+        return (self.linked_control_id, self.id) if self.linked_control_id else (self.id,)
 
     def clear_queue(self, *, keep_reset: bool = True) -> None:
         """Drop queued frames while preserving control-plane signals.
@@ -592,6 +621,7 @@ class MirrorSession:
         # startup does not have to wait for the next encoder IDR.  The stream
         # can produce its first keyframe before the HTTP start request returns.
         self._latest_raw_keyframe: bytes | None = None
+        self._latest_raw_keyframe_at: float | None = None
         # References only, shared by all viewers. None means an incomplete chain.
         self._raw_tail: list[bytes] | None = None
         self._raw_tail_bytes = 0
@@ -617,6 +647,8 @@ class MirrorSession:
         self._control_send_lock = threading.Lock()
         self._video_reset_lock = asyncio.Lock()
         self._video_reset_task: asyncio.Task | None = None
+        self._deferred_rtc_refresh: tuple[ClientSession, RawFallbackWait] | None = None
+        self._rate_monitor_task: asyncio.Task | None = None
         self._transport_cleanup_task: asyncio.Task | None = None
         self._last_video_reset_at = 0.0
         self._video_generation_lock = threading.Lock()
@@ -629,10 +661,33 @@ class MirrorSession:
             return self._video_generation
 
     def _advance_video_generation(self) -> int:
+        self._cancel_rate_monitor()
+        self._deferred_rtc_refresh = None
         with self._video_generation_lock:
             self._clear_join_cache()
             self._video_generation += 1
             return self._video_generation
+
+    def _start_rate_monitor(self) -> None:
+        source = self.scrcpy
+        if getattr(source, "auto_rate", None) is None or self._rate_monitor_task is not None:
+            return
+        from .auto_rate import monitor
+
+        # Owned by the active transport, never by a viewer WebSocket. A
+        # spectator can leave while a bitrate command is being applied.
+        task = self._rate_monitor_task = self.loop.create_task(monitor(self, source))
+
+        def clear(completed):
+            if self._rate_monitor_task is completed:
+                self._rate_monitor_task = None
+
+        task.add_done_callback(clear)
+
+    def _cancel_rate_monitor(self) -> None:
+        task, self._rate_monitor_task = self._rate_monitor_task, None
+        if task is not None:
+            task.cancel()
 
     def _generation_is_current(self, generation: int) -> bool:
         with self._video_generation_lock:
@@ -670,10 +725,13 @@ class MirrorSession:
             return
         self._record_scrcpy_timing(stage, elapsed_ms)
 
-    def _video_payload(self):
+    def _video_payload(self, *, active_viewers: int | None = None):
         video = public_video_options(self.video_options)
         if self.encoder:
             video["encoder"] = dict(self.encoder)
+            rate = getattr(self.scrcpy, "auto_rate", None)
+            if rate is not None and active_viewers is not None:
+                video["encoder"]["auto_budget"] = rate.budget_status(active_viewers)
         return video
 
     def snapshot(self) -> dict[str, Any]:
@@ -682,6 +740,12 @@ class MirrorSession:
             self._purge_viewer_reservations_locked()
             clients = list(self.clients.values())
             pending_viewers = len(self._viewer_reservations)
+            active_viewers = sum(not client.terminated for client in clients)
+            video = (self._video_payload(active_viewers=active_viewers)
+                     if self.running else public_video_options(self.video_options))
+            # One ordering clock for video hello, presence and cached HTTP.
+            # A fixed/idle encoder also needs to supersede older auto status.
+            video.update(auto_budget_observation())
         return {
             "device_id": self.device_id,
             "running": self.running,
@@ -714,7 +778,7 @@ class MirrorSession:
             "adb": self.last_adb_status,
             "capture_display_rotation": self.capture_display_rotation,
             "control_lock": lock,
-            "video": self._video_payload() if self.running else public_video_options(self.video_options),
+            "video": video,
         }
 
     def client_snapshots(self) -> list[dict[str, Any]]:
@@ -732,12 +796,10 @@ class MirrorSession:
                 "queue_size": client.queue.qsize(),
                 "queue_bytes": client.queue_bytes,
                 "needs_keyframe": client.needs_keyframe,
-                # Prefer the client-specific lock identity; the username
-                # fallback keeps snapshots compatible with legacy rows that
-                # predate client_id persistence.
+                # Video and control use separate sockets. Match the linked
+                # control socket, retaining the legacy video-ID/user fallback.
                 "has_control": bool(
-                    (owner_client and owner_client == client.id)
-                    or (not owner_client and owner and owner == client.username)
+                    owner == client.username and (not owner_client or owner_client in client.control_lease_ids())
                 ),
             }
             for client in clients
@@ -752,8 +814,10 @@ class MirrorSession:
         ]
         for token in expired:
             self._viewer_reservations.pop(token, None)
-        if expired and self.running and not self.clients and not self._viewer_reservations:
-            self.last_client_left_at = current
+        if expired:
+            if self.running and not self.clients and not self._viewer_reservations:
+                self.last_client_left_at = current
+            self._recheck_rtc_refresh_after_viewer_change_locked()
 
     def reserve_viewer(self, username: str, ttl_seconds: float | None = None) -> str:
         with self._clients_lock:
@@ -799,6 +863,7 @@ class MirrorSession:
             self._viewer_reservations.pop(normalized, None)
             if self.running and not self.clients and not self._viewer_reservations:
                 self.last_client_left_at = time.monotonic()
+            self._recheck_rtc_refresh_after_viewer_change_locked()
             return True
 
     def _consume_viewer_reservation_locked(self, token: str, username: str) -> bool:
@@ -995,8 +1060,6 @@ class MirrorSession:
         limit_source = "encoder" if selected["bitrate"] < bit_rate else (
             options["limit_source"] if bit_rate < target_options["video_bit_rate"] else "preset"
         )
-        selected["interval"] = options["SCRCPY_I_FRAME_INTERVAL"]
-        selected["low_latency"] = options["SCRCPY_LOW_LATENCY_ENCODER_HINTS"]
         startup_wait = rt.get("SCRCPY_STREAM_START_RESPONSE_TIMEOUT", STREAM_START_RESPONSE_TIMEOUT)
         attempts = [selected]
         if selected["name"]:
@@ -1006,9 +1069,20 @@ class MirrorSession:
         for attempt, encoder in enumerate(attempts):
             if selected["name"]:
                 max_size, max_fps = supported_limits(report, requested_size, requested_fps, retry=bool(attempt))
-            encoder.update(max_size=max_size, max_fps=max_fps, limit_source=limit_source, auto_rate=options.get("auto_rate", False))
+            encoder.update(
+                max_size=max_size, max_fps=max_fps, limit_source=limit_source,
+                auto_rate=options.get("auto_rate", False),
+                interval=options["SCRCPY_I_FRAME_INTERVAL"],
+                low_latency=options["SCRCPY_LOW_LATENCY_ENCODER_HINTS"],
+            )
             if encoder["auto_rate"]:
                 encoder["uplink_mbps"] = options["SG_AUTO_UPLINK_MBPS"]
+                encoder["rate_policy"] = options["SG_AUTO_RATE_POLICY"]
+                # The maximum attainable share is the entire single-viewer
+                # budget. Start there instead of overshooting on the first IDR.
+                budget = round(encoder["uplink_mbps"] * 800_000)
+                if budget < encoder["bitrate"]:
+                    encoder.update(bitrate=budget, limit_source="network")
             if (max_size, max_fps) != (requested_size, requested_fps):
                 encoder["size_reason"] = "retry" if attempt else "probe"
                 log.warning(
@@ -1036,6 +1110,8 @@ class MirrorSession:
                 if not self._generation_is_current(generation):
                     return False
                 self.running = ok
+                if ok:
+                    self._start_rate_monitor()
                 if ok and getattr(self.scrcpy, "short_gop_active", False) is True:
                     encoder["short_gop"] = True
                     # Only a reserved first viewer has a browser ready to finish
@@ -1303,7 +1379,9 @@ class MirrorSession:
         if encoder:
             if encoder.get("auto_rate"):
                 from .auto_rate import AutoRate
-                scpy.auto_rate = AutoRate(bit_rate, encoder["limit_source"], encoder["uplink_mbps"])
+                scpy.auto_rate = AutoRate(
+                    bit_rate, encoder["limit_source"], encoder["uplink_mbps"], policy=encoder["rate_policy"],
+                )
             scpy.encoder_name = encoder["name"]
             if "interval" in encoder:
                 scpy.frame_interval = encoder["interval"]
@@ -1406,6 +1484,7 @@ class MirrorSession:
 
     def _clear_join_cache(self) -> None:
         self._latest_raw_keyframe = None
+        self._latest_raw_keyframe_at = None
         self._raw_tail = None
         self._raw_tail_bytes = 0
         self._latest_legacy_keyframe = None
@@ -1451,9 +1530,16 @@ class MirrorSession:
         self.stream_started_at = None
         self._protocol_invalid_logged = False
         self._protocol_payload_logged = False
-        for client in self.clients.values():
-            client.rtc_active = False
-            client.push_stream_reset(generation, self._video_payload())
+        if self.clients:
+            video = self._video_payload()
+            # This is the old source's teardown, not an active budget. Let a
+            # reset clear it even while the presence socket is disconnected.
+            video.update(auto_budget_observation())
+            for client in self.clients.values():
+                client.rtc_active = False
+                client.raw_after_rtc = False
+                client.raw_fallback_wait = None
+                client.push_stream_reset(generation, video)
 
     async def _wait_for_stream_health(self, mode: str, timeout: float | None = None) -> bool:
         # Publication and transport-close callbacks run on the event loop.
@@ -1467,6 +1553,7 @@ class MirrorSession:
         return bool(self.running and self.stream_health == "healthy" and self.last_keyframe_at and self.codec_config())
 
     async def _stop_scrcpy_only(self) -> None:
+        self._cancel_rate_monitor()
         scpy = self.scrcpy
         self.scrcpy = None
         self.running = False
@@ -1751,6 +1838,17 @@ class MirrorSession:
         if stream_mode == "legacy" and cached_legacy:
             return client.recover_with_legacy_keyframe(cached_legacy[0], cached_legacy[1])
         if stream_mode != "legacy" and cached_raw:
+            if client.raw_after_rtc:
+                # Overflow after the handoff must not reintroduce a preview-
+                # only keyframe. Keep the ordinary sequence guard as well.
+                sequence = _raw_v2_sequence(cached_raw)
+                if (
+                    client.terminated or not client.needs_keyframe or sequence is None
+                    or not _raw_sequence_is_newer(sequence, client.last_raw_sequence_delivered)
+                ):
+                    return False
+                client.clear_queue()
+                return self._replay_rtc_resume_gop(client, cached_raw)
             if self._raw_tail is not None and client.recover_with_raw_keyframe(cached_raw):
                 self._replay_raw_tail(client)
                 return not client.needs_keyframe
@@ -1770,6 +1868,24 @@ class MirrorSession:
             return
         for packet in tail:
             client.push_access_unit(packet)
+
+    def _replay_rtc_resume_gop(self, client: ClientSession, keyframe: bytes | None) -> bool:
+        """Prime a new fallback decoder only with a complete, live-edge GOP."""
+        tail = self._raw_tail
+        at = self._latest_raw_keyframe_at
+        newest = self._last_published_frame_at
+        if (
+            keyframe is None or tail is None or at is None or newest is None
+            or newest - at > _RTC_RAW_BOOTSTRAP_MAX_SPAN_SECONDS
+            or _raw_v2_sequence(tail[-1] if tail else keyframe) != self._raw_frame_sequence
+            or client.queue.qsize() + 1 + len(tail) >= client.soft_limit()
+            or client.queue_bytes + len(keyframe) + self._raw_tail_bytes > client.queue_max_bytes
+        ):
+            return False
+        if client.push_access_unit(keyframe, keyframe=True):
+            return False
+        self._replay_raw_tail(client)
+        return not client.needs_keyframe
 
     def publish_access_unit(
         self,
@@ -1824,6 +1940,7 @@ class MirrorSession:
             # sequence and config generation remain consistent for a viewer
             # joining after this frame was produced.
             self._latest_raw_keyframe = packet
+            self._latest_raw_keyframe_at = now
             self._raw_tail = []
             self._raw_tail_bytes = 0
             self._startup_signal.set()
@@ -1842,13 +1959,19 @@ class MirrorSession:
         with self._clients_lock:
             clients = list(self.clients.values())
         for client in clients:
-            if client.rtc_active:
+            if client.rtc_active or (client.raw_after_rtc and client.needs_keyframe and not (keyframe and contains_config)):
                 continue
             before = client.drops
+            was_waiting = client.needs_keyframe
             dropped = client.push_access_unit(packet, keyframe=keyframe)
             recovered = False
             if dropped:
                 recovered = self._recover_client_from_cached_keyframe(client)
+            if client.raw_after_rtc:
+                if not client.needs_keyframe:
+                    client.raw_fallback_wait = None
+                elif dropped and not was_waiting:
+                    self._remember_rtc_raw_wait(client)
             if client.drops != before:
                 log.warning(
                     "VIDEO_CLIENT_DROP device=%s client=%s user=%s drops=%s queue_bytes=%s recovered=%s",
@@ -1861,7 +1984,9 @@ class MirrorSession:
                 )
             reset_needed = reset_needed or (dropped and not recovered)
         if reset_needed and self.single_client_reset_allowed():
-            if len(clients) == 1 and (self.encoder or {}).get("short_gop"):
+            if len(clients) == 1 and clients[0].raw_after_rtc:
+                self.schedule_video_reset("rtc_fallback", waiting_client=clients[0])
+            elif len(clients) == 1 and (self.encoder or {}).get("short_gop"):
                 # Late ADB packets can arrive in a burst with an IDR already
                 # in flight. Keep forwarding frames and defer only the reset.
                 self.loop.call_later(
@@ -1924,6 +2049,7 @@ class MirrorSession:
         keep_boundary: bool = False,
     ) -> None:
         with self._clients_lock:
+            was_waiting = client.needs_keyframe
             if not keep_boundary:
                 client.clear_queue()
             client.needs_keyframe = True
@@ -1931,6 +2057,27 @@ class MirrorSession:
             cached_raw = self._latest_raw_keyframe
             cached_legacy = self._latest_legacy_keyframe
             stream_mode = self.effective_stream_mode
+            if reason == "rtc_fallback":
+                client.raw_after_rtc = True
+        if client.raw_after_rtc and not client.rtc_active and stream_mode != "legacy":
+            # A preview-only IDR would make the rebuilt MSE player look ready
+            # while it discards every following delta until a fresh IDR.
+            # Apply the same rule to retries on this Raw v2 connection.
+            resumed = not client.terminated and self._replay_rtc_resume_gop(client, cached_raw)
+            if resumed:
+                client.raw_fallback_wait = None
+            elif not client.terminated and (reason == "rtc_fallback" or not was_waiting):
+                self._remember_rtc_raw_wait(client)
+            if reason == "rtc_fallback":
+                at = self._latest_raw_keyframe_at
+                log.info(
+                    "RTC_RAW_RESUME device=%s client=%s bootstrap=%s key_age_ms=%s sole_viewer=%s",
+                    self.device_id, client.id, "cached_gop" if resumed else "waiting_idr",
+                    int((time.monotonic() - at) * 1000) if at is not None else None, reset_allowed,
+                )
+            if reset_allowed and not resumed and not client.terminated:
+                self.schedule_video_reset("rtc_fallback", waiting_client=client)
+            return
         # Feed a decoder-ready frame immediately when one is available.  The
         # reset request below is still sent for a fresh IDR, but a slow or
         # unsupported reset no longer leaves the UI stuck at "waiting for
@@ -1966,54 +2113,112 @@ class MirrorSession:
                 return
         self.schedule_video_reset(reason)
 
-    def schedule_video_reset(self, reason: str) -> None:
-        if not self.running or not self.scrcpy:
+    def _remember_rtc_raw_wait(self, client: ClientSession) -> None:
+        if self.scrcpy is not None:
+            client.raw_fallback_wait = RawFallbackWait(self._current_video_generation(), self.scrcpy)
+
+    def _recheck_rtc_refresh_after_viewer_change_locked(self) -> None:
+        if not self.running or len(self.clients) != 1 or self._viewer_reservations:
             return
+        client = next(iter(self.clients.values()))
+        ticket = client.raw_fallback_wait
+        if ticket is not None and client.needs_keyframe and not client.terminated and not self.loop.is_closed():
+            # Purging reservations can also happen in the final reset worker.
+            # Schedule only a recheck on the owner loop; never create a task here.
+            self.loop.call_soon_threadsafe(self._recheck_rtc_raw_wait, client, ticket)
+
+    def _recheck_rtc_raw_wait(self, client: ClientSession, ticket: RawFallbackWait) -> None:
+        with self._clients_lock:
+            if (self.scrcpy is not ticket.source
+                    or not self._video_reset_allowed_locked(ticket.generation, client, ticket)):
+                return
+            self.schedule_video_reset("rtc_fallback", waiting_client=client)
+
+    def schedule_video_reset(self, reason: str, *, waiting_client: ClientSession | None = None) -> None:
+        source = self.scrcpy
+        if not self.running or not source:
+            return
+        ticket = waiting_client.raw_fallback_wait if waiting_client is not None else None
         if self._video_reset_task and not self._video_reset_task.done():
+            if waiting_client is not None and ticket is not None:
+                # A worker could already have rejected a late join, but not yet
+                # returned. Revisit this exact ticket once that attempt settles.
+                self._deferred_rtc_refresh = (waiting_client, ticket)
             return
         generation = self._current_video_generation()
-        task = self.loop.create_task(self.request_video_reset(reason, generation))
+        task = self.loop.create_task(
+            self.request_video_reset(reason, generation, waiting_client=waiting_client,
+                                     expected_source=source, expected_wait=ticket)
+        )
         self._video_reset_task = task
+        self._deferred_rtc_refresh = None
 
         def clear_task(completed: asyncio.Task) -> None:
             if self._video_reset_task is completed:
                 self._video_reset_task = None
+                deferred, self._deferred_rtc_refresh = self._deferred_rtc_refresh, None
+                if deferred is not None:
+                    self._recheck_rtc_raw_wait(*deferred)
 
         task.add_done_callback(clear_task)
 
-    async def request_video_reset(self, reason: str, generation: int | None = None) -> bool:
+    def _video_reset_allowed_locked(
+        self, generation: int, waiting_client: ClientSession | None, expected_wait: RawFallbackWait | None = None,
+    ) -> bool:
+        if (
+            not self._generation_is_current(generation)
+            or not self.running
+            or not self.scrcpy
+            or not self._single_client_reset_allowed_locked()
+        ):
+            return False
+        return waiting_client is None or (
+            self.clients.get(waiting_client.id) is waiting_client
+            and not waiting_client.terminated
+            and not waiting_client.rtc_active
+            and waiting_client.raw_after_rtc
+            and waiting_client.needs_keyframe
+            and (expected_wait is None or waiting_client.raw_fallback_wait is expected_wait)
+        )
+
+    async def request_video_reset(
+        self,
+        reason: str,
+        generation: int | None = None,
+        *,
+        waiting_client: ClientSession | None = None,
+        expected_source: Scrcpy | None = None,
+        expected_wait: RawFallbackWait | None = None,
+    ) -> bool:
         expected_generation = self._current_video_generation() if generation is None else generation
         async with self._video_reset_lock:
-            if (
-                not self._generation_is_current(expected_generation)
-                or not self.running
-                or not self.scrcpy
-                or not self.single_client_reset_allowed()
-            ):
-                return False
+            with self._clients_lock:
+                if ((expected_source is not None and self.scrcpy is not expected_source)
+                        or not self._video_reset_allowed_locked(expected_generation, waiting_client, expected_wait)):
+                    return False
+                scrcpy = self.scrcpy
             wait_seconds = rt.get("VIDEO_RESET_COOLDOWN", VIDEO_RESET_COOLDOWN) - (time.monotonic() - self._last_video_reset_at)
+            if waiting_client is not None:
+                wait_seconds = max(wait_seconds, _RTC_RAW_IDR_GRACE_SECONDS)
             if wait_seconds > 0:
                 await asyncio.sleep(wait_seconds)
-            if (
-                not self._generation_is_current(expected_generation)
-                or not self.running
-                or not self.scrcpy
-                or not self.single_client_reset_allowed()
-            ):
-                return False
-            # A fresh IDR may also arrive during the reset cooldown. Never
-            # cancel explicit browser/player reset requests on this basis.
-            if reason == "queue_overflow" and self.effective_stream_mode != "legacy":
-                with self._clients_lock:
+            with self._clients_lock:
+                if (self.scrcpy is not scrcpy
+                        or not self._video_reset_allowed_locked(expected_generation, waiting_client, expected_wait)):
+                    return False
+                # A fresh IDR may also arrive during the reset cooldown. Never
+                # cancel explicit non-fallback player resets on this basis.
+                if reason == "queue_overflow" and self.effective_stream_mode != "legacy":
                     if not any(c.needs_keyframe and not c.terminated for c in self.clients.values()):
                         return False
             self._last_video_reset_at = time.monotonic()
-            scrcpy = self.scrcpy
             try:
                 ok = await asyncio.to_thread(
                     self._send_video_reset_if_single_client,
                     scrcpy,
                     expected_generation,
+                    waiting_client,
+                    expected_wait,
                 )
             except Exception as exc:
                 self.last_error = str(exc)
@@ -2025,24 +2230,34 @@ class MirrorSession:
                 log.warning("VIDEO_RESET_FAILED device=%s reason=%s generation=%s error=%s", self.device_id, reason, expected_generation, self.last_error)
             return ok
 
-    def _send_video_reset_if_single_client(self, scrcpy: Scrcpy, expected_generation: int) -> bool:
+    def _send_video_reset_if_single_client(
+        self,
+        scrcpy: Scrcpy,
+        expected_generation: int,
+        waiting_client: ClientSession | None = None,
+        expected_wait: RawFallbackWait | None = None,
+    ) -> bool:
         with self._clients_lock:
-            if (
-                not self._generation_is_current(expected_generation)
-                or not self.running
-                or self.scrcpy is not scrcpy
-                or not self._single_client_reset_allowed_locked()
-            ):
+            if (self.scrcpy is not scrcpy
+                    or not self._video_reset_allowed_locked(expected_generation, waiting_client, expected_wait)):
                 return False
-            return self._send_control_to(scrcpy, SCRCPY_RESET_VIDEO_MESSAGE)
+            viewer = next(iter(self.clients.values()))
+            ticket = viewer.raw_fallback_wait
+            ok = self._send_control_to(scrcpy, SCRCPY_RESET_VIDEO_MESSAGE)
+            if ok and viewer.raw_fallback_wait is ticket:
+                viewer.raw_fallback_wait = None
+            return ok
 
     def remove_client(self, client_id: str) -> None:
         with self._clients_lock:
-            self.clients.pop(client_id, None)
+            removed = self.clients.pop(client_id, None)
             self.disconnect_delay = None
             self._purge_viewer_reservations_locked()
             if self.running and not self.clients and not self._viewer_reservations:
                 self.last_client_left_at = time.monotonic()
+            if removed is not None:
+                removed.raw_fallback_wait = None
+                self._recheck_rtc_refresh_after_viewer_change_locked()
             client_count = len(self.clients)
         log.info("VIDEO_CLIENT_REMOVE device=%s client=%s clients=%s", self.device_id, client_id, client_count)
 
@@ -2074,7 +2289,11 @@ class MirrorSession:
 
     def _send_control_to(self, scrcpy: Scrcpy | None, payload: bytes) -> bool:
         with self._control_send_lock:
-            if not self.running or not scrcpy or self.scrcpy is not scrcpy:
+            if self.scrcpy is not scrcpy:
+                # A late write for a retired transport must not mark the
+                # replacement encoder as failed.
+                return False
+            if not self.running or not scrcpy:
                 self.last_error = "mirror is not running"
                 return False
             return bool(scrcpy.scrcpy_send_control(payload))

@@ -11,6 +11,7 @@ from .. import runtime_settings as rt
 from ..account_access import account_connections
 from ..adb_monitor import adb_monitor
 from ..booleans import InvalidBooleanValue, parse_bool_strict
+from ..device_labels import public_device_label
 from ..devices import address_error, device_name_error, devices_payload
 from ..http_helpers import parse_body, public_error_detail
 from ..mirror_manager import manager
@@ -122,9 +123,6 @@ async def admin_upsert_user(request: Request):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=public_error_detail(exc)) from exc
     updated = await asyncio.to_thread(storage.get_user, username)
-    push_setup = None
-    if previous and updated and previous["qq"] != updated["qq"]:
-        push_setup = await asyncio.to_thread(sync_user_bindings, username)
     gateway_contexts_revoked = alas_gateway.revoke_user_contexts(username)
     should_close_connections = (
         "expires_at" in payload
@@ -184,6 +182,15 @@ async def admin_upsert_user(request: Request):
             "gateway_contexts_revoked": gateway_contexts_revoked,
         },
     )
+    if updated and not storage.user_is_active(updated):
+        worker = getattr(getattr(request.app.state, "runtime", None), "alas_expiry_worker", None)
+        if worker is not None:
+            worker.submit(username)
+    # Preserve this route's get-config/save-config result, but optional Runtime
+    # calls for a QQ change must not delay revoking the user's connections.
+    push_setup = None
+    if previous and updated and previous["qq"] != updated["qq"]:
+        push_setup = await asyncio.to_thread(sync_user_bindings, username)
     return {"ok": True, "push_setup": push_setup, "users": await asyncio.to_thread(storage.list_users)}
 
 
@@ -305,7 +312,9 @@ async def admin_disconnect_viewer(device_id: str, client_id: str, request: Reque
         await asyncio.to_thread(
             notify_session_disconnected,
             viewer,
-            device_name=str((device["name"] if device else real_device_id) or real_device_id),
+            device_name=public_device_label(
+                device["name"] if device else "", address=device["address"] if device else "", device_id=real_device_id,
+            ),
             actor=str(admin["username"]),
         )
     return {"ok": True, "disconnected": disconnected}
@@ -377,7 +386,6 @@ async def admin_upsert_device(request: Request):
         address = address or str(previous["address"] or "")
         name = name or str(previous["name"] or "")
     _reject_invalid_device_fields(address, name)
-    name = name or address
     if "enabled" in payload:
         enabled = _strict_bool(payload, "enabled")
     elif previous is not None:
@@ -407,7 +415,7 @@ async def admin_upsert_device(request: Request):
     if previous and not enabled and (bool(previous["enabled"]) or address_changed):
         alas_gateway.revoke_device_contexts(device_id)
         await manager.remove_device(device_id, reason="device_disabled", notify_users=notify_users)
-        await _notify_device_unavailable(name or device_id, notify_users or set())
+        await _notify_device_unavailable(public_device_label(name, address=address, device_id=device_id), notify_users)
     elif address_changed:
         await manager.reconfigure_device(device_id, address)
     await adb_monitor.reconnect_device(device_id)
@@ -487,7 +495,9 @@ async def admin_delete_device(device_id: str, request: Request):
     alas_gateway.revoke_device_contexts(device_id)
     await manager.remove_device(device_id, notify_users=notify_users)
     audit_request(request, admin, "device_delete", target_type="device", target_id=device_id)
-    await _notify_device_unavailable(str(device_row["name"] or device_id), notify_users or set())
+    await _notify_device_unavailable(
+        public_device_label(device_row["name"], address=device_row["address"], device_id=device_id), notify_users,
+    )
     sessions = await manager.snapshot()
     devices = await asyncio.to_thread(storage.list_all_devices)
     return {"ok": True, "devices": devices_payload(devices, sessions, adb_monitor.snapshot())}
@@ -576,7 +586,9 @@ async def admin_set_permission(request: Request):
             username,
             scope="device",
             actor=str(admin["username"]),
-            detail=str((device["name"] if device else device_id) or device_id),
+            detail=public_device_label(
+                device["name"] if device else "", address=device["address"] if device else "", device_id=device_id,
+            ),
             revoked=permission_revoked,
         )
     audit_request(

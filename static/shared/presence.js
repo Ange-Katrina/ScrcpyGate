@@ -55,6 +55,21 @@
     }, delay);
   }
 
+  function sessionBudget(session, message) {
+    var video = session && session.video;
+    var encoder = video && video.encoder;
+    var observation = video || message;
+    return {
+      budget: message.running !== false && session && session.running && encoder ? encoder.auto_budget || null : null,
+      observedUs: observation.auto_budget_observed_us,
+      epoch: observation.auto_budget_epoch
+    };
+  }
+
+  function publishBudget(detail) {
+    global.document.dispatchEvent(new CustomEvent('scrcpygate:mirror-budget', { detail: detail }));
+  }
+
   function connect() {
     if (stopped || socket) return;
     var next;
@@ -76,6 +91,14 @@
       try { message = JSON.parse(event.data); } catch (error) { return; }
       if (message && message.type === 'control_lock') {
         global.document.dispatchEvent(new CustomEvent('scrcpygate:control-lock-changed', { detail: message }));
+      } else if (message && message.type === 'mirror_status' && message.device_id) {
+        // Reuse the authorized presence socket so static video and queued
+        // probes cannot delay a viewer join/leave update.
+        publishBudget(Object.assign({ deviceId: message.device_id }, sessionBudget(message.session, message)));
+      } else if (message && message.type === 'hello' && message.sessions) {
+        var budgets = Object.create(null);
+        Object.keys(message.sessions).forEach(function (id) { budgets[id] = sessionBudget(message.sessions[id], message); });
+        publishBudget(Object.assign({ budgets: budgets, handshake: true }, sessionBudget(null, message)));
       }
     };
     next.onerror = function () {

@@ -107,6 +107,7 @@ SOCKET_KEEPALIVE_COUNT = max(
 _FORWARD_SETUP_LOCK = Lock()
 _RESERVED_FORWARD_PORTS: set[int] = set()
 _ORPHAN_FORWARD_PORTS: dict[int, tuple[str, str]] = {}
+_ORPHAN_FORWARD_REAPER = Lock()
 
 
 def _control_wire(data, version):
@@ -192,13 +193,36 @@ def _forget_orphan_forward(adb_path, target, port):
 
 
 def _retry_orphan_forward_cleanup():
+    try:
+        with _FORWARD_SETUP_LOCK:
+            pending = list(_ORPHAN_FORWARD_PORTS.items())
+        for port, (adb_path, target) in pending:
+            with _FORWARD_SETUP_LOCK:
+                if _ORPHAN_FORWARD_PORTS.get(port) != (adb_path, target) or port in _RESERVED_FORWARD_PORTS:
+                    continue
+                _RESERVED_FORWARD_PORTS.add(port)
+            try:
+                if _remove_adb_forward(adb_path, target, port):
+                    _forget_orphan_forward(adb_path, target, port)
+                    log.info("ADB_FORWARD_ORPHAN_CLEANED port=%s target=%s", port, target)
+            finally:
+                with _FORWARD_SETUP_LOCK:
+                    _RESERVED_FORWARD_PORTS.discard(port)
+    finally:
+        _ORPHAN_FORWARD_REAPER.release()
+
+
+def _schedule_orphan_forward_cleanup():
+    # One old target's cleanup can take two ADB timeouts. Never put that
+    # work in the startup path of a different capture.
     with _FORWARD_SETUP_LOCK:
-        pending = list(_ORPHAN_FORWARD_PORTS.items())
-    for port, (adb_path, target) in pending:
-        if not _remove_adb_forward(adb_path, target, port):
-            continue
-        _forget_orphan_forward(adb_path, target, port)
-        log.info("ADB_FORWARD_ORPHAN_CLEANED port=%s target=%s", port, target)
+        if not _ORPHAN_FORWARD_PORTS or not _ORPHAN_FORWARD_REAPER.acquire(blocking=False):
+            return
+    try:
+        Thread(target=_retry_orphan_forward_cleanup, name="adb-forward-reaper", daemon=True).start()
+    except RuntimeError:
+        _ORPHAN_FORWARD_REAPER.release()
+        log.exception("ADB_FORWARD_REAPER_START_FAILED")
 
 
 def _configure_connected_socket(sock: socket.socket, *, receive_buffer: int = 0, tcp_nodelay: bool = False) -> None:
@@ -237,6 +261,10 @@ def _configure_connected_socket(sock: socket.socket, *, receive_buffer: int = 0,
         log.debug("SCRCPY_SOCKET_KEEPALIVE_UNAVAILABLE")
 
 
+class _RTCVideoUnavailable(ConnectionError):
+    """The optional device agent did not take scrcpy’s video socket."""
+
+
 class Scrcpy:
     def __init__(self):
         self.video_socket = None
@@ -268,6 +296,7 @@ class Scrcpy:
         self.unexpected_exit_reason = ""
         self._exit_notify_lock = Lock()
         self._exit_notified = False
+        self._transport_ready = False
         
     @property
     def _adb_target(self):
@@ -307,7 +336,10 @@ class Scrcpy:
             return True
         target = self._adb_target
         if not _remove_adb_forward(self.adb_path, target, port):
+            # The reaper owns this mapping now. A later stop on this old
+            # instance must not remove a new capture's reused port.
             _remember_orphan_forward(self.adb_path, target, port)
+            self.local_port = None
             return False
         self.local_port = None
         _forget_orphan_forward(self.adb_path, target, port)
@@ -337,7 +369,7 @@ class Scrcpy:
         stale_port = self.local_port
         if not self.cleanup_adb_forward():
             raise RuntimeError(f"Unable to remove stale ADB forward tcp:{stale_port}")
-        _retry_orphan_forward_cleanup()
+        _schedule_orphan_forward_cleanup()
         with _FORWARD_SETUP_LOCK:
             excluded_ports = _RESERVED_FORWARD_PORTS | set(_ORPHAN_FORWARD_PORTS)
             reserved_port = self.find_available_port(excluded_ports=excluded_ports)
@@ -390,7 +422,8 @@ class Scrcpy:
         server_started_at = getattr(self, "_android_server_started_at", None)
         if server_started_at is not None:
             self._emit_timing("android_server", server_started_at)
-        last_any_line = self._drain_server_output()
+        with self.android_process.stdout:
+            last_any_line = self._drain_server_output()
         self.android_process.wait()
         if not self.last_error and last_any_line:
             # 全程没有错误行时，至少留下最后一行，便于判断 server 是怎么退出的。
@@ -407,9 +440,14 @@ class Scrcpy:
         """
         last_any_line = ""
         while not self.stop:
-            server_line = self.android_process.stdout.readline().decode(errors="replace").strip()
-            if not server_line:
+            raw_line = self.android_process.stdout.readline()
+            if not raw_line:
                 break
+            server_line = raw_line.decode(errors="replace").strip()
+            if not server_line:
+                # Blank diagnostics are not EOF. Keep draining so the child
+                # cannot block on a full pipe while start_server waits for it.
+                continue
             last_any_line = server_line
             # 只有像样的错误/告警行才覆盖 last_error：否则 INFO 诊断与 Java 堆栈的
             # 后续行（"\tat com.genymobile...") 会把真正的原因挤掉。
@@ -451,13 +489,19 @@ class Scrcpy:
             server_cmd += f" scid={self.rtc.scid} power_on=false clipboard_autosync=false cleanup=false"
         if self.encoder_name:
             server_cmd += f" video_encoder={self.encoder_name}"
-        if self.stream_mode == "raw":
-            server_cmd += " send_device_meta=false send_frame_meta=true"
+        if self.stream_mode in ("raw", "legacy"):
+            # Raw uses frame headers for access-unit boundaries; the legacy
+            # parser expects Annex-B bytes only after the dummy-byte handshake.
+            server_cmd += " send_device_meta=false"
+            server_cmd += " send_frame_meta=true" if self.stream_mode == "raw" else " send_frame_meta=false"
             server_cmd += " send_stream_meta=false" if SCRCPY_SERVER_VERSION == "5.1" else " send_codec_meta=false"
         if self.max_size > 0:
             server_cmd += f" max_size={self.max_size}"
         if self.max_fps > 0:
-            server_cmd += f" max_fps={self.max_fps}"
+            # Rockchip capture timestamps fluctuate around the 30 fps cutoff.
+            # Opt in only on the selected short-GOP device, never on grid.
+            capture_fps = 31 if self.short_gop_active and getattr(self, "rtc", None) else self.max_fps
+            server_cmd += f" max_fps={capture_fps}"
         return server_cmd
 
     def _connect_forward_socket(self, *, receive_buffer=0, tcp_nodelay=False, expect_dummy=False):
@@ -487,14 +531,18 @@ class Scrcpy:
         raise ConnectionError(f"scrcpy socket was not ready: {last_error or 'timeout'}")
 
     def _notify_stream_exit(self, reason):
-        callback = self.stream_exit_callback
-        if self.stop or not callback:
+        if self.stop:
             return
         with self._exit_notify_lock:
             if self._exit_notified or self.stop:
                 return
             self._exit_notified = True
             self.unexpected_exit_reason = reason
+            # A failed attempt can be replaced before publication. Do not
+            # queue an exit callback that could outlive that attempt.
+            callback = self.stream_exit_callback if self._transport_ready else None
+        if callback is None:
+            return
         try:
             callback(reason)
         except Exception as exc:
@@ -574,6 +622,7 @@ class Scrcpy:
         self.last_error = ""
         self.unexpected_exit_reason = ""
         self._exit_notified = False
+        self._transport_ready = False
         startup_started_at = time.monotonic()
 
         # Check device connection state and avoid misreading the adb devices header.
@@ -596,12 +645,39 @@ class Scrcpy:
             try:
                 self.rtc.prepare()
             except Exception as exc:
-                log.warning("RTC_UPSTREAM_FALLBACK reason=%s", type(exc).__name__)
+                log.warning("RTC_UPSTREAM_FALLBACK stage=%s reason=%s",
+                            getattr(exc, "stage", "prepare"), type(exc.__cause__ or exc).__name__)
                 self.rtc.stop()
                 self.rtc = None
             finally:
                 self._emit_timing("rtc_prepare", step_started_at)
 
+        try:
+            return self._start_transport(startup_started_at)
+        except _RTCVideoUnavailable as exc:
+            log.warning("RTC_UPSTREAM_FALLBACK stage=video_handshake reason=%s", type(exc.__cause__).__name__)
+            self.last_error = str(exc)
+            # No frame has been published: the video receiver starts only
+            # after the ordered video/control socket handshake. Fully retire
+            # this server/agent before reusing the instance for standard ADB.
+            if not self.scrcpy_stop() or (self.android_thread and self.android_thread.is_alive()):
+                return False
+            self.video_socket = self.control_socket = self.android_process = self.android_thread = None
+            with self._exit_notify_lock:
+                self.stop = False
+                self.last_error = self.unexpected_exit_reason = ""
+                self._exit_notified = self._transport_ready = False
+            step_started_at = time.monotonic()
+            try:
+                return self._start_transport(startup_started_at)
+            except Exception as exc:
+                return self._start_failed(exc)
+            finally:
+                self._emit_timing("rtc_adb_retry", step_started_at)
+        except Exception as exc:
+            return self._start_failed(exc)
+
+    def _start_transport(self, startup_started_at):
         # ADB can install the forward while transferring the server. Both must
         # finish before launch or cleanup, including when one operation fails.
         def push():
@@ -611,64 +687,68 @@ class Scrcpy:
             finally:
                 self._emit_timing("server_push", started)
 
-        try:
-            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="scrcpy-push") as worker:
-                transfer = worker.submit(push)
-                step_started_at = time.monotonic()
-                try:
-                    self.setup_adb_forward()
-                finally:
-                    self._emit_timing("adb_forward", step_started_at)
-                if not transfer.result():
-                    raise RuntimeError(self.last_error or "failed to push scrcpy server")
-            if self.stop:
-                if self.rtc:
-                    self.rtc.stop()
-                self.cleanup_adb_forward()
-                return False
-            self._android_server_started_at = time.monotonic()
-            self.android_thread = Thread(target=self.start_server, daemon=True)
-            self.android_thread.start()
-
-            # Video is interactive as well as high-throughput. Keep TCP from
-            # coalescing the small tail of an access unit on low-latency
-            # profiles.
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="scrcpy-push") as worker:
+            transfer = worker.submit(push)
             step_started_at = time.monotonic()
             try:
-                if self.rtc:
-                    # The device agent consumes scrcpy's first socket and dummy byte.
-                    # Only after that handshake can ADB open the control socket.
-                    self.video_socket = self.rtc.connect_video()
-                else:
-                    self.video_socket = self._connect_forward_socket(
-                        receive_buffer=1024 * 1024, tcp_nodelay=True, expect_dummy=True,
-                    )
+                self.setup_adb_forward()
             finally:
-                self._emit_timing("video_socket", step_started_at)
-            log.info("SCRCPY_VIDEO_SOCKET_CONNECTED target=%s port=%s", self._adb_target, self.local_port)
-
-            # control connection
-            step_started_at = time.monotonic()
-            try:
-                self.control_socket = self._connect_forward_socket(tcp_nodelay=True)
-            finally:
-                self._emit_timing("control_socket", step_started_at)
-            log.info("SCRCPY_CONTROL_SOCKET_CONNECTED target=%s port=%s", self._adb_target, self.local_port)
-
-            self.video_thread = Thread(target=self.receive_video_data, daemon=True)
-            self.control_thread = Thread(target=self.handle_control_conn, daemon=True)
-            self.video_thread.start()
-            self.control_thread.start()
-            log.info("SCRCPY_THREADS_STARTED target=%s mode=%s", self._adb_target, self.stream_mode)
-            self._emit_timing("transport_ready", startup_started_at)
-            
-            return True
-            
-        except Exception as e:
-            self.last_error = str(e)
-            log.error("SCRCPY_SOCKET_CONNECT_FAILED target=%s error=%s", self._adb_target, e)
+                self._emit_timing("adb_forward", step_started_at)
+            if not transfer.result():
+                raise RuntimeError(self.last_error or "failed to push scrcpy server")
+        if self.stop:
             self.scrcpy_stop()
             return False
+        self._android_server_started_at = time.monotonic()
+        self.android_thread = Thread(target=self.start_server, daemon=True)
+        self.android_thread.start()
+
+        # Video is interactive as well as high-throughput. Keep TCP from
+        # coalescing the small tail of an access unit on low-latency
+        # profiles.
+        step_started_at = time.monotonic()
+        try:
+            if self.rtc:
+                # The device agent consumes scrcpy's first socket and dummy byte.
+                # Only after that handshake can ADB open the control socket.
+                try:
+                    self.video_socket = self.rtc.connect_video()
+                except OSError as exc:
+                    raise _RTCVideoUnavailable("RTC agent did not open the video socket") from exc
+            else:
+                self.video_socket = self._connect_forward_socket(
+                    receive_buffer=1024 * 1024, tcp_nodelay=True, expect_dummy=True,
+                )
+        finally:
+            self._emit_timing("video_socket", step_started_at)
+        log.info("SCRCPY_VIDEO_SOCKET_CONNECTED target=%s port=%s", self._adb_target, self.local_port)
+
+        # control connection
+        step_started_at = time.monotonic()
+        try:
+            self.control_socket = self._connect_forward_socket(tcp_nodelay=True)
+        finally:
+            self._emit_timing("control_socket", step_started_at)
+        log.info("SCRCPY_CONTROL_SOCKET_CONNECTED target=%s port=%s", self._adb_target, self.local_port)
+
+        # Do not let a process that exited during handshake become live.
+        with self._exit_notify_lock:
+            if self.stop or self.unexpected_exit_reason:
+                raise ConnectionError(self.unexpected_exit_reason or "scrcpy stopped during startup")
+            self._transport_ready = True
+        self.video_thread = Thread(target=self.receive_video_data, daemon=True)
+        self.control_thread = Thread(target=self.handle_control_conn, daemon=True)
+        self.video_thread.start()
+        self.control_thread.start()
+        log.info("SCRCPY_THREADS_STARTED target=%s mode=%s", self._adb_target, self.stream_mode)
+        self._emit_timing("transport_ready", startup_started_at)
+        return True
+
+    def _start_failed(self, exc):
+        self.last_error = str(exc)
+        log.error("SCRCPY_SOCKET_CONNECT_FAILED target=%s error=%s", self._adb_target, exc)
+        self.scrcpy_stop()
+        return False
 
     def scrcpy_stop(self):
         log.info("SCRCPY_STOP target=%s", self._adb_target)
@@ -732,6 +812,7 @@ class Scrcpy:
                 log.warning("SCRCPY_ANDROID_THREAD_JOIN_FAILED target=%s error=%s", self._adb_target, e)
             
         # Remove ADB port forwarding.
+        former_port = self.local_port
         forward_cleaned = self.cleanup_adb_forward()
         if forward_cleaned:
             log.info("SCRCPY_STOPPED target=%s", self._adb_target)
@@ -739,7 +820,7 @@ class Scrcpy:
             log.warning(
                 "SCRCPY_STOPPED_FORWARD_CLEAN_PENDING target=%s port=%s",
                 self._adb_target,
-                self.local_port,
+                former_port,
             )
         return forward_cleaned
 

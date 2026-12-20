@@ -1,6 +1,6 @@
 /**
  * ScrcpyGate 全局国际化引擎
- * - 存储键 scrcpygate-lang：zh-CN / en-US
+ * - 与 ALAS 共用 scrcpygate:locale；兼容旧版 scrcpygate-lang
  * - 翻译策略：精确匹配优先 → 数值复合正则 → 最长短语替换
  * - 属性翻译：placeholder / title / aria-label / alt（精确匹配）
  * - MutationObserver 监听动态内容（Toast / 列表刷新等）
@@ -9,14 +9,25 @@
 (function () {
   'use strict';
 
-  var STORE_KEY = 'scrcpygate-lang';
+  var STORE_KEY = 'scrcpygate:locale';
   var LANG_MAP = { 'zh-CN': 'zh', 'zh': 'zh', 'en-US': 'en', 'en': 'en' };
-  var current = 'zh';
+  var preference;
   try {
-    var storedLocale = localStorage.getItem(STORE_KEY);
-    current = LANG_MAP[storedLocale] || 'zh';
-    if (storedLocale && !LANG_MAP[storedLocale]) localStorage.setItem(STORE_KEY, 'zh-CN');
+    preference = readLang(localStorage.getItem(STORE_KEY)) || readLang(localStorage.getItem('scrcpygate-lang'));
   } catch (e) { }
+  var current = preference || 'zh';
+
+  function readLang(code) {
+    return Object.prototype.hasOwnProperty.call(LANG_MAP, code) ? LANG_MAP[code] : null;
+  }
+
+  function currentLocale() {
+    return current === 'en' ? 'en-US' : 'zh-CN';
+  }
+
+  function syncLocaleCookie() {
+    try { document.cookie = 'scrcpygate_locale=' + currentLocale() + '; Path=/; Max-Age=31536000; SameSite=Lax'; } catch (e) { }
+  }
 
   /* ================= 词典：中文 → English ================= */
   var EN = {
@@ -40,10 +51,10 @@
     "已安排下次登录时提醒修改密码": "Password reminder scheduled for the next sign-in",
     "密码提醒": "Password reminder",
     "待下次登录提醒": "Scheduled for next sign-in",
-    "未设置": "Not scheduled",
+    "未设置": 'Not set',
     "设备与配置": "Devices and configurations",
     "设备权限": "Device access",
-    "ALAS 配置": "ALAS configurations",
+    "ALAS 配置": "ALAS configs",
     "未授权设备": "No authorized devices",
     "未关联配置": "No linked configurations",
     "登录与投屏": "Sign-in and mirroring",
@@ -132,13 +143,12 @@
     "ALAS 配置运行情况": "ALAS configuration status",
     "状态已过期": "Status is stale",
     "ALAS 已禁用": "ALAS is disabled",
-    "ALAS 配置": "ALAS configs",
     "CPU 为系统最近统计": "CPU uses the latest system statistics",
     "ADB 采样超时，请重试": "ADB sampling timed out. Retry.",
     "ADB 连接不可用，请检查设备连接": "ADB is unavailable. Check the device connection.",
     "登录或权限已失效，请刷新页面": "Session or permission expired. Refresh the page.",
     "设备已不存在，请刷新列表": "Device no longer exists. Refresh the list.",
-    "刷新状态": "Refresh status",
+    "刷新状态": 'Refresh',
     "不可用": "Unavailable",
     "内存": "Memory",
     "启动中": "Starting",
@@ -385,7 +395,7 @@
     "更新周期已保存，无需重启。": "Update interval saved. No restart required.",
     "归属按当前地区库查询；国家筛选、明细与导出保留访问当时的记录。内网地址无法定位国家。": "Attribution uses the current database. Country filters, details and exports retain the original records. Private addresses cannot be geolocated.",
     "内网地址": "Private address",
-    "地区库不可用": "Country database unavailable",
+    "地区库不可用": 'GeoIP database unavailable',
     "无法定位": "Unknown location",
 
     "地区库错误：": "Database issue: ",
@@ -472,7 +482,6 @@
     '从设备列表选择设备后，点击「开始观看」': 'Select a device from the device list, then choose Start viewing',
     // Security workspace: task-based navigation and progressive disclosure.
     '更新封禁': 'Update ban',
-    '确认并封禁': 'Confirm ban',
     '服务器已临时关闭地域限制。这里保存的策略暂不执行。': 'Region rules are temporarily disabled on the server. Saved policies are not enforced.',
     '地区库不可用，当前按保护策略拒绝访问。请恢复地区库或从服务器关闭地域限制。': 'The GeoIP database is unavailable and access is currently denied. Restore the database or disable region rules on the server.',
     '地区库尚未就绪。请展开「地区库与自动更新」完成配置，再开启地域限制。': 'The GeoIP database is not ready. Open Database and updates to set it up before enabling region rules.',
@@ -503,7 +512,7 @@
     '只管理登录验证与失败限制。访问记录、IP 封禁和地域限制分别设置，不受登录保护开关影响。': 'Controls sign-in verification and failed attempts only. Access records, IP bans and region rules are configured independently.',
     '已保留请求': 'Retained requests', '国家/地区代码': 'Country/region code', '精确状态码': 'Exact status code',
     '封禁状态': 'Ban status', '未封禁': 'Not banned', '永久封禁': 'Permanently banned', '封禁至': 'Banned until',
-    '改期': 'Change expiry', '已解除': 'Revoked', '已到期': 'Expired', '地区库不可用': 'GeoIP database unavailable',
+    '改期': 'Change expiry', '已解除': 'Lifted', '已到期': 'Expired',
     '地区库更新任务运行中…': 'GeoIP update running…', '地区库更新任务已提交': 'GeoIP update queued',
     '地区库已是最新版本': 'GeoIP database is already current',
     '连接已停止，请检查访问权限或稍后重试。': 'Connection stopped. Check your access or try again later.',
@@ -524,7 +533,7 @@
     '点击开始验证': 'Click to verify',
     '正在验证…': 'Verifying…',
     '验证完成': 'Verified',
-    '剩余': 'Remaining',
+    '剩余': 'left',
     '本机预计验证时间可能超过有效期或计算时限，请降低难度或延长有效期。': 'Verification may exceed the validity period or compute deadline. Reduce difficulty or increase validity.',
     '当前管理员密码': 'Current administrator password', '退出其他设备': 'Sign out other devices',
     '其他设备已退出': 'Other devices signed out', '没有其他登录会话': 'No other sessions',
@@ -586,12 +595,12 @@
     // 管理面板 · 安全机制（开关 / 阈值 / 时长）
     '安全机制': 'Security', '总开关': 'Master switch', '阈值与时长': 'Thresholds & durations',
     '高级': 'Advanced', '当前封禁': 'Current blocks', '未修改': 'Unchanged', '有未保存的修改': 'Unsaved changes',
-    '停用': 'Off', '宽松': 'Relaxed', '标准': 'Standard', '严格': 'Strict',
+    '停用': 'Disable', '宽松': 'Relaxed', '标准': 'Standard', '严格': 'Strict',
     '触发人机验证': 'Require human verification', '封禁阈值': 'Block threshold', '统计窗口': 'Counting window',
     '封禁时长': 'Block duration', '验证码有效期': 'Captcha lifetime', '挑战签发间隔': 'Challenge issue interval',
     '已关闭': 'Off', '仅封禁': 'Block only', '人机验证已启用': 'Human verification on',
     '加载失败': 'Load failed', '解除失败': 'Unblock failed',
-    '已保存并立即生效': 'Saved and applied', '已恢复为环境变量默认值': 'Restored to environment defaults',
+    '已保存并立即生效': 'Saved and applied immediately', '已恢复为环境变量默认值': 'Restored to environment defaults',
     '失败计数、人机验证与封禁的总开关；关闭后登录不再有任何限制': 'Master switch for failure counting, human verification and blocking; when off, sign-in is unrestricted',
     '失败后要求完成滑块 + 工作量证明；关闭则只保留失败计数与封禁': 'Requires a slider plus proof-of-work after a failure; when off only counting and blocking remain',
     '连续失败多少次后开始要求验证码': 'Failed attempts before the captcha is required',
@@ -616,8 +625,8 @@
     '工作量证明难度上限（bits）': 'Proof-of-work difficulty ceiling (bits)',
     // 管理面板 · 访问记录（VIS）
     '访问记录': 'Access records', '记录访问': 'Record access', '记录保留时长': 'Record retention',
-    '来源 IP': 'Source IP', '归属': 'Origin', '请求': 'Requests', '拦截': 'Denied',
-    '最近': 'Latest', '首次': 'First seen', '操作': 'Actions', '时间': 'Time', '方法': 'Method', '路径': 'Path',
+    '来源 IP': 'Source IPs', '归属': 'Origin', '请求': 'Request', '拦截': 'Denied',
+    '最近': 'Recent', '首次': 'First seen', '操作': 'Actions', '时间': 'Time', '方法': 'Method', '路径': 'Path',
     '耗时': 'Duration', '客户端': 'Client', '明细': 'Details', '关闭明细': 'Close details',
     '刷新': 'Refresh', '导出 CSV': 'Export CSV', '导出 JSON': 'Export JSON',
     '应用筛选': 'Apply filters', '包含后台自动轮询': 'Include background polling',
@@ -646,34 +655,34 @@
     'IP 封禁': 'IP bans', '时长': 'Duration', '期限': 'Expires',
     '原因（可选）': 'Reason (optional)', '操作者': 'Actor',
     '封禁该地址': 'Ban this address', '当前没有封禁': 'No active bans', '永久': 'Permanent',
-    '已到期': 'Expired', '已失效': 'Inactive', '事件': 'Events', '关闭': 'Close',
+    '已失效': 'Inactive', '事件': 'Event', '关闭': 'Close',
     '显示已解除与已过期': 'Show lifted and expired', '生效中': 'Active', '今日新增': 'Added today',
     '历史累计': 'All time', '事件条数': 'Events', '15 分钟': '15 minutes', '1 小时': '1 hour',
     '24 小时': '24 hours', '7 天': '7 days', '自定义…': 'Custom…', '自定义时长': 'Custom duration',
     '自定义时长必须大于 0 分钟': 'Custom duration must be more than 0 minutes',
-    '请先填写来源 IP': 'Enter a source IP first', '解除失败': 'Unblock failed',
-    '已解除': 'Lifted', '封禁失败': 'Ban failed',
+    '请先填写来源 IP': 'Enter a source IP first',
+    '封禁失败': 'Ban failed',
     '生效中的封禁；解除后该地址可立即重新访问': 'Active bans; a lifted address can access again immediately',
     '封禁按来源 IP 生效，覆盖页面、接口、静态资源与投屏长连接；封禁后会立即断开该地址已有的连接，其他观看端不受影响。环回、本机与可信代理地址不允许封禁，/healthz 永不受影响。': 'Bans apply per source IP and cover pages, APIs, static assets and mirror WebSockets; existing connections from that address are closed immediately while other viewers are unaffected. Loopback, local and trusted-proxy addresses cannot be banned, and /healthz is never affected.',
     '该地址是环回、本机或可信代理地址，封禁它会连健康探针或反向代理一起挡掉，因此被拒绝。': 'That address is loopback, local or a trusted proxy; banning it would also cut off the health probe or reverse proxy, so it was refused.',
     '要封禁的来源 IP': 'Source IP to ban', '封禁时长预设': 'Ban duration preset',
     '自定义封禁分钟数': 'Custom ban duration in minutes', '封禁原因': 'Ban reason', '封禁计数': 'Ban counters',
-    '封禁操作': 'Ban actions', '封禁事件流': 'Ban event stream', '新建封禁': 'New ban',
+    '封禁操作': 'Ban actions', '封禁事件流': 'Ban event stream',
     '的封禁？该地址将立即可以访问。': '? The address will be able to access again immediately.',
     // 管理面板 · 地域限制（GEO）
     '地域限制': 'Region restriction', '地域限制模式': 'Region mode', '不启用': 'Off',
     '只观察': 'Observe only', '强制执行': 'Enforce', '允许的国家/地区': 'Allowed countries/regions',
-    '无法定位来源': 'Unlocatable sources', '拒绝': 'Deny', '放行': 'Allow', '例外网段': 'Exception networks',
+    '无法定位来源': 'Unlocatable sources', '拒绝': 'Denied', '放行': 'Allow', '例外网段': 'Exception networks',
     '预演': 'Preview', '预演来源': 'Preview source', '留空 = 我当前的来源': 'Empty = my current source',
     '立即检查更新': 'Check for updates now', '保存地域设置': 'Save region settings',
-    '地区库': 'Database', '可用': 'Available', '不可用': 'Unavailable', '库版本': 'Database built',
-    '库大小': 'Database size', '上次成功': 'Last success', '今日下载': 'Downloads today',
+    '地区库': 'Database', '可用': 'Available', '库版本': 'Database built',
+    '上次成功': 'Last success', '今日下载': 'Downloads today',
     '下次自动检查': 'Next automatic check', '地区库状态': 'Region database status',
     '地域设置已保存并立即生效': 'Region settings saved and applied',
     '地域限制操作': 'Region restriction actions', '地域预演': 'Region preview',
     '保存地域设置组': 'Save region settings', '地域限制模式选择': 'Region mode',
     '无法定位来源的处理方式': 'Handling of unlocatable sources',
-    '允许的国家或地区代码': 'Allowed country or region codes', '例外网段 CIDR 列表': 'Exception CIDR list',
+    '例外网段 CIDR 列表': 'Exception CIDR list',
     '预演用的来源地址': 'Source address to preview',
     '两位 ISO 码，逗号分隔；HK、MO、TW 与 CN 彼此独立（只写 CN 不会放行港澳台）': 'Two-letter ISO codes, comma separated; HK, MO and TW are independent from CN (listing CN does not allow them)',
     '查不到国家时如何处理；内网地址也走这一条，局域网部署请配合下面的例外网段': 'What happens when the country cannot be resolved; private addresses also take this path, so LAN deployments should use the exception networks below',
@@ -711,18 +720,18 @@
     '镜像工作区': 'Mirror Workspace', '投屏工作台': 'Casting Workspace', '观看会话': 'View Sessions',
     '管理员': 'Administrator', '画面': 'Screen', '画质与显示': 'Quality & Display',
     '配置与运行': 'Config & Runtime', '账户': 'Account', '密码与资料': 'Password & Profile',
-    '账号到期时间': 'Account expiry', '设备权限': 'Device access', '修改密码': 'Change password',
+    '账号到期时间': 'Account expiry', '修改密码': 'Change password',
     '语言': 'Language', '退出登录': 'Sign out', '后台管理': 'Admin Panel', '设备与系统': 'Devices & System',
     // 账户菜单
     '资料、偏好与安全': 'Profile, preferences & security', '账户信息': 'Account info', '当前登录': 'Signed in',
     '由管理员分配': 'Assigned by admin', '暂无设备权限': 'No device access yet', '请联系管理员为你分配设备': 'Contact the administrator to grant device access',
-    '权限信息不可用': 'Permission info unavailable', '简体中文': '简体中文', '浅色': 'Light', '深色': 'Dark',
-    '至少 12 位': 'Min 12 characters', '至少 6 位': 'Min 6 characters', '当前密码': 'Current password', '新密码': 'New password', '确认新密码': 'Confirm new password',
+    '权限信息不可用': 'Permission info unavailable',
+    '至少 12 位': 'Min 12 characters', '至少 6 位': 'At least 6 characters', '当前密码': 'Current password', '新密码': 'New password', '确认新密码': 'Confirm new password',
     '保存新密码': 'Save password', '新密码至少 12 位': 'New password needs at least 12 characters', '新密码至少 6 位': 'New password needs at least 6 characters',
     '两次输入的新密码不一致': 'New passwords do not match', '正在保存…': 'Saving…', '密码已更新': 'Password updated',
     '保存失败': 'Save failed', '账户信息已同步': 'Account info synced',
     '账号有效期': 'Account validity', '长期有效': 'No expiry', '无到期限制': 'No expiry limit',
-    '剩余': 'remaining', '天': 'days', '已过期': 'Expired', '申请续期': 'Request renewal', '申请已提交': 'Submitted',
+    '天': 'days', '已过期': 'Expired', '申请续期': 'Request renewal', '申请已提交': 'Submitted',
     '剩余 1 天': '1 day left', '剩余 {0} 天': '{0} days left',
     '已过期 1 天': 'Expired 1 day ago', '已过期 {0} 天': 'Expired {0} days ago',
     '投屏偏好': 'Viewing preferences', '账户有效期': 'Account validity',
@@ -743,9 +752,8 @@
     '未找到该设备，可能已被删除或你没有访问权限': 'Device not found — it may have been deleted, or you do not have access',
     '日志保存时长': 'Log retention', '审计日志与运行日志的保留天数': 'Retention for audit and runtime logs',
     '保存时长': 'Retention', '不清理': 'Do not clean up',
-    '1 天': '1 day', '3 天': '3 days', '7 天': '7 days', '15 天': '15 days', '30 天': '30 days',
+    '1 天': '1 day', '3 天': '3 days', '15 天': '15 days', '30 天': '30 days',
     '保留天数': 'Retention (days)', '保留最近': 'Keep the last', '永久保留': 'Keep forever',
-    '读取中…': 'Loading…',
     '日志保存时长已保存': 'Log retention saved',
     '等待检查': 'Waiting for check', '检查更新': 'Check for updates',
     '当前版本': 'Current version', '最新版本': 'Latest version',
@@ -761,13 +769,13 @@
     'ALAS 服务未连接,显示本地状态': 'ALAS service not connected, showing local state',
     '账户服务未连接': 'Account service is unavailable',
     '设备权限与账号状态由管理员维护;退出后需要重新登录才能继续使用。': 'Device access and account status are managed by the administrator; sign in again after signing out.',
-    '设备': 'Devices', '在线': 'Online', '有控制权限': 'Control access', '自用': 'Personal',
+    '设备': 'Device', '在线': 'Online', '有控制权限': 'Control access', '自用': 'Personal',
     '备用机': 'Backup', '可获取控制': 'Control available', '退出': 'Exit', '退出当前账户': 'Sign out of this account',
     '尚未开始观看': 'Not watching yet', '正在连接': 'Connecting', '等待画面': 'Waiting for video',
     '等待关键帧': 'Waiting for keyframe', '正在恢复': 'Recovering', '设备离线': 'Device offline',
     '无设备权限': 'No device access', '连接失败': 'Connection failed', '账号已到期': 'Account expired',
     '正常观看中': 'Streaming normally', '设备连接': 'Device link', '控制权': 'Control',
-    '控制中': 'In control', '观看端': 'Viewers', '剩余': 'left', '运行中': 'Running', '画质': 'Quality',
+    '控制中': 'In control', '观看端': 'Viewers', '运行中': 'Running', '画质': 'Quality',
     '高清': 'HD', '选择左侧设备后开始观看实时画面': 'Select a device on the left to start watching',
     '开始观看': 'Start watching', '正在连接设备': 'Connecting to device', '请稍候': 'Please wait',
     '取消': 'Cancel', '正在等待画面': 'Waiting for video', '设备已连接，等待视频流就绪': 'Device connected, waiting for stream',
@@ -843,8 +851,18 @@
     '配置码率 → 运行目标': 'Configured → target bitrate', '码率限制来源': 'Bitrate limit source',
     '设备码率上限': 'Device bitrate cap', '全局码率上限': 'Global bitrate cap',
     '配置码率': 'Configured bitrate', '运行目标': 'Running target',
+    '上行预算不足': 'Uplink budget too low', '设备有效视频预算': 'Effective device video budget',
+    '在线观看端': 'Active viewers', '单端最低视频目标': 'Minimum video target per viewer',
+    '最低目标下可支撑的观看端': 'Viewer capacity at the minimum',
+    '按目标码率估算，不代表实际流量或硬限速': 'An estimate based on target bitrate, not measured traffic or a hard limit',
     'H.264 编码器': 'H.264 encoder', '编码器声明范围': 'Declared bitrate range',
     '硬件编码': 'Hardware', '软件编码': 'Software',
+    '目标为服务端最近报告值': 'Target is the last server-reported value',
+    '接收帧率': 'Received frame rate', '解码帧率': 'Decoded frame rate', '显示帧率': 'Displayed frame rate',
+    '媒体往返时延': 'Media round-trip time', '浏览器丢帧': 'Browser-dropped frames',
+    'WebRTC 丢帧': 'WebRTC-dropped frames', 'RTP 丢包': 'Lost RTP packets',
+    '采样间隔': 'Sample interval', '等待视频统计': 'Waiting for video statistics', '视频统计不可用': 'Video statistics unavailable',
+    '实测解码帧率；静止画面会自动降低帧率，不代表卡顿': 'Decoded frame rate. Static screens naturally use fewer frames; low FPS alone does not indicate lag.',
     '接收均值': 'Receive average', '接收码率': 'Received bitrate',
     '返回': 'Back', '主页': 'Home', '多任务': 'Recents', '更多': 'More', '全屏': 'Fullscreen',
     '确认停止全部投屏': 'Stop all casting sessions',
@@ -862,8 +880,8 @@
     '投屏会话': 'Casting sessions', '路投屏': 'casts', '个控制中': 'in control', '个超时预警': 'timeout alerts',
     '服务': 'Service', '正常': 'OK', '配置在线': 'Config online', '已配置': 'Configured', '待处理事项': 'Pending items',
     '项待处理': 'pending', '个账号将到期': 'accounts expiring', '个长时间投屏': 'long casts', '条安全告警': 'alerts',
-    '设备列表': 'Devices', '添加设备': 'Add device', '全部': 'All', '投屏中': 'Casting', '设备名称': 'Name',
-    '投屏状态': 'Casting status', '状态': 'Status', '上次心跳': 'Last heartbeat', '操作': 'Actions', '心跳': 'Heartbeat',
+    '设备列表': 'Devices', '添加设备': 'Add device', '投屏中': 'Casting', '设备名称': 'Device name',
+    '投屏状态': 'Casting status', '状态': 'Status', '上次心跳': 'Last heartbeat', '心跳': 'Heartbeat',
     '昨天': 'yesterday', '打开': 'Open', '断开': 'Disconnect', '重启投屏': 'Restart cast', '编辑': 'Edit',
     '复制设备': 'Copy device', '小时前': 'h ago', '分钟前': 'min ago', '空闲': 'Idle', '未配置': 'Not configured',
     '当前无更多异常': 'No more issues', '活跃投屏': 'Active casts', '个会话': 'sessions', '查看全部': 'View all',
@@ -929,7 +947,7 @@
     '请选择会话': 'Select a session', '转交控制权': 'Transfer control', '断开该会话': 'Disconnect session',
     '关联设备': 'Linked device', '客户端类型': 'Client type', '地址': 'Address', '开始时间': 'Started',
     '会话时长': 'Duration', '延迟': 'Latency', '数据速率': 'Data rate', '控制权状态': 'Control state',
-    '会话信息': 'Session info', '会话': 'Session', '浏览器': 'Browser', '客户端': 'Client',
+    '会话信息': 'Session info', '会话': 'Session', '浏览器': 'Browser',
     '加入时间': 'Joined', '最近心跳': 'Last heartbeat', '角色': 'Role', '该用户当前拥有控制权': 'This user currently holds control',
     '设备信息': 'Device info', '关联投屏设备': 'Linked casting device', '查看设备详情': 'View device details',
     '维护操作': 'Maintenance', '对选中会话执行管理操作': 'Manage the selected session',
@@ -960,13 +978,13 @@
     '确认停用': 'Confirm disable', '例如：设备名称': 'e.g. device name', '用途 / 位置等补充说明': 'Notes (purpose / location)',
     // 用户与权限
     '用户、角色、设备与': 'Users, roles, devices and ', '权限管理': 'permission management', '全部角色': 'All roles',
-    '普通用户': 'Standard user', '即将到期': 'Expiring soon', '已到期': 'Expired', '新增用户': 'Add user',
+    '普通用户': 'Standard user', '即将到期': 'Expiring soon', '新增用户': 'Add user',
     '用户列表': 'User list', '用户': 'User', '账户状态': 'Account state', '到期时间': 'Expiry',
     '每页': 'Per page', '姓名': 'Name', '初始密码': 'Initial password', '强制下次登录修改密码': 'Force password change on next sign-in',
     '创建用户': 'Create user', '编辑用户': 'Edit user', '管理员将获得全部设备与': 'Admins get all device and ',
     '权限': 'permissions', '保存': 'Save', '删除用户': 'Delete user', '即将删除用户': 'About to delete user',
     '删除后该用户将无法登录，此操作不可撤销': 'The user cannot sign in afterwards. This cannot be undone.',
-    '确认删除': 'Confirm delete', '重置密码': 'Reset password', '新密码': 'New password',
+    '确认删除': 'Confirm delete', '重置密码': 'Reset password',
     '强制用户下次登录修改密码': 'Force password change on next sign-in', '添加设备权限': 'Add device access',
     '必须修改密码': 'Password change required', '请修改密码': 'Change your password',
     '修改密码后才能继续使用工作台': 'Change your password to continue using the workbench',
@@ -981,7 +999,7 @@
     '请联系管理员绑定设备后再试': 'Ask an administrator to assign a device, then try again',
     '确定添加': 'Confirm add', '添加': 'Add', '配置权限': 'Config permissions', '已绑定设备': 'Bound devices',
     '权限变更摘要': 'Permission change summary', '暂无待保存的变更': 'No pending changes', '变更在点击': 'Changes apply after clicking ',
-    '后生效': '', '如 username': 'e.g. username', '显示名称': 'Display name', '至少 6 位': 'At least 6 characters',
+    '后生效': '', '如 username': 'e.g. username', '显示名称': 'Display name',
     '编辑用户与权限': 'Edit user and permissions',
     '用户、QQ、设备或 ALAS': 'User, QQ, device or ALAS',
     '搜索用户名或姓名': 'Search by username or name',
@@ -1028,11 +1046,11 @@
     '导航入口标签': 'Navigation entry labels', '路由标记': 'Route markers', '管理员专用任务前缀': 'Administrator-only task prefixes',
     '受限设置项': 'Restricted settings', '受限设置任务': 'Restricted settings task',
     '默认值': 'Default',
-    '有未保存的修改': 'Unsaved changes', '未修改': 'Unchanged',
-    '配置目录': 'Config directory', '个配置': 'configs', '个归属冲突': 'ownership conflicts', '最近同步': 'Last sync', '发现 ': 'Found ', '条配置归属冲突': 'config ownership conflicts', '工作台显示': 'Workbench visible', '工作台已隐藏': 'Workbench hidden', '请选择用户': 'Select a user', '暂无可显示的用户': 'No user data available', '暂无配置关联': 'No config associations', '账户已到期，请检查已关联的 ALAS 配置运行状态': 'The account has expired. Check the runtime status of its linked ALAS configs.',
+
+    '配置目录': 'Config directory', '个配置': 'configs', '个归属冲突': 'ownership conflicts', '最近同步': 'Last sync', '发现 ': 'Found ', '条配置归属冲突': 'config conflicts', '工作台显示': 'Workbench visible', '工作台已隐藏': 'Workbench hidden', '请选择用户': 'Select a user', '暂无可显示的用户': 'No user data available', '暂无配置关联': 'No config associations', '账户已到期，请检查已关联的 ALAS 配置运行状态': 'The account has expired. Check the runtime status of its linked ALAS configs.',
     '从未': 'Never', '用户与归属': 'Users & ownership', '个可授权账户': 'authorizable accounts', '全部用户': 'All users',
     '已关联': 'Linked', '未关联': 'Not linked', '归属冲突': 'Ownership conflicts', '多人共享': 'Shared', '共享配置必须关联同一台设备': 'Shared configurations must use the same device', '发现': 'Found',
-    '条配置归属冲突': 'config conflicts', '筛选': 'Filter', '新增关联': 'Add binding',
+    '筛选': 'Filter', '新增关联': 'Add binding',
     '存在历史归属冲突': 'Historical conflicts exist', '处理冲突': 'Resolve conflicts',
     '管理员自动获得全部': 'Admins automatically get all ', '配置权限，无需单独建立配置关联': 'config permissions, no binding needed',
     '账户到期后其': 'After expiry, its ', '配置已自动停止': 'configs stop automatically',
@@ -1040,8 +1058,8 @@
     '与归属记录': 'and ownership records', '中打开': 'open in ', '所属用户': 'Owner user', '绑定设备': 'Bound device',
     '默认配置': 'Default config', '运行权限': 'Run permission', '编辑权限': 'Edit permission',
     '当前任务': 'Current task', '配置内容由': 'Config content is managed on the ', '页面管理': 'page',
-    '刷新状态': 'Refresh', '启动配置': 'Start config', '地址与访问凭据': 'Address & credentials', '启用': 'Enable',
-    '当前已启用': 'Currently enabled', '检查连接': 'Test connection', '最近检查：': 'Last check: ', '缺失': 'Missing',
+    '启动配置': 'Start config', '地址与访问凭据': 'Address & credentials', '启用': 'Enable',
+    '当前已启用': 'Currently enabled', '检查连接': 'Test connection', '缺失': 'Missing',
     '更新': 'Update', '清除已保存': 'Clear saved', '保存连接设置': 'Save settings',
     '新增配置关联': 'New config binding', '用户、设备与': 'User, device and ', '关联用户': 'Linked user',
     '手动填写配置名称': 'Or type a config name', '设备未绑定': 'Device not bound',
@@ -1080,7 +1098,7 @@
     '关闭后默认传输模式将不再可选': 'Not selectable after disabling', '备用': 'Fallback',
     '由管理员手动启用，启用后可切换使用': 'Manually enabled by the administrator', '已停用': 'Disabled',
     '启用后可在默认传输模式中选择': 'Selectable after enabling', '兼容旧版传输，由管理员手动启用': 'Legacy protocol, manually enabled',
-    '传输状态': 'Transfer status', '客户端详情': 'Client details', '刷新': 'Refresh',
+    '传输状态': 'Transfer status', '客户端详情': 'Client details',
     '当前健康状态': 'Health', '传输中': 'Transferring', '连接正常': 'Connected',
     '当前传输模式': 'Current mode', '默认协议': 'Default protocol', '最近关键帧时间': 'Last keyframe',
     '关键帧间隔': 'Keyframe interval', '连续运行时间': 'Uptime', '自本次会话开始': 'Since this session',
@@ -1090,13 +1108,13 @@
     '重同步次数': 'Resyncs', '解析器重同步累计': 'Total parser resyncs', '缓存峰值': 'Peak buffer',
     '接收缓冲最大深度': 'Max receive buffer depth', '客户端数量': 'Client count', '当前观看端': 'Current viewers',
     '队列帧数': 'Queued frames', '当前': 'Current', '上限': 'limit', '队列字节数': 'Queued bytes',
-    '丢帧数量': 'Dropped frames', '最近': 'Recent', '自上次重启后': 'Since last restart', '恢复状态': 'Recovery',
+    '丢帧数量': 'Dropped frames', '自上次重启后': 'Since last restart', '恢复状态': 'Recovery',
     '无异常需要恢复': 'Nothing to recover', '指标约': 'Metrics refresh about every ', '自动更新': 'auto-update',
     '待重启': 'Restart needed', '传输模式已变更，当前会话需要手动重启传输才能生效': 'Transfer mode changed, restart the transfer to apply',
     '立即重启': 'Restart now', '稍后手动处理': 'Later', '当前生效配置': 'Active config',
     // 画质页底部：原「当前生效」改叫「默认画质预设」（值仍是当前生效的那套画质）。
     '默认画质预设': 'Default quality preset', '当前配置': 'Current config',
-    '待保存变更摘要': 'Pending changes', '暂无未保存的变更': 'No unsaved changes', '更多': 'More',
+    '待保存变更摘要': 'Pending changes', '暂无未保存的变更': 'No unsaved changes',
     '重置为默认设置': 'Reset to defaults', '保存设置': 'Save settings', '预设名称': 'Preset name',
     '请输入预设名称': 'Enter a preset name', '输出分辨率': 'Output resolution', '宽度': 'Width', '高度': 'Height',
     '请选择或输入有效的分辨率': 'Choose or enter a valid resolution', '创建预设': 'Create preset',
@@ -1109,7 +1127,7 @@
     '此操作会覆盖当前表单中的全部参数': 'This overwrites all current form parameters',
     '确认重置': 'Confirm reset', '客户端队列与丢帧详情': 'Client queue & drop details',
     '当前会话各观看端的连接、队列与丢帧情况，约': 'Per-viewer connection, queue and drops, about ',
-    '异常客户端恢复': 'Abnormal client recovery', '关闭': 'Close',
+    '异常客户端恢复': 'Abnormal client recovery',
     // 日志审计
     '存储与维护': 'Storage and maintenance',
     '分别设置审计、运行日志与访问记录': 'Separate policies for audits, runtime logs and access records',
@@ -1145,7 +1163,6 @@
     '清理历史日志': 'Clean up rotated logs',
     '确认清理历史日志？': 'Delete rotated logs?',
     '仅删除已轮转的运行日志。保留当前日志、安全审计和缓存。删除后无法恢复，建议先导出。': 'Only rotated runtime logs will be deleted. Current logs, security audits and caches are preserved. Export first as deletion is permanent.',
-    '暂不可用': 'Unavailable',
     '检测中…': 'Checking…',
     '当前写入': 'Active file',
     '轮转文件': 'Rotated files',
@@ -1157,23 +1174,23 @@
     '正在整理运行日志，请稍候': 'Preparing runtime logs…',
     '运行日志已生成，开始下载 ZIP': 'Downloading runtime logs as ZIP',
     '运行日志与安全审计事件记录': 'Runtime logs and security audit events', '当前筛选结果': 'Filtered results',
-    '运行日志': 'Runtime logs', '全部记录': 'All records', '审计': 'Audit', '审计异常数量': 'Audit anomalies',
+    '运行日志': 'Runtime logs', '全部记录': 'All records', '审计异常数量': 'Audit anomalies',
     '失败或拒绝': 'Failed or denied', '建议关注': 'Watch out', '运行日志与安全审计': 'Runtime logs & security audit',
     '实时记录': 'Live records', '自动刷新': 'Auto refresh', '最后更新': 'Last update', '检查完整性': 'Check integrity',
-    '导出当前视图': 'Export view', '安全审计': 'Security audit', '时间范围': 'Time range', '全部时间': 'All time',
+    '导出当前视图': 'Export view', '安全审计': 'Security audit', '全部时间': 'All time',
     '严重级别': 'Severity', '调试': 'Debug', '信息': 'Info', '警告': 'Warning', '错误': 'Error',
     '来源模块': 'Module', '认证': 'Auth', '画质传输': 'Quality transfer', '全部设备': 'All devices',
     '无设备': 'No devices', '无用户': 'No users', '事件类型': 'Event type', '全部事件类型': 'All event types',
     '登录与退出审计': 'Sign-in/out', '认证失败': 'Auth failures', '账户状态变更': 'Account state changes',
     '用户权限调整': 'Permission changes', '设备操作': 'Device actions', '画质与传输配置修改': 'Quality config changes',
     '配置与运行操作': 'Config & runtime', '管理员操作': 'Admin actions', '执行结果': 'Result',
-    '成功': 'Success', '失败': 'Failed', '拒绝': 'Denied', '操作者': 'Actor', '全部操作者': 'All actors',
-    '未认证用户': 'Unauthenticated user', '刷新失败': 'Refresh failed', '无法获取最新日志，请重试': 'Could not fetch logs, retry',
+    '成功': 'Success', '失败': 'Failed', '全部操作者': 'All actors',
+    '未认证用户': 'Unauthenticated user', '无法获取最新日志，请重试': 'Could not fetch logs, retry',
     '日志服务不可用': 'Log service unavailable', '数据可能延迟，恢复后自动同步': 'Data may be delayed, syncs automatically',
     '导出失败': 'Export failed', '无法生成导出文件，请稍后重试': 'Cannot generate export, retry later',
     '当前账号无导出权限': 'No export permission', '导出请求已被拒绝': 'Export denied',
-    '时间': 'Time', '级别': 'Level', '来源': 'Source', '内容摘要': 'Summary', '无匹配日志': 'No matching logs',
-    '清除筛选': 'Clear filters', '结构化视图': 'Structured view', '原始日志视图': 'Raw view',
+    '级别': 'Level', '来源': 'Source', '内容摘要': 'Summary', '无匹配日志': 'No matching logs',
+    '结构化视图': 'Structured view', '原始日志视图': 'Raw view',
     '条失败或拒绝事件': 'failed/denied events', '操作对象': 'Target', '自动换行': 'Word wrap',
     '无匹配审计记录': 'No matching audit records', '日志完整性检查': 'Log integrity check',
     '校验日志文件是否被篡改或缺失，与安全事件失败相互独立': 'Verifies log files are not tampered with or missing',
@@ -1181,7 +1198,7 @@
     '天日志': '-day logs', '检查结果': 'Result', '通过': 'Passed', '已验证记录': 'Verified records',
     '检查失败记录': 'Failed records', '异常记录详情': 'Anomaly details', '显示': 'Show', '加载更多': 'Load more',
     '日志详情': 'Log details', '完整日志内容': 'Full log content', '日志上下文': 'Log context',
-    '事件': 'Event', '原始内容仅供参考与排障': 'Raw content for reference & debugging',
+    '原始内容仅供参考与排障': 'Raw content for reference & debugging',
     '复制原始内容': 'Copy raw content', '安全审计记录详情': 'Audit record details', '审计详情': 'Audit details',
     '原始审计内容': 'Raw audit content', '完整性异常记录': 'Integrity anomaly records',
     '以下为完整性检查覆盖范围内发现的失败或拒绝审计事件': 'Failed/denied events found within the integrity scope',
@@ -1204,6 +1221,8 @@
     '到期提醒提前天数': 'Expiry reminder lead', '列表与仪表盘在这段时间内标记为「即将到期」，0 表示不提前提醒。':
       'Rows and the dashboard show "expiring soon" within this window; 0 disables the reminder.',
     '账户到期后自动停止其 ALAS 配置': 'Stop the account\'s ALAS configs on expiry',
+    '账户到期或停用后，仅自动停止没有其他有效账户可以运行的 ALAS 配置。':
+      'On account expiry or deactivation, only stop ALAS configs that no other active account can run.',
     '开启后：账户到期（会话与控制锁被回收）时，其仍能运行的 ALAS 配置会被自动停止。':
       'When on, the account\'s running ALAS configs are stopped as soon as its sessions and control locks are revoked.',
     '保存策略': 'Save policy', '账户到期策略已保存': 'Expiry policy saved',
@@ -1221,7 +1240,7 @@
     '清理无效临时文件': 'Clean temp files', '移除中断会话残留的临时缓存文件': 'Remove leftover temp cache files',
     '系统健康检查': 'Health check', '检查服务、数据库、磁盘与网络连通性': 'Check service, database, disk and network',
     '立即执行': 'Run now', '重新加载系统配置': 'Reload system config', '无需重启服务，热重载已保存的配置': 'Hot-reload saved config, no restart needed',
-    '重新加载': 'Reload', '重启': 'Restart', '重启核心服务，当前投屏会话将被中断': 'Restarts core services, current casts will be interrupted',
+    '重启': 'Restart', '重启核心服务，当前投屏会话将被中断': 'Restarts core services, current casts will be interrupted',
     '重启服务': 'Restart service', '导出系统配置': 'Export system config', '将当前全部设置导出为备份文件': 'Export all settings as a backup',
     '导出配置': 'Export config', '导入系统配置': 'Import system config', '从备份文件恢复系统设置': 'Restore settings from a backup',
     '导入配置': 'Import config', '恢复默认设置': 'Restore defaults', '将所有参数重置为出厂默认值': 'Reset all parameters to factory defaults',
@@ -1249,10 +1268,10 @@
     '连接超时': 'Connection timed out', '服务不可达': 'Service unreachable',
     // 工作台 ALAS 状态与动作：底部工具栏按钮的 title/aria-label 也走精确匹配，
     // 之前这些状态词只在中文里出现，英文界面会漏出中文。
-    '已停止': 'Stopped', '检查中': 'Checking', '已禁用': 'Disabled', '已断开': 'Disconnected', '不可达': 'Unreachable', '配置无效': 'Invalid config', '未检查': 'Not checked', '未绑定': 'Not bound',
+    '已停止': 'Stopped', '检查中': 'Checking', '已禁用': 'Disabled', '已断开': 'Disconnected', '不可达': 'Unreachable', '配置无效': 'Invalid config', '未绑定': 'Not bound',
     '启动 ALAS': 'Start ALAS', '停止 ALAS': 'Stop ALAS', '重启 ALAS': 'Restart ALAS', 'ALAS 未绑定': 'No ALAS config bound',
     '状态获取失败': 'Could not retrieve status',
-    'ALAS 状态已同步': 'ALAS status synchronized',
+    'ALAS 状态已同步': 'ALAS status synced',
     '展开状态栏与控制栏': 'Show status and controls',
     '收起状态栏与控制栏': 'Hide status and controls',
     '操作已提交 · ALAS 状态已刷新': 'Operation submitted · ALAS status refreshed',
@@ -1266,7 +1285,7 @@
     '全屏画质切换失败': 'Fullscreen quality switch failed',
     '展开菜单': 'Show menu', '收起菜单': 'Hide menu', '菜单': 'Menu', '收起': 'Hide', '画面已旋转': 'View rotated',
     '展开控制栏': 'Show controls', '收起控制栏': 'Hide controls',
-    '关闭提示': 'Dismiss notice',
+    '关闭提示': 'Dismiss',
     '控制权已被此账号的另一端接管，当前仍可观看。': 'Another client using this account has taken control. You can still watch.',
     '控制权已被 {0} 接管，当前仍可观看。': '{0} has taken control. You can still watch.',
     '当前卡片宽 {0}px': 'Card width: {0}px',
@@ -1275,7 +1294,7 @@
     '展开控制栏并获取控制': 'Show controls and take control',
     // 画质预设：点卡片只选中预览，点「应用」才写入表单
     '应用': 'Apply', '已应用': 'Applied', '已选中：': 'Selected: ',
-    '工作台可选': 'Available in workbench', '自定义': 'Custom',
+    '工作台可选': 'Available in workbench',
     '相对预设：': 'Relative to preset: ', '待应用预设：': 'Preset to apply: ',
     '开启后普通用户可在工作台「画面」面板中选择该预设': 'When on, this preset appears in the workbench picture panel',
     '点「应用」把该预设写入下方表单，保存后生效': 'Press Apply to load this preset into the form; save to make it effective',
@@ -1294,7 +1313,7 @@
     '最大': 'Max', '导入前将自动备份当前配置': 'Current config is backed up automatically', '导入会覆盖现有全部设置': 'Import overwrites all current settings',
     '导入并应用': 'Import & apply',
     // 状态/数值词
-    '和': 'and', '天': 'days', '台': 'units', '位': 'digits', '共': '',
+    '和': 'and', '台': 'units', '位': 'digits', '共': '',
     '已': '', '路': '', '项': '', // 「个 / 条 / 次 / 秒」等单字词条见 EXACT_EN（只整段匹配）
     // 属性专用
     '页面导航': 'Page navigation', '切换主题': 'Toggle theme', '通知': 'Notifications', '通知中心': 'Notification center', '全部已读': 'Mark all as read', '暂无通知': 'No notifications', '新的通知将在出现时显示': 'New notifications will appear here', '通知接口未配置': 'Notification service is not configured', '连接数据服务后将显示通知': 'Connect the data service to show notifications', '系统事件': 'System event', '未知': 'Unknown', '主导航': 'Main navigation',
@@ -1312,7 +1331,7 @@
     '配置：日常委托': 'Config: Daily commission', '打开设备详情': 'Open device details', '设备已离线，无法断开': 'Device offline, cannot disconnect',
     '配置：活动刷图': 'Config: Event farming', '配置：主线推图': 'Config: Story clear', '未绑定 ALAS 配置': 'No ALAS config bound',
     '前往设备列表处理': 'Go to devices to handle', '前往投屏工作区': 'Go to casting workspace',
-    '查看设备详情': 'View device details', '查看用户记录': 'View user record',
+    '查看用户记录': 'View user record',
     '查看投屏会话': 'View cast session', '查看离线原因': 'View offline reason',
     '测试设备心跳': 'Test device heartbeat', '刷新全部会话': 'Refresh all sessions', '会话状态摘要': 'Session summary',
     '会话列表与详情': 'Session list & details', '刷新全部会话状态': 'Refresh all session states',
@@ -1325,22 +1344,22 @@
     'ALAS 状态摘要': 'ALAS summary', 'ALAS 管理视图': 'ALAS management view', '搜索用户名': 'Search username',
     '关联状态': 'Linked state', '刷新目录': 'Refresh directory', '搜索配置名称': 'Search config name',
     'ALAS 连接设置': 'ALAS connection settings', '关闭连接设置': 'Close connection settings', '留空则保持当前 Token': 'Leave empty to keep the current token',
-    '显示或隐藏 Token': 'Show or hide token', '配置关联': 'Config bindings',
+    '显示或隐藏 Token': 'Show or hide token',
     '关闭配置关联': 'Close bindings', '暂未进入 Runtime 的配置名称': 'Config names not yet in the runtime',
     '无观看端自动停止时间单位': 'Auto-stop time unit', '连续投屏时间上限单位': 'Max duration unit', 'Raw v2 传输模式': 'Raw v2 transfer mode',
     'protocol 备用模式': 'protocol fallback mode', 'legacy 备用模式': 'legacy fallback mode', '如：日常流畅': 'e.g. Daily smooth',
     '日志审计统计': 'Log audit stats', '检查日志完整性': 'Check log integrity', '手动刷新': 'Manual refresh',
     '导出当前筛选视图': 'Export current view', '日志视图切换': 'Log view switch', '搜索关键词': 'Search keyword',
     '搜索日志关键词': 'Search log keyword', '自定义开始时间': 'Custom start time', '自定义结束时间': 'Custom end time',
-    '设备': 'Device', '用户': 'User', '搜索审计关键词': 'Search audit keyword', '审计时间范围': 'Audit time range',
-    '筛选 IP 地址': 'Filter IP address', '筛选操作对象': 'Filter target', '关闭提示': 'Dismiss', '审计视图模式': 'Audit view mode',
+    '搜索审计关键词': 'Search audit keyword', '审计时间范围': 'Audit time range',
+    '筛选 IP 地址': 'Filter IP address', '筛选操作对象': 'Filter target', '审计视图模式': 'Audit view mode',
     '上一条': 'Previous', '下一条': 'Next', '到期后自动停止 ALAS': 'Auto-stop ALAS after expiry',
-    '到期提醒提前天数': 'Expiry reminder lead', '连续投屏自动停止时长': 'Max cast duration', '登录会话有效期': 'Session validity',
+
     // 其他高频
-    '已复制': 'Copied', '复制失败': 'Copy failed', '已保存设置': 'Settings saved', '保存失败': 'Save failed',
+    '已复制': 'Copied', '复制失败': 'Copy failed', '已保存设置': 'Settings saved',
     '无更多数据': 'No more data', '暂无数据': 'No data', '加载中': 'Loading', '已清除': 'Cleared',
     '设置已应用': 'Settings applied', '需要重启生效': 'Restart required', '未找到结果': 'No results found',
-    '全部设备': 'All devices', '无设备': 'No devices', '无用户': 'No users',
+
     // 投屏管理（/mirror-admin）：按角色开关工作台菜单与控件
     '当前角色已是推荐配置': 'This role already uses the recommended settings',
     "安卓通知栏": "Android notifications",
@@ -1375,8 +1394,8 @@
     // 留着会让精确匹配静默失败，英文界面退化成逐词替换。
     '正在加载开关…': 'Loading switches…', '没有可配置的功能项': 'No configurable features',
     '数据服务不可用，请刷新页面': 'Data service unavailable — refresh the page',
-    '加载失败': 'Load failed', '未知错误': 'Unknown error', '全部开启': 'All enabled',
-    '已保存并立即生效': 'Saved and applied immediately', '已恢复默认（全部开启）': 'Defaults restored (all enabled)',
+    '未知错误': 'Unknown error', '全部开启': 'All enabled',
+    '已恢复默认（全部开启）': 'Defaults restored (all enabled)',
     '底部控制栏': 'Bottom control bar',
     // 投屏管理（逐项）：状态条内容 + 控制栏按钮 + 预览示例值
     '顶部状态条': 'Top status bar', '按角色配置': 'Configure per role',
@@ -1398,8 +1417,8 @@
     '实测帧率（客户端每秒收到的帧数）': 'Measured frame rate (frames received per second)',
     '投屏已停止，但这次投屏记录仍在进行；重新开始投屏后会自动继续':
       'Casting stopped, but the record session is still running; it resumes when casting restarts',
-    '同一台设备': 'Same device', '个会话': 'sessions', '踢出该设备': 'Revoke this device',
-    '设备标识': 'Device ID', '来源 IP': 'Source IPs',
+    '同一台设备': 'Same device', '踢出该设备': 'Revoke this device',
+    '设备标识': 'Device ID',
     '历史记录': 'History', '还没有历史记录。结束一次记录后，它会出现在这里。':
       'No history yet. Records show up here after a session ends.',
     '观看端标题': 'Viewers caption', '观看人数': 'Viewer count', '剩余时长': 'Remaining time',
@@ -1418,16 +1437,15 @@
     '显示在画面下方的一排按钮': 'Shown as the row of buttons under the screen', '收在「更多」弹出菜单里': 'Grouped inside the “More” pop-up menu',
     '把功能拖到一级或二级即启用，拖回左侧即停用；也可以用每项后面的按钮。': 'Drag a feature into level 1 or 2 to enable it, or back to the left to disable it — the buttons on each chip do the same.',
     '当前角色：': 'Current role: ', '改动随「保存」一起生效': 'Changes apply when you press Save',
-    '移到一级': 'Move to level 1', '移到二级': 'Move to level 2', '停用': 'Disable', '上移': 'Move up', '下移': 'Move down',
+    '移到一级': 'Move to level 1', '移到二级': 'Move to level 2', '上移': 'Move up', '下移': 'Move down',
     '放到一级': 'Move to level 1', '放到二级': 'Move to level 2', '启用到': 'Enable in', '所在层级': 'Level',
     '二级容器': 'Level 2 container', '位置锚点': 'Position anchor', '拖动排序：': 'Drag to reorder: ',
     '全部功能都已启用': 'Every feature is enabled', '拖功能到这里': 'Drop features here', '暂无功能': 'No features yet',
     '都不显示': 'Nothing is shown', '二级菜单为空时，工作台不会显示「更多」按钮。': 'When level 2 is empty the workspace hides the “More” button.',
-    '设备名称': 'Device name', '设备状态条': 'Device status bar', '截图': 'Screenshot', '备用键盘': 'Backup keyboard',
+    '设备状态条': 'Device status bar', '备用键盘': 'Backup keyboard',
     '更多菜单': 'More menu', 'ALAS 入口': 'ALAS entry',
     '设备名称、在线圆点与连接状态': 'Device name, online dot and connection state',
     '观看端小标题与当前人数': 'The Viewers caption and the current count',
-    '本次投屏的剩余时长（仅在有上限时出现）': 'Remaining time for this cast (only when a limit applies)',
     'ALAS 小标题、圆点与运行状态（仅绑定后出现）': 'ALAS caption, dot and state (only when bound)',
     '画质小标题、档位名称与分辨率/码率摘要': 'Quality caption, preset name and resolution/bitrate summary',
     '整条状态条的总开关，关闭后下面各块都不显示': 'Master switch for the whole bar — turning it off hides every block below',
@@ -1438,13 +1456,9 @@
     '截取当前画面（二级菜单里带「复制」小字）': 'Capture the current frame (the menu entry shows a Copy hint)',
     '二级菜单的容器；二级里有功能时才会出现': 'Container for level 2; it only appears when level 2 has entries',
     '位置锚点，显隐由「ALAS 管理 → 工作台显示」控制': 'Position anchor — visibility is controlled by ALAS → Show in workspace',
-    '工作台上方的设备状态条与通知': 'Device status bar and notifications above the workspace',
-    '开始投屏': 'Start casting', '导航键': 'Navigation keys', '全屏显示': 'Fullscreen', '设备状态条': 'Device status bar',
-    '开始 / 停止观看实时画面': 'Start or stop watching the live screen',
-    '申请或释放设备控制权': 'Request or release device control',
+    '开始投屏': 'Start casting', '导航键': 'Navigation keys', '全屏显示': 'Fullscreen',
     '把电脑键盘输入发送到设备': 'Send this keyboard to the device',
     '进入全屏并自动横竖屏': 'Enter fullscreen with automatic orientation',
-    '手动旋转显示方向': 'Rotate the display manually',
     '顶部通知铃铛与消息面板': 'Notification bell and message panel',
     // 投屏管理（逐字对齐）：页面/目录/脚本三处文案只要有一处改动就必须同步这里，
     // 否则精确匹配失败会退化成逐词替换，英文界面会出现“按Role生效”这种半截混排。
@@ -1604,7 +1618,6 @@
     // ---- 批次 4b：拼接样本验证暴露的漏网文案（含 api.js 的错误文案）----
     '选择用户': 'Select a user',
     '选择配置': 'Select a config',
-    '保存失败：': 'Save failed: ',
     '用户已创建，但初始权限保存失败：': 'User created, but saving the initial permissions failed: ',
     '该配置当前绑定到其他设备。保存时不会静默覆盖。': 'This config is already bound to another device. Saving will not overwrite it silently.',
     '该配置当前绑定到其他设备，保存会把它移动过来。': 'This config is already bound to another device; saving will move it over.',
@@ -1834,7 +1847,6 @@
     '当前未绑定 ALAS 配置': 'No ALAS config bound yet',
     'ALAS 配置与运行操作': 'ALAS configs and runtime operations',
     '自动授权 · 无需关联': 'Auto-granted · no binding needed',
-    'ALAS 状态已同步': 'ALAS status synced',
     '一个配置绑定一台设备': 'One config binds one device',
     '打开 ALAS 面板': 'Open the ALAS panel',
     '用于工作台访问上下文': 'Used as the workbench access context',
@@ -1850,7 +1862,6 @@
     '失败或错误结果': 'Failed or errored outcomes',
     '应用预设：稳定': 'Applied preset: Balanced',
     '稳定': 'Balanced',
-    '未设置': 'Not set',
     '未加载': 'not loaded',
     '访问': 'access',
     '分': 'min',
@@ -1874,7 +1885,6 @@
     '策略': 'policy',
     '对象': 'Target',
     '结果': 'Result',
-    '请求': 'Request',
     '详情': 'Details',
     '诊断': 'diagnostics',
     '设置': 'Settings',
@@ -2218,11 +2228,14 @@
       }
     }
   }
+  var boundSelects = new WeakSet();
   function bindSelects() {
     var selects = document.querySelectorAll('[data-lang-switch]');
     for (var i = 0; i < selects.length; i++) {
       (function (sel) {
         syncSelectValue(sel);
+        if (boundSelects.has(sel)) return;
+        boundSelects.add(sel);
         sel.addEventListener('change', function () {
           setLang(sel.value);
         });
@@ -2280,10 +2293,10 @@
   }
 
   function setLang(code) {
-    current = LANG_MAP[code] || 'zh';
-    var locale = current === 'en' ? 'en-US' : 'zh-CN';
-    try { localStorage.setItem(STORE_KEY, locale); } catch (e) { }
-    document.documentElement.lang = locale;
+    current = preference = readLang(code) || 'zh';
+    try { localStorage.setItem(STORE_KEY, currentLocale()); } catch (e) { }
+    syncLocaleCookie();
+    document.documentElement.lang = currentLocale();
     apply();
     bindSelects();
     if (window.ScrcpyGateI18n) window.ScrcpyGateI18n._emit();
@@ -2291,7 +2304,7 @@
 
   // 对外接口
   window.ScrcpyGateI18n = {
-    getLang: function () { return current === 'en' ? 'en-US' : 'zh-CN'; },
+    getLang: currentLocale,
     setLang: setLang,
     t: translateText,
     _listeners: [],
@@ -2300,9 +2313,19 @@
   };
 
   // 初始应用
-  document.documentElement.lang = current === 'en' ? 'en-US' : 'zh-CN';
+  document.documentElement.lang = currentLocale();
   injectSwitcherStyle();
-  function boot() { apply(); injectSwitcher(); bindSelects(); }
+  function boot() {
+    // The server bootstrap follows this early script in <head>. Use its
+    // negotiated locale unless the person has explicitly picked a language.
+    var config = window.ScrcpyGateConfig;
+    if (preference) syncLocaleCookie();
+    else if (config) current = readLang(config.locale) || current;
+    document.documentElement.lang = currentLocale();
+    apply();
+    injectSwitcher();
+    bindSelects();
+  }
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', boot);
   } else {

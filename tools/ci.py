@@ -69,9 +69,10 @@ def image_metadata(event: str, ref: str, sha: str, repository: str) -> dict[str,
 
 
 def check_files() -> None:
-    source_version()
+    root = ROOT.resolve()
     names = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode("utf-8").split("\0")
     failures = []
+    missing = []
     checked = 0
     for name in filter(None, names):
         path = Path(name)
@@ -85,15 +86,25 @@ def check_files() -> None:
         if forbidden:
             failures.append(name)
             continue
+        source = root / path
+        # Detect incomplete checkouts independently of the file extension.
+        # All shipped project files are ordinary files; do not follow a link
+        # from the checkout into runtime data while checking source syntax.
+        if source.is_symlink() or not source.is_file() or source.resolve() != source:
+            missing.append(name)
+            continue
         if path.suffix == ".py":
-            ast.parse((ROOT / path).read_text(encoding="utf-8"), filename=name)
+            ast.parse(source.read_text(encoding="utf-8"), filename=name)
         elif path.suffix == ".json":
-            json.loads((ROOT / path).read_text(encoding="utf-8"))
+            json.loads(source.read_text(encoding="utf-8"))
         elif path.suffix == ".svg":
-            ET.parse(ROOT / path)
+            ET.parse(source)
         checked += 1
     if failures:
         raise ValueError("Workspace-only files are tracked: " + ", ".join(failures))
+    if missing:
+        raise ValueError("Tracked paths missing or not regular files: " + ", ".join(missing))
+    source_version()
     print(f"Checked {checked} tracked files; Python/JSON/SVG syntax and repository boundaries passed")
 
 

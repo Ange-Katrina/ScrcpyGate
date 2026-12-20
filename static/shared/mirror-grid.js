@@ -16,6 +16,7 @@
   /* 宫格坑位数量：与页面工具栏「同时显示 12 路」一致，缺设备的坑位显示空坑位。 */
   var DEFAULT_SLOT_COUNT = 12;
   var RECONNECT_DELAYS = [1500, 3000, 6000];
+  var RECONNECT_STABLE_MS = 5000;
   /* 统一竖屏的格子比例（9:16）。300px 宽格子 → 屏幕区 290×515。 */
   var UNIFORM_PORTRAIT_ASPECT = 9 / 16;
   /* 与设备卡写入 `--mg-stage-aspect` 时相同的取整方式，避免空坑位与设备卡差 1px。 */
@@ -651,7 +652,7 @@
             }
           },
           onError: function () {
-            if (!isLive(tile)) return;
+            if (tile.jmuxer !== player || !isLive(tile)) return;
             destroyPlayer(tile);
             tile.keyframeSeen = false;
           }
@@ -818,25 +819,58 @@
       if (tile.device.online !== true) { onNotice(statusText(tile.device)); return; }
       if (tile.device.permission === false) { onNotice(tr('没有该设备的观看权限')); return; }
       if (liveCount() >= maxLive) { onNotice(tr('最多同时预览 ') + maxLive + tr(' 路，请先停止其他格子')); return; }
+      tile.retryIndex = 0;
       setState(tile, 'starting', '');
+      return reserveAndOpen(tile, false);
+    }
+
+    function reserveAndOpen(tile, retry) {
       var epoch = tile.requestEpoch = (tile.requestEpoch || 0) + 1;
       return apiCall('sessions.viewer.start', { deviceId: tile.deviceId, thumbnail: true, thumbnailFps: thumbnailFps }).then(function (payload) {
         var data = payload && payload.data && typeof payload.data === 'object' ? payload.data : (payload || {});
-        if (!active || tiles[tile.deviceId] !== tile || tile.requestEpoch !== epoch || tile.state !== 'starting') {
+        if (!active || tiles[tile.deviceId] !== tile || tile.requestEpoch !== epoch || !isLive(tile)) {
           if (data.viewer_token) return apiCall('sessions.viewer.stop', { deviceId: tile.deviceId, viewerToken: data.viewer_token }).catch(function () {});
           return;
         }
         if (data.ok === false) throw new Error(tr('服务端未启动投屏'));
         tile.viewerToken = String(data.viewer_token || '');
-        global.ViewerPolicy.join(tile, function () { return tile.ws; }, stopForPolicy, data.viewer_stop);
+        if (retry) {
+          // Keep the original watch's idle/visibility deadlines across a network drop.
+          if (data.viewer_stop) global.ViewerPolicy.update(data.viewer_stop);
+          global.ViewerPolicy.sync();
+        } else {
+          global.ViewerPolicy.join(tile, function () { return tile.ws; }, stopForPolicy, data.viewer_stop);
+        }
         if (tile.requestEpoch !== epoch) return;
         openSocket(tile);
         return tile.state !== 'error';
       }).catch(function (error) {
         if (tile.requestEpoch !== epoch || !active) return;
+        var status = error && error.detail && error.detail.status;
+        if (retry && status !== 401 && status !== 403 && status !== 404) {
+          scheduleRetry(tile);
+          return false;
+        }
         setState(tile, 'error', (error && error.message) ? error.message : tr('开始截图失败'));
         return false;
       });
+    }
+
+    function scheduleRetry(tile) {
+      if (tile.retryIndex >= RECONNECT_DELAYS.length) {
+        setState(tile, 'error', tr('视频连接已断开'));
+        return;
+      }
+      var epoch = tile.requestEpoch;
+      var delay = RECONNECT_DELAYS[tile.retryIndex++];
+      setState(tile, 'connecting');
+      clearRetry(tile);
+      tile.retryTimer = global.setTimeout(function () {
+        tile.retryTimer = null;
+        if (tile.requestEpoch !== epoch || tile.state !== 'connecting') return;
+        // Like the single viewer, acquire a new, one-use reservation per connection.
+        reserveAndOpen(tile, true);
+      }, delay);
     }
 
     function openSocket(tile) {
@@ -854,11 +888,12 @@
         setState(tile, 'error', tr('无法建立视频连接'));
         return;
       }
+      var epoch = tile.requestEpoch, openedAt = null;
       socket.binaryType = 'arraybuffer';
       tile.ws = socket;
       socket.onopen = function () {
         if (tile.ws !== socket) return;
-        tile.retryIndex = 0;
+        openedAt = performance.now();
         global.ViewerPolicy.sync();
       };
       socket.onmessage = function (event) {
@@ -866,6 +901,12 @@
         if (typeof event.data === 'string') {
           var message;
           try { message = JSON.parse(event.data); } catch (error) { return; }
+          if (message.type === 'rate_probe') {
+            if (socket.readyState === 1 && typeof message.token === 'string' && message.token) {
+              try { socket.send(JSON.stringify({type: 'rate_ack', token: message.token})); } catch (error) {}
+            }
+            return;
+          }
           if (message.type === 'hello') {
             if (message.policy) global.ViewerPolicy.update(message.policy);
             if (tile.ws !== socket) return;
@@ -894,11 +935,16 @@
         if (tile.ws !== socket) return;
         tile.ws = null;
         if (tile.state === 'idle') return;
+        if (openedAt !== null && tile.frameSeen && performance.now() - openedAt >= RECONNECT_STABLE_MS) tile.retryIndex = 0;
+        if (tile.viewerToken && !tile.clientId) {
+          // A close before hello may leave an unconsumed start reservation.
+          apiCall('sessions.viewer.stop', { deviceId: tile.deviceId, viewerToken: tile.viewerToken }).catch(function () {});
+        }
+        tile.viewerToken = tile.clientId = tile.transport = '';
+        resetStreamState(tile);
         var code = event && Number(event.code);
         if (code === 4410 && event.reason === 'session_limit') {
           setState(tile, 'error', tr('已达到连续投屏时限'));
-          destroyPlayer(tile);
-          tile.viewerToken = '';
           return;
         }
         if (code === 4412 && /^viewer_(idle|hidden|blur)$/.test(event.reason)) {
@@ -907,34 +953,17 @@
         }
         if (global.ScrcpyGateAccess && (code === 1006 || code === 4403)) {
           var accessResult = await global.ScrcpyGateAccess.check();
-          if (tile.ws || tile.state === 'idle') return;
+          if (tile.requestEpoch !== epoch || tile.ws || tile.state === 'idle') return;
           if (accessResult.blocked) {
             setState(tile, 'error', tr('访问已被拒绝，请检查访问权限'));
-            destroyPlayer(tile);
-            tile.viewerToken = '';
             return;
           }
         }
         if (code === 4401 || code === 4403 || code === 4410 || code === 4411 || code === 4412) {
           setState(tile, 'error', tr('观看已结束，请重新开始投屏'));
-          destroyPlayer(tile);
-          tile.viewerToken = '';
           return;
         }
-        if (tile.retryIndex < RECONNECT_DELAYS.length) {
-          var delay = RECONNECT_DELAYS[tile.retryIndex];
-          tile.retryIndex += 1;
-          setState(tile, 'connecting');
-          destroyPlayer(tile);
-          clearRetry(tile);
-          tile.retryTimer = global.setTimeout(function () {
-            tile.retryTimer = null;
-            if (tile.state === 'idle') return;
-            openSocket(tile);
-          }, delay);
-          return;
-        }
-        setState(tile, 'error', tr('视频连接已断开'));
+        scheduleRetry(tile);
       };
     }
 

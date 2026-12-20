@@ -10,7 +10,7 @@ import secrets
 import socket
 import subprocess
 import threading
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 from .config import env_str
@@ -111,6 +111,12 @@ class SignalingPipe:
         self.proc.stdout.close()
 
 
+class RTCSetupError(ConnectionError):
+    def __init__(self, stage):
+        self.stage = stage
+        super().__init__(f"RTC setup failed at {stage}")
+
+
 class RTCBridge:
     @staticmethod
     def configured(target):
@@ -142,25 +148,65 @@ class RTCBridge:
         self.video = None
         self._stopped = threading.Event()
 
-    def prepare(self):
-        # Establish UDP before starting the server. A failed ICE check can then
-        # use the old ADB path without restarting a running encoder.
-        token = secrets.token_hex(24)
-        self.host = SignalingPipe([str(self.host_path), "bridge"], env=dict(os.environ, SG_RTC_TOKEN=token))
-        ready = self.host.expect("ready", 10)
-        self.video = socket.create_connection(("127.0.0.1", ready["port"]), timeout=2)
+    @staticmethod
+    def _stage(stage, action, *args, **kwargs):
+        try:
+            return action(*args, **kwargs)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            raise RTCSetupError(stage) from exc
+
+    def _install_agent(self):
+        self._stage("agent_push", subprocess.run, self.adb + ["push", str(self.agent_path), self.remote],
+                    capture_output=True, check=True, timeout=20)
+        self._stage("agent_permissions", subprocess.run, self.adb + ["shell", "chmod", "700", self.remote],
+                    capture_output=True, check=True, timeout=5)
+
+    def _open_mirror(self, port, token):
+        self.video = socket.create_connection(("127.0.0.1", port), timeout=2)
         self.video.sendall(token.encode() + b"\n")
         self.video.settimeout(None)
-        subprocess.run(self.adb + ["push", str(self.agent_path), self.remote], capture_output=True,
-                       check=True, timeout=20)
-        subprocess.run(self.adb + ["shell", "chmod", "700", self.remote], capture_output=True,
-                       check=True, timeout=5)
-        self.agent = SignalingPipe(self.adb + ["shell", "-T", self.remote, "device", self.scid])
-        self.agent.send({"type": "offer", "sdp": ready["sdp"],
-                         "trace": os.getenv("SG_RTC_TRACE_GAPS") == "1"})
-        answer = self.agent.expect("answer", 5)
-        self.host.send({"type": "upstream_answer", "sdp": answer["sdp"]})
-        self.agent.expect("ice", 4)
+
+    def prepare(self):
+        # The local bridge gathering ICE and copying the device agent use
+        # independent transports. Join both before launch or caller cleanup.
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="rtc-agent-install") as worker:
+            install = worker.submit(self._install_agent)
+            direct = os.getenv("SG_RTC_ICE_JSON", "").strip() in ("", "[]")
+            try:
+                self._negotiate(install, 1.5 if direct else 4)
+            except RTCSetupError as exc:
+                if (not direct or exc.stage != "upstream_ice" or
+                        not isinstance(exc.__cause__, TimeoutError) or self._stopped.is_set()):
+                    raise
+                # Reuse the uploaded helper but start with fresh UDP sockets
+                # and ICE credentials. Both waits together still total 4 s.
+                log.warning("RTC_ICE_RETRY stage=upstream_ice")
+                self._close_peers()
+                if self._stopped.is_set():
+                    raise RTCSetupError("cancelled") from exc
+                self._negotiate(None, 2.5)
+
+    def _negotiate(self, install, ice_timeout):
+        token = secrets.token_hex(24)
+        self.host = self._stage("bridge_launch", SignalingPipe, [str(self.host_path), "bridge"],
+                                env=dict(os.environ, SG_RTC_TOKEN=token))
+        ready = self._stage("bridge_offer", self.host.expect, "ready", 10)
+        sdp = ready.get("sdp")
+        if type(ready.get("port")) is not int or not 0 < ready["port"] <= 65535 or not isinstance(sdp, str) or not sdp:
+            raise RTCSetupError("bridge_offer")
+        self._stage("bridge_mirror", self._open_mirror, ready["port"], token)
+        if install is not None:
+            install.result()
+        self.agent = self._stage("agent_launch", SignalingPipe,
+                                 self.adb + ["shell", "-T", self.remote, "device", self.scid])
+        self._stage("agent_offer", self.agent.send, {"type": "offer", "sdp": sdp,
+                    "trace": os.getenv("SG_RTC_TRACE_GAPS") == "1"})
+        answer = self._stage("agent_answer", self.agent.expect, "answer", 5)
+        sdp = answer.get("sdp")
+        if not isinstance(sdp, str) or not sdp:
+            raise RTCSetupError("agent_answer")
+        self._stage("upstream_answer", self.host.send, {"type": "upstream_answer", "sdp": sdp})
+        self._stage("upstream_ice", self.agent.expect, "ice", ice_timeout)
 
     def connect_video(self):
         self.agent.expect("connected", 10)
@@ -194,6 +240,14 @@ class RTCBridge:
         if self._stopped.is_set():
             return
         self._stopped.set()
+        self._close_peers()
+        try:
+            subprocess.run(self.adb + ["shell", "rm", "-f", self.remote, self.jar], capture_output=True,
+                           check=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            log.warning("RTC_TEMP_CLEANUP_FAILED scid=%s", self.scid)
+
+    def _close_peers(self):
         if self.video is not None:
             self.video.close()
         for part in (self.agent, self.host):
@@ -202,8 +256,4 @@ class RTCBridge:
                     part.stop()
                 except (OSError, subprocess.SubprocessError):
                     log.warning("RTC_HELPER_STOP_FAILED")
-        try:
-            subprocess.run(self.adb + ["shell", "rm", "-f", self.remote, self.jar], capture_output=True,
-                           check=True, timeout=5)
-        except (OSError, subprocess.SubprocessError):
-            log.warning("RTC_TEMP_CLEANUP_FAILED scid=%s", self.scid)
+        self.agent = self.host = self.video = None

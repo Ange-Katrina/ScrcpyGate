@@ -3,21 +3,23 @@
 管理员在工作台点「投屏记录」时可选
   - 单端记录：只记录本浏览器（既有行为，纯本地，不经服务端）；
   - 多端记录：邀请**同一台设备**的其他观看端一起记录，其他端弹窗确认后，
-    在管理员停止记录时各自把自己那份记录上传，服务端**实时转发**给发起端浏览器，
-    发起端拿到多份记录做对比/导出。服务端不写磁盘、不落库，只有内存态的会话，
-    过期即消失。
+    管理员停止记录后，各参与端上传自己的记录。发起端在短暂的收件窗口内拉取并确认，
+    即使视频 WebSocket 满了或重连，也不会把尚未收到的记录当成已送达。
+    服务端不写磁盘、不落库。
 
 设计要点：
   - 会话与参与者状态都在内存里（TTL 由 MIRROR_RECORD_TTL_SECONDS 控制），
     上传窗口只在「停止后 MIRROR_RECORD_UPLOAD_GRACE_SECONDS 秒」内开放；
   - 已接受的上传内容保留客户端提供的字段，
     服务端只做结构校验、深拷贝与体积/条数上限兜底，字段与未知键一律保留；
-  - 转发失败（发起端队列满/已断开）不算成功投递，参与者会被告知「未送达」，
-    它自己那份记录仍留在本地浏览器里。
+  - 每个席位只暂存一份有界的快照。浏览器确认后删除快照，只保留幂等收据；
+    截止后也会释放快照，未确认的记录并不算送达。
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import secrets
@@ -53,6 +55,11 @@ RECORD_UPLOAD_MAX_BYTES = _bounded_int(
 )
 RECORD_MAX_ENTRIES = _bounded_int("MIRROR_RECORD_MAX_ENTRIES", "20000", 50, 200000)
 RECORD_MAX_PARTICIPANTS = _bounded_int("MIRROR_RECORD_MAX_PARTICIPANTS", "12", 1, 64)
+# Submission keeps the existing window. A separate short drain window lets the
+# original initiator recover accepted bytes after a transient disconnect.
+RECORD_DELIVERY_GRACE_SECONDS = 60
+RECORD_PENDING_SESSION_MAX_BYTES = 24 * 1024 * 1024
+RECORD_PENDING_MAX_BYTES = 32 * 1024 * 1024
 
 STATE_INVITED = "invited"
 STATE_ACCEPTED = "accepted"
@@ -60,6 +67,28 @@ STATE_DECLINED = "declined"
 STATE_UPLOADED = "uploaded"
 STATE_LEFT = "left"
 STATE_UNAVAILABLE = "unavailable"
+
+
+@dataclass
+class RecordUpload:
+    id: str
+    digest: bytes = field(repr=False)
+    snapshot: bytes | None = field(repr=False)
+    size: int
+    entries: int
+    received_at: float
+    offered_to: str = ""
+    confirmation_proof: bytes = field(default=b"", repr=False)
+
+    def result(self) -> dict[str, Any]:
+        return {"ok": True, "upload_id": self.id, "pending": self.snapshot is not None,
+                "delivered": self.snapshot is None, "bytes": self.size, "entries": self.entries}
+
+
+@dataclass
+class RecordResumeWaiter:
+    client_id: str
+    notified: bool = False
 
 
 @dataclass
@@ -72,15 +101,22 @@ class RecordParticipant:
     # 浏览器稳定设备标识 + 是否暂时离线（关闭投屏/切走页面不等于退出记录）。
     browser_id: str = ""
     away: bool = False
+    participant_id: str = ""
+    resume_token: str = field(default="", repr=False)
+    login_scope: bytes = field(default=b"", repr=False)
+    resume_waiter: RecordResumeWaiter | None = field(default=None, repr=False)
+    upload: RecordUpload | None = field(default=None, repr=False)
 
     def public(self) -> dict[str, Any]:
         return {
             "client_id": self.client_id,
+            "participant_id": self.participant_id or self.client_id,
             "browser_id": self.browser_id,
             "username": self.username,
             "state": self.state,
             "responded": self.responded_at > 0,
             "uploaded": self.uploaded_at > 0,
+            "upload_pending": self.upload is not None and self.upload.snapshot is not None,
             "away": self.away,
         }
 
@@ -93,6 +129,11 @@ class RecordSession:
     initiator_username: str
     created_at: float
     expires_at: float
+    initiator_scope: bytes = field(repr=False)
+    initiator_browser_id: str = field(repr=False)
+    receive_token: str = field(repr=False)
+    initiator_resume_waiter: RecordResumeWaiter | None = field(default=None, repr=False)
+    pending_bytes: int = 0
     participants: dict[str, RecordParticipant] = field(default_factory=dict)
     stopped: bool = False
     stopped_at: float = 0.0
@@ -114,40 +155,18 @@ class RecordSession:
         }
 
 
-def validate_timeline(raw: Any) -> tuple[dict[str, Any] | None, str]:
-    """校验并**原样**返回客户端上传的记录（不做字段/条数裁剪）。
-
-    服务端保留诊断字段及未知键，不进一步裁剪浏览器上传的记录。这里只做：
-      - 结构校验（必须是对象，且 entries 是列表），
-      - 深拷贝（避免与调用方共享可变对象），
-      - 体积/条数**上限兜底**（防滥用；真超了会明确报错并提示调大环境变量），
-    字段、长度、未知键、data 里的任何内容一律保留。
-    """
-    if not isinstance(raw, dict):
+def validate_timeline(raw: Any) -> tuple[bytes | None, str]:
+    """Keep the complete JSON value, serialized once for bounded mailbox storage."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("entries"), list):
         return None, "record_invalid_payload"
-    entries = raw.get("entries")
-    if not isinstance(entries, list):
-        return None, "record_invalid_payload"
-    if len(entries) > RECORD_MAX_ENTRIES:
+    if len(raw["entries"]) > RECORD_MAX_ENTRIES:
         return None, "record_too_many_entries"
     try:
-        import json
-
-        cleaned = json.loads(json.dumps(raw, ensure_ascii=False, default=str))
-    except (TypeError, ValueError):
+        return json.dumps(
+            raw, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str, allow_nan=False
+        ).encode("utf-8"), ""
+    except (TypeError, ValueError, RecursionError):
         return None, "record_invalid_payload"
-    if not isinstance(cleaned, dict):
-        return None, "record_invalid_payload"
-    return cleaned, ""
-
-
-def _timeline_size(timeline: dict[str, Any]) -> int:
-    import json
-
-    try:
-        return len(json.dumps(timeline, ensure_ascii=False, default=str).encode("utf-8"))
-    except (TypeError, ValueError):
-        return RECORD_UPLOAD_MAX_BYTES + 1
 
 
 class MirrorRecordRegistry:
@@ -155,6 +174,7 @@ class MirrorRecordRegistry:
 
     def __init__(self) -> None:
         self._sessions: dict[str, RecordSession] = {}
+        self._pending_bytes = 0
         self._lock = threading.RLock()
 
     # ---- 内部工具 ----
@@ -168,8 +188,12 @@ class MirrorRecordRegistry:
     def _purge_locked(self, now: float) -> None:
         expired = [key for key, item in self._sessions.items() if item.expires_at <= now]
         for key in expired:
-            self._sessions.pop(key, None)
+            self._pending_bytes -= self._sessions.pop(key).pending_bytes
             log.info("MIRROR_RECORD_EXPIRED session=%s", key)
+
+    def purge(self) -> None:
+        with self._lock:
+            self._purge_locked(time.time())
 
     def _find_for_device_locked(self, device_id: str, now: float) -> RecordSession | None:
         self._purge_locked(now)
@@ -195,6 +219,72 @@ class MirrorRecordRegistry:
         return clients if isinstance(clients, dict) else {}
 
     @staticmethod
+    def _abandoned_invite(participant: RecordParticipant, clients: dict[str, Any]) -> bool:
+        if (participant.state != STATE_INVITED or participant.responded_at or participant.resume_token
+                or participant.login_scope or participant.upload is not None or participant.resume_waiter is not None):
+            return False
+        current = clients.get(participant.client_id)
+        return current is None or getattr(current, "terminated", False)
+
+    @classmethod
+    def _room_for_invite_locked(cls, record: RecordSession, clients: dict[str, Any]) -> tuple[bool, list[str]]:
+        """Free leftover abandoned invitations on admission pressure."""
+        occupied = sum(
+            p.state in (STATE_INVITED, STATE_ACCEPTED) or (p.upload is not None and p.upload.snapshot is not None)
+            for p in record.participants.values()
+        )
+        if occupied < RECORD_MAX_PARTICIPANTS:
+            return True, []
+        removed = []
+        for client_id, participant in tuple(record.participants.items()):
+            if not cls._abandoned_invite(participant, clients):
+                continue
+            del record.participants[client_id]
+            removed.append(client_id)
+            occupied -= 1
+            if occupied < RECORD_MAX_PARTICIPANTS:
+                break
+        return occupied < RECORD_MAX_PARTICIPANTS, removed
+
+    @staticmethod
+    def _trim_declines_locked(record: RecordSession) -> list[str]:
+        # A decline does not occupy an active seat. Preserve a bounded public
+        # history; the live connection separately remembers its own decision.
+        declined = sorted(
+            (p for p in record.participants.values() if p.state == STATE_DECLINED and p.upload is None),
+            key=lambda p: p.responded_at,
+        )
+        removed = [p.client_id for p in declined[:-RECORD_MAX_PARTICIPANTS]]
+        for client_id in removed:
+            del record.participants[client_id]
+        return removed
+
+    def _update_initiator_roster_locked(
+        self, record: RecordSession, clients: dict[str, Any], participant: dict[str, Any] | None,
+        removed: list[str],
+    ) -> None:
+        self._queue_initiator_notice_locked(record, clients, {
+            "type": "record_participant", "session": record.id, "participant": participant,
+            "removed_client_ids": removed,
+        })
+
+    def _queue_initiator_notice_locked(
+        self, record: RecordSession, clients: dict[str, Any], notice: dict[str, Any],
+    ) -> bool:
+        target = clients.get(record.initiator_client_id)
+        if target is None:
+            return False
+        # Use the same owner-loop channel for roster snapshots and deltas,
+        # whether the mutation came from an HTTP worker or that loop itself.
+        owner_loop = getattr(self._device_session(record.device_id), "loop", None)
+        if owner_loop is None:
+            return self._push_notice(target, notice)
+        if owner_loop.is_closed():
+            return False
+        owner_loop.call_soon_threadsafe(self._push_notice, target, notice)
+        return True
+
+    @staticmethod
     def _push_notice(client: Any, payload: dict[str, Any]) -> bool:
         pusher = getattr(client, "push_notice", None)
         if not callable(pusher):
@@ -205,9 +295,95 @@ class MirrorRecordRegistry:
             log.exception("MIRROR_RECORD_NOTICE_FAILED type=%s", payload.get("type"))
             return False
 
+    @staticmethod
+    def _actor_scope(actor_session: str) -> bytes:
+        return hashlib.sha256(actor_session.encode("ascii")).digest() if actor_session and actor_session.isascii() else b""
+
+    @staticmethod
+    def _browser_id(client: Any) -> str:
+        return str(getattr(client, "browser_id", "") or "")[:64]
+
+    @classmethod
+    def _login_scope(cls, client: Any, actor_session: str) -> bytes:
+        # Video handshake already authenticates its cookie; HTTP routes authenticate
+        # theirs separately. Public browser IDs alone never establish consent scope.
+        from .security import session_cookie_name
+
+        if not actor_session or not actor_session.isascii() or getattr(client, "terminated", False):
+            return b""
+        cookies = getattr(getattr(client, "websocket", None), "cookies", {})
+        if cookies.get(session_cookie_name()) != actor_session:
+            return b""
+        return cls._actor_scope(actor_session)
+
+    @classmethod
+    def _owner_matches(cls, record: RecordSession, client: Any, username: str, actor_session: str, token: str) -> bool:
+        return (
+            record.initiator_username == username == getattr(client, "username", None)
+            and not getattr(client, "grid_view", False)
+            and record.initiator_scope == cls._login_scope(client, actor_session)
+            and record.initiator_browser_id == cls._browser_id(client)
+            and len(token) == 43 and token.isascii() and secrets.compare_digest(record.receive_token, token)
+        )
+
+    @staticmethod
+    def _expires_in_ms(record: RecordSession, now: float) -> int:
+        return max(0, int(1000 * (record.expires_at - now)))
+
+    @staticmethod
+    def _participant_resume_deadline(record: RecordSession, participant: RecordParticipant) -> float:
+        # A staged snapshot still has a receipt to recover after submissions close.
+        if record.stopped and participant.upload is None:
+            return min(record.expires_at, record.upload_deadline)
+        return record.expires_at
+
+    @classmethod
+    def _live_resume_waiter(
+        cls, clients: dict[str, Any], client_id: str, username: str, browser_id: str, scope: bytes,
+    ) -> Any:
+        from .security import session_cookie_name
+
+        target = clients.get(client_id) if client_id else None
+        if (target is None or not scope or target.username != username or cls._browser_id(target) != browser_id
+                or getattr(target, "grid_view", False)):
+            return None
+        cookies = getattr(getattr(target, "websocket", None), "cookies", {})
+        return target if cls._login_scope(target, cookies.get(session_cookie_name(), "")) == scope else None
+
+    @classmethod
+    def _preferred_resume_waiter(
+        cls, clients: dict[str, Any], waiter: RecordResumeWaiter | None, target: Any, scope: bytes,
+    ) -> RecordResumeWaiter:
+        if waiter is not None:
+            previous = cls._live_resume_waiter(clients, waiter.client_id, target.username, cls._browser_id(target), scope)
+            if previous is target or (previous is not None and previous.watch_since > target.watch_since):
+                # An older HTTP request can arrive after a newer authenticated
+                # socket. Keep a late release directed to the newer connection.
+                return waiter
+        return RecordResumeWaiter(str(target.id))
+
+    def notify_resume_waiters_stopped(self, device_id: str, session_id: str) -> None:
+        """Inform an authenticated provisional viewer of cutoff, without transferring the seat."""
+        with self._lock:
+            self._purge_locked(time.time())
+            record = self._sessions.get(session_id)
+            if record is None or record.device_id != device_id or not record.stopped:
+                return
+            clients = self._clients_locked(device_id)
+            targets = [
+                self._live_resume_waiter(clients, p.resume_waiter.client_id, p.username, p.browser_id, p.login_scope)
+                for p in record.participants.values() if p.state == STATE_ACCEPTED and p.resume_waiter is not None
+            ]
+        for target in targets:
+            if target is not None and not target.queue.full():
+                self._push_notice(target, {"type": "record_resume_stopped", "session": session_id,
+                                           "client_id": target.id, "role": "participant"})
+
     # ---- 对外操作 ----
 
-    def start(self, device_id: str, initiator_client_id: str, initiator_username: str) -> dict[str, Any]:
+    def start(
+        self, device_id: str, initiator_client_id: str, initiator_username: str, *, actor_session: str,
+    ) -> dict[str, Any]:
         now = time.time()
         normalized_client = str(initiator_client_id or "").strip()
         if not normalized_client:
@@ -217,7 +393,9 @@ class MirrorRecordRegistry:
         if not session or not isinstance(clients, dict) or not clients:
             return {"ok": False, "error": "record_no_viewers"}
         initiator = clients.get(normalized_client)
-        if initiator is None or str(getattr(initiator, "username", "")) != initiator_username:
+        scope = self._login_scope(initiator, actor_session)
+        if (not scope or str(getattr(initiator, "username", "")) != initiator_username
+                or getattr(initiator, "grid_view", False)):
             return {"ok": False, "error": "record_client_required"}
         with self._lock:
             existing = self._find_for_device_locked(device_id, now)
@@ -230,13 +408,17 @@ class MirrorRecordRegistry:
                 initiator_username=initiator_username,
                 created_at=now,
                 expires_at=now + RECORD_TTL_SECONDS,
+                initiator_scope=scope,
+                initiator_browser_id=self._browser_id(initiator),
+                receive_token=secrets.token_urlsafe(32),
             )
             # 宫格观看端不参与投屏记录（用户要求）：宫格一路多端，混进单画面的时间线
             # 只会互相干扰。
             others = [
                 client
                 for cid, client in clients.items()
-                if cid != normalized_client and not getattr(client, "grid_view", False)
+                if (cid != normalized_client and not getattr(client, "grid_view", False)
+                    and not getattr(client, "terminated", False))
             ]
             others.sort(key=lambda item: str(getattr(item, "connected_at", 0)))
             for client in others[:RECORD_MAX_PARTICIPANTS]:
@@ -270,7 +452,8 @@ class MirrorRecordRegistry:
             len(invited),
             delivered,
         )
-        return {"ok": True, "session": record.public(), "invited": len(invited), "delivered": delivered}
+        return {"ok": True, "session": record.public(), "invited": len(invited), "delivered": delivered,
+                "resume_token": record.receive_token}
 
     def status(self, device_id: str) -> dict[str, Any]:
         now = time.time()
@@ -282,14 +465,16 @@ class MirrorRecordRegistry:
             recent = [
                 item
                 for item in self._sessions.values()
-                if item.device_id == device_id and item.stopped and item.upload_deadline > now
+                if item.device_id == device_id and item.stopped
             ]
             if recent:
                 latest = max(recent, key=lambda item: item.stopped_at)
                 return {"ok": True, "active": False, "session": latest.public()}
         return {"ok": True, "active": False, "session": None}
 
-    def respond(self, session_id: str, client_id: str, username: str, accept: bool, *, device_id: str) -> dict[str, Any]:
+    def respond(
+        self, session_id: str, client_id: str, username: str, accept: bool, *, device_id: str, actor_session: str,
+    ) -> dict[str, Any]:
         now = time.time()
         with self._lock:
             self._purge_locked(now)
@@ -301,20 +486,35 @@ class MirrorRecordRegistry:
             if record.device_id != device_id:
                 return {"ok": False, "error": "record_not_invited"}
             participant = record.participants.get(str(client_id))
-            if participant is None or participant.username != username:
+            clients = self._clients_locked(device_id)
+            client = clients.get(str(client_id))
+            scope = self._login_scope(client, actor_session)
+            if participant is None or participant.username != username or not scope:
                 return {"ok": False, "error": "record_not_invited"}
             if record.stopped:
                 return {"ok": False, "error": "record_already_stopped"}
+            removed = []
+            if accept and participant.state == STATE_DECLINED:
+                has_room, removed = self._room_for_invite_locked(record, clients)
+                if not has_room:
+                    if removed:
+                        self._update_initiator_roster_locked(record, clients, None, removed)
+                    return {"ok": False, "error": "record_participants_full"}
             participant.state = STATE_ACCEPTED if accept else STATE_DECLINED
+            participant.resume_token = (participant.resume_token or secrets.token_urlsafe(32)) if accept else ""
+            participant.login_scope = scope if accept else b""
+            if not accept:
+                participant.resume_waiter = None
+                client.declined_record_session = record.id
+            elif getattr(client, "declined_record_session", "") == record.id:
+                client.declined_record_session = ""
+            resume_token = participant.resume_token
             participant.responded_at = now
-            initiator = self._device_session(record.device_id)
-            clients = getattr(initiator, "clients", None) if initiator else None
-            target = clients.get(record.initiator_client_id) if isinstance(clients, dict) else None
             state = participant.public()
-        if target is not None:
-            self._push_notice(
-                target,
-                {"type": "record_participant", "session": record.id, "participant": state},
+            if not accept:
+                removed = self._trim_declines_locked(record)
+            self._update_initiator_roster_locked(
+                record, clients, state if participant.client_id not in removed else None, removed,
             )
         log.info(
             "MIRROR_RECORD_RESPOND session=%s user=%s accept=%s",
@@ -322,24 +522,32 @@ class MirrorRecordRegistry:
             username,
             accept,
         )
-        return {"ok": True, "participant": state}
+        return {"ok": True, "participant": state, **({"resume_token": resume_token} if resume_token else {})}
 
-    def stop(self, session_id: str, username: str) -> dict[str, Any]:
+    def stop(self, session_id: str, username: str, *, device_id: str, actor_session: str) -> dict[str, Any]:
         now = time.time()
         with self._lock:
             self._purge_locked(now)
             record = self._sessions.get(str(session_id))
             if record is None:
                 return {"ok": False, "error": "record_session_missing"}
-            if record.initiator_username != username:
+            if (record.device_id != device_id or record.initiator_username != username
+                    or record.initiator_scope != self._actor_scope(actor_session)):
                 return {"ok": False, "error": "record_not_initiator"}
+            if record.stopped:
+                return {"ok": True, "session": record.public(), "upload_requests": 0,
+                        "expires_in_ms": self._expires_in_ms(record, now)}
             record.stopped = True
             record.stopped_at = now
             record.upload_deadline = now + RECORD_UPLOAD_GRACE_SECONDS
+            record.expires_at = record.upload_deadline + RECORD_DELIVERY_GRACE_SECONDS
+            clients = self._clients_locked(record.device_id)
+            removed = [cid for cid, p in record.participants.items() if self._abandoned_invite(p, clients)]
+            for client_id in removed:
+                del record.participants[client_id]
+            if removed:
+                self._update_initiator_roster_locked(record, clients, None, removed)
             participants = list(record.participants.values())
-            device_session = self._device_session(record.device_id)
-            clients = getattr(device_session, "clients", None) if device_session else None
-            clients = clients if isinstance(clients, dict) else {}
             upload_targets = [
                 (participant, clients.get(participant.client_id))
                 for participant in participants
@@ -374,17 +582,21 @@ class MirrorRecordRegistry:
             username,
             requested,
         )
-        return {"ok": True, "session": state, "upload_requests": requested}
+        return {"ok": True, "session": state, "upload_requests": requested,
+                "expires_in_ms": self._expires_in_ms(record, now)}
 
-    def upload(self, session_id: str, client_id: str, username: str, timeline: Any, *, device_id: str) -> dict[str, Any]:
-        now = time.time()
-        cleaned, error = validate_timeline(timeline)
-        if cleaned is None:
+    def upload(
+        self, session_id: str, client_id: str, username: str, timeline: Any, *, device_id: str, actor_session: str,
+    ) -> dict[str, Any]:
+        snapshot, error = validate_timeline(timeline)
+        if snapshot is None:
             return {"ok": False, "error": error}
-        size = _timeline_size(cleaned)
+        size = len(snapshot)
         if size > RECORD_UPLOAD_MAX_BYTES:
             return {"ok": False, "error": "record_payload_too_large", "bytes": size, "limit": RECORD_UPLOAD_MAX_BYTES}
+        digest = hashlib.sha256(snapshot).digest()
         with self._lock:
+            now = time.time()
             self._purge_locked(now)
             record = self._sessions.get(str(session_id))
             if record is None:
@@ -392,46 +604,104 @@ class MirrorRecordRegistry:
             if record.device_id != device_id:
                 return {"ok": False, "error": "record_not_invited"}
             participant = record.participants.get(str(client_id))
-            if participant is None or participant.username != username:
+            scope = self._login_scope(self._clients_locked(device_id).get(str(client_id)), actor_session)
+            if participant is None or participant.username != username or not scope:
                 return {"ok": False, "error": "record_not_invited"}
-            # 先判"已上传"再判状态：上传成功会把状态置为 uploaded，顺序反了会报错成
-            # "尚未同意参与"，对排查没有帮助。
-            if participant.uploaded_at > 0:
-                return {"ok": False, "error": "record_already_uploaded"}
-            if participant.state != STATE_ACCEPTED:
+            if participant.state not in (STATE_ACCEPTED, STATE_UPLOADED):
                 return {"ok": False, "error": "record_not_accepted"}
-            if record.stopped and now > record.upload_deadline:
+            if participant.login_scope != scope:
+                return {"ok": False, "error": "record_not_invited"}
+            if participant.upload is not None:
+                if participant.upload.digest != digest:
+                    return {"ok": False, "error": "record_already_uploaded"}
+                return participant.upload.result()
+            if not record.stopped or now >= record.upload_deadline:
                 return {"ok": False, "error": "record_window_closed"}
-            participant.uploaded_at = now
-            participant.state = STATE_UPLOADED
-            device_session = self._device_session(record.device_id)
-            clients = getattr(device_session, "clients", None) if device_session else None
-            target = clients.get(record.initiator_client_id) if isinstance(clients, dict) else None
-            payload = {
-                "type": "record_bundle",
-                "session": record.id,
-                "from": {"client_id": participant.client_id, "username": participant.username},
-                "received_at": int(now),
-                "bytes": size,
-                "timeline": cleaned,
-                "participant": participant.public(),
+            if (record.pending_bytes + size > RECORD_PENDING_SESSION_MAX_BYTES
+                    or self._pending_bytes + size > RECORD_PENDING_MAX_BYTES):
+                return {"ok": False, "error": "record_delivery_busy"}
+            upload = RecordUpload(secrets.token_urlsafe(24), digest, snapshot, size, len(timeline["entries"]), now)
+            participant.upload = upload
+            record.pending_bytes += size
+            self._pending_bytes += size
+            result = upload.result()
+        log.info("MIRROR_RECORD_UPLOAD_PENDING session=%s bytes=%s", record.id, size)
+        return result
+
+    def receive(
+        self, session_id: str, client_id: str, username: str, resume_token: str, ack: str = "", *,
+        device_id: str, actor_session: str,
+    ) -> dict[str, Any]:
+        """Offer one retained snapshot to the current initiator, or acknowledge an earlier offer."""
+        with self._lock:
+            now = time.time()
+            self._purge_locked(now)
+            record = self._sessions.get(session_id)
+            if record is None:
+                return {"ok": False, "error": "record_session_missing"}
+            target = self._clients_locked(device_id).get(client_id)
+            if (record.device_id != device_id or record.initiator_client_id != client_id
+                    or not self._owner_matches(record, target, username, actor_session, resume_token)):
+                return {"ok": False, "error": "record_not_initiator"}
+            if not record.stopped:
+                return {"ok": False, "error": "record_window_closed"}
+            acknowledged_client = ""
+            if ack:
+                matched = next((p for p in record.participants.values() if p.upload and p.upload.id == ack), None)
+                if matched is None or matched.upload is None:
+                    return {"ok": False, "error": "record_invalid_ack"}
+                if matched.upload.snapshot is not None:
+                    if matched.upload.offered_to != client_id:
+                        return {"ok": False, "error": "record_invalid_ack"}
+                    # Only a receipt for previously offered bytes advances participant state.
+                    # The retired consent credential can subsequently prove receipt status,
+                    # but cannot restore the participant seat or read admin diagnostics.
+                    matched.upload.snapshot = None
+                    matched.upload.confirmation_proof = self._actor_scope(matched.resume_token)
+                    matched.resume_token = ""
+                    matched.uploaded_at = now
+                    matched.state = STATE_UPLOADED
+                    record.pending_bytes -= matched.upload.size
+                    self._pending_bytes -= matched.upload.size
+                    acknowledged_client = matched.client_id
+            bundle = None
+            snapshot = None
+            for participant in record.participants.values():
+                upload = participant.upload
+                if upload is None or upload.snapshot is None:
+                    continue
+                upload.offered_to = client_id
+                snapshot = upload.snapshot
+                bundle = {
+                    "session": record.id,
+                    "upload_id": upload.id,
+                    "from": {"client_id": participant.client_id, "username": participant.username},
+                    "received_at": int(upload.received_at),
+                    "bytes": upload.size,
+                    "participant": participant.public(),
+                }
+                break
+            result = {
+                "ok": True,
+                "session": record.public(),
+                "acknowledged": ack,
+                "_acknowledged_client": acknowledged_client,
+                "bundle": bundle,
+                "expires_in_ms": self._expires_in_ms(record, now),
+                "in_progress": bundle is not None or (
+                    now < record.upload_deadline
+                    and any(p.state == STATE_ACCEPTED for p in record.participants.values())
+                ),
             }
-        delivered = False
-        if target is not None:
-            delivered = self._push_notice(target, payload)
-        log.info(
-            "MIRROR_RECORD_UPLOAD session=%s from=%s bytes=%s delivered=%s",
-            record.id,
-            username,
-            size,
-            delivered,
-        )
-        return {
-            "ok": True,
-            "delivered": delivered,
-            "bytes": size,
-            "entries": len(cleaned.get("entries") or []),
-        }
+        if bundle is not None:
+            bundle["timeline"] = json.loads(snapshot)
+        return result
+
+    def notify_uploaded(self, device_id: str, client_id: str, session_id: str) -> None:
+        """Best-effort status notice, called on the video queue's event loop."""
+        client = self._clients_locked(device_id).get(client_id)
+        if client is not None and not client.queue.full():
+            self._push_notice(client, {"type": "record_upload_confirmed", "session": session_id})
 
     def attach_client(
         self,
@@ -440,6 +710,9 @@ class MirrorRecordRegistry:
         username: str,
         claim_session: str = "",
         claim_role: str = "",
+        resume_token: str = "",
+        *,
+        actor_session: str = "",
     ) -> dict[str, Any]:
         """观看端（重新）接入时对齐记录会话。
 
@@ -447,18 +720,19 @@ class MirrorRecordRegistry:
           - 之后才打开页面/重连的观看端（例如同一账号的手机端晚一步进入工作台）；
           - 发起端自己刷新页面后 client_id 变了，旧会话的 initiator_client_id 成了陈旧值。
         视频通道建立后调用一次这里，把两种情况补齐：
-          - 带着有效 claim（本机 localStorage 里存着会话 id + 角色）回来的发起端拿回主导权；
-          - 其他新接入的观看端补一条邀请（会话仍在进行）或补一次上传请求（刚停止、还在窗口内）。
+          - 原登录、同浏览器、持有专用凭据的发起端可以恢复自己的活跃或已停止会话；
+          - 已明确同意的参与端可凭专用凭据恢复原席位；不得用用户名或公开浏览器标识替代凭据；
+          - 其他新接入的观看端只补邀请，不继承同意状态。
         无进行中会话时是纯读操作，直接返回。
         """
         normalized = str(client_id or "").strip()
         if not normalized:
             return {"ok": False, "error": "record_client_required"}
-        now = time.time()
         target: Any = None
         payload: dict[str, Any] | None = None
         role = "none"
         with self._lock:
+            now = time.time()
             self._purge_locked(now)
             clients = self._clients_locked(device_id)
             target = clients.get(normalized)
@@ -469,57 +743,127 @@ class MirrorRecordRegistry:
             # 宫格观看端不参与记录：不邀请、也不加参与位。
             if getattr(target, "grid_view", False):
                 return {"ok": True, "role": "none", "delivered": False}
+            owner_record = self._sessions.get(claim_session) if claim_role == "initiator" else None
+            if owner_record is not None and owner_record.device_id == device_id and self._owner_matches(
+                owner_record, target, username, actor_session, resume_token,
+            ):
+                if owner_record.initiator_client_id != normalized:
+                    old = clients.get(owner_record.initiator_client_id)
+                    waiter = self._preferred_resume_waiter(
+                        clients, owner_record.initiator_resume_waiter, target, owner_record.initiator_scope,
+                    )
+                    old_live = old is not None and not getattr(old, "terminated", False)
+                    if old_live or waiter.client_id != normalized:
+                        if not old_live or target.watch_since >= old.watch_since:
+                            owner_record.initiator_resume_waiter = waiter
+                        return {"ok": True, "role": "resume_pending", "delivered": False, "stopped": owner_record.stopped,
+                                "expires_in_ms": self._expires_in_ms(owner_record, now)}
+                    owner_record.initiator_resume_waiter = None
+                    owner_record.initiator_client_id = normalized
+                if owner_record.stopped:
+                    return {"ok": True, "role": "initiator", "session": owner_record.public(),
+                            "expires_in_ms": self._expires_in_ms(owner_record, now), "delivered": False}
+                state = owner_record.public()
+                delivered = self._queue_initiator_notice_locked(owner_record, clients, {
+                    "type": "record_session", "session": state, "role": "initiator", "client_id": normalized,
+                })
+                return {"ok": True, "role": "initiator", "session": state, "delivered": delivered}
+            if claim_role == "initiator":
+                return {"ok": True, "role": "none", "delivered": False}
             record = self._find_for_device_locked(device_id, now)
-            if record is not None:
-                claimed = (
-                    str(claim_session or "") == record.id
-                    and str(claim_role or "") == "initiator"
-                    and record.initiator_username == username
-                )
-                if claimed:
-                    # 只有能出示会话 id 的本机页面才拿回主导权；同账号的另一台设备
-                    # （手机端）没有这条 claim，因此仍然是副端，不会抢走停止权限。
-                    record.initiator_client_id = normalized
-                    role = "initiator"
-                    payload = {
-                        "type": "record_session",
-                        "session": record.public(),
-                        "role": "initiator",
-                        "client_id": normalized,
-                    }
-                else:
-                    participant = record.participants.get(normalized)
-                    if participant is None:
-                        if len(record.participants) < RECORD_MAX_PARTICIPANTS:
-                            participant = RecordParticipant(
-                                client_id=normalized,
-                                username=username,
-                                browser_id=str(getattr(target, "browser_id", "") or "")[:64],
-                            )
-                            record.participants[normalized] = participant
-                        else:
-                            role = "rejected"
-                    if participant is not None:
-                        # 重新接入 = 结束暂离（关闭过投屏/切走过页面都算）。
-                        participant.away = False
-                        if participant.responded_at <= 0:
-                            role = "invited"
-                            payload = {
-                                "type": "record_invite",
-                                "session": record.id,
-                                "initiator": record.initiator_username,
-                                "expires_at": int(record.expires_at),
-                                "ttl_seconds": int(RECORD_TTL_SECONDS),
-                                "client_id": normalized,
-                            }
-                        else:
-                            role = "participant"
-                            payload = {
-                                "type": "record_session",
-                                "session": record.public(),
-                                "role": "participant",
-                                "client_id": normalized,
-                            }
+            resumed = None
+            claimed_record = self._sessions.get(claim_session) if claim_role == "participant" else None
+            scope = self._login_scope(target, actor_session) if claimed_record else b""
+            if (scope and claimed_record and claimed_record.device_id == device_id
+                    and len(resume_token) == 43 and resume_token.isascii()):
+                browser_id = str(getattr(target, "browser_id", "") or "")[:64]
+                confirmation_proof = self._actor_scope(resume_token)
+                for candidate in claimed_record.participants.values():
+                    if candidate.username != username or candidate.browser_id != browser_id or candidate.login_scope != scope:
+                        continue
+                    if (candidate.state == STATE_UPLOADED and candidate.upload is not None
+                            and secrets.compare_digest(candidate.upload.confirmation_proof, confirmation_proof)):
+                        return {"ok": True, "role": "upload_confirmed", "delivered": True}
+                    if (candidate.state == STATE_ACCEPTED and candidate.resume_token
+                            and now < self._participant_resume_deadline(claimed_record, candidate)
+                            and secrets.compare_digest(candidate.resume_token, resume_token)):
+                        resumed = candidate
+                        break
+                if resumed is not None and resumed.client_id != normalized:
+                    current = clients.get(resumed.client_id)
+                    waiter = self._preferred_resume_waiter(clients, resumed.resume_waiter, target, scope)
+                    old_live = current is not None and not getattr(current, "terminated", False)
+                    if old_live or waiter.client_id != normalized:
+                        if not old_live or target.watch_since >= current.watch_since:
+                            resumed.resume_waiter = waiter
+                        remaining = self._participant_resume_deadline(claimed_record, resumed) - now
+                        return {"ok": True, "role": "resume_pending", "delivered": False, "stopped": claimed_record.stopped,
+                                "expires_in_ms": max(0, int(1000 * remaining))}
+                    replacement = claimed_record.participants.get(normalized)
+                    if ((replacement is not None and replacement.responded_at)
+                            or getattr(target, "declined_record_session", "") == claimed_record.id):
+                        resumed = None
+                    else:
+                        previous_id = resumed.client_id
+                        resumed.participant_id = resumed.participant_id or previous_id
+                        del claimed_record.participants[previous_id]
+                        resumed.client_id = normalized
+                        resumed.away = False
+                        claimed_record.participants[normalized] = resumed
+                        resumed.resume_waiter = None
+                        # Remove both the old accepted id and any temporary
+                        # invitation at the new id before inserting the real seat.
+                        self._update_initiator_roster_locked(claimed_record, clients, resumed.public(),
+                                                             [previous_id, normalized])
+            if resumed is not None and claimed_record.stopped:
+                if resumed.upload is not None:
+                    return {"ok": True, "role": "upload_pending", "delivered": False}
+                role = "upload"
+                payload = {
+                    "type": "record_upload_request",
+                    "session": claimed_record.id,
+                    "deadline": int(claimed_record.upload_deadline),
+                    "grace_seconds": int(RECORD_UPLOAD_GRACE_SECONDS),
+                    "client_id": normalized,
+                }
+            elif record is not None:
+                participant = record.participants.get(normalized)
+                if participant is None and getattr(target, "declined_record_session", "") != record.id:
+                    has_room, removed = self._room_for_invite_locked(record, clients)
+                    if has_room:
+                        participant = RecordParticipant(
+                            client_id=normalized,
+                            username=username,
+                            browser_id=self._browser_id(target),
+                        )
+                        record.participants[normalized] = participant
+                    else:
+                        role = "rejected"
+                    if participant is not None or removed:
+                        self._update_initiator_roster_locked(
+                            record, clients, participant.public() if participant is not None else None, removed,
+                        )
+                if participant is not None:
+                    # 重新接入 = 结束暂离（关闭过投屏/切走过页面都算）。
+                    participant.away = False
+                    if participant.responded_at <= 0:
+                        role = "invited"
+                        payload = {
+                            "type": "record_invite",
+                            "session": record.id,
+                            "initiator": record.initiator_username,
+                            "expires_at": int(record.expires_at),
+                            "ttl_seconds": int(RECORD_TTL_SECONDS),
+                            "client_id": normalized,
+                        }
+                    else:
+                        role = "participant"
+                        payload = {
+                            "type": "record_session",
+                            "session": record.public(),
+                            "role": "participant",
+                            "client_id": normalized,
+                        }
             else:
                 recent = self._recent_stopped_locked(device_id, now)
                 if recent is not None:
@@ -527,7 +871,7 @@ class MirrorRecordRegistry:
                     if (
                         participant is not None
                         and participant.state == STATE_ACCEPTED
-                        and participant.uploaded_at <= 0
+                        and participant.upload is None
                     ):
                         role = "upload"
                         payload = {
@@ -549,7 +893,15 @@ class MirrorRecordRegistry:
                 role,
                 delivered,
             )
-        return {"ok": True, "role": role, "delivered": delivered}
+        result = {"ok": True, "role": role, "delivered": delivered}
+        # A private HTTP response is also reliable on a static screen or when
+        # video notices cannot be queued; do not rely on a duplicate notice.
+        if resumed is not None and payload is not None:
+            if role == "upload":
+                result["upload_request"] = payload
+            elif role == "participant":
+                result["session"] = payload["session"]
+        return result
 
     def note_client_left(self, device_id: str, client_id: str) -> None:
         """观看端断开：标记为「暂离」，**不退出记录**。
@@ -559,24 +911,62 @@ class MirrorRecordRegistry:
         重新接入（attach_client）时自动恢复。真正的「退出参与」只有显式 respond(false)。
         """
         now = time.time()
+        notices = []
         with self._lock:
             self._purge_locked(now)
-            record = self._find_for_device_locked(device_id, now)
-            if record is None:
+            clients = self._clients_locked(device_id)
+            old = clients.get(client_id)
+            if old is not None and not getattr(old, "terminated", False):
                 return
-            participant = record.participants.get(str(client_id))
-            if participant is None or participant.uploaded_at > 0:
-                return
-            participant.away = True
-            device_session = self._device_session(device_id)
-            clients = getattr(device_session, "clients", None) if device_session else None
-            target = clients.get(record.initiator_client_id) if isinstance(clients, dict) else None
-            state = participant.public()
-        if target is not None:
-            self._push_notice(
-                target,
-                {"type": "record_participant", "session": record.id, "participant": state},
-            )
+            for record in self._sessions.values():
+                if record.device_id != device_id:
+                    continue
+                waiter = record.initiator_resume_waiter
+                if waiter is not None:
+                    if waiter.client_id == client_id:
+                        record.initiator_resume_waiter = None
+                    elif record.initiator_client_id == client_id and not waiter.notified:
+                        target = self._live_resume_waiter(
+                            clients, waiter.client_id, record.initiator_username,
+                            record.initiator_browser_id, record.initiator_scope,
+                        )
+                        if target is not None:
+                            waiter.notified = True
+                            notices.append((target, record.id, "initiator"))
+                        else:
+                            record.initiator_resume_waiter = None
+                for participant in record.participants.values():
+                    waiter = participant.resume_waiter
+                    if waiter is not None and waiter.client_id == client_id:
+                        participant.resume_waiter = None
+                participant = record.participants.get(client_id)
+                if participant is None:
+                    continue
+                if not record.stopped and self._abandoned_invite(participant, clients):
+                    del record.participants[client_id]
+                    self._update_initiator_roster_locked(record, clients, None, [client_id])
+                    continue
+                waiter = participant.resume_waiter
+                if waiter is not None and not waiter.notified:
+                    target = None
+                    if now < self._participant_resume_deadline(record, participant):
+                        target = self._live_resume_waiter(
+                            clients, waiter.client_id, participant.username, participant.browser_id, participant.login_scope,
+                        )
+                    if target is not None:
+                        waiter.notified = True
+                        notices.append((target, record.id, "participant"))
+                    else:
+                        participant.resume_waiter = None
+                if not record.stopped and participant.uploaded_at <= 0:
+                    participant.away = True
+                    self._update_initiator_roster_locked(record, clients, participant.public(), [])
+        # A wake-up is just a hint: the current authorized HTTP attach still
+        # checks the claimant's token and whether the old seat really retired.
+        for target, session_id, role in notices:
+            if not target.queue.full():
+                self._push_notice(target, {"type": "record_resume_ready", "session": session_id,
+                                           "role": role, "client_id": target.id})
 
     def cancel_for_device(self, device_id: str, reason: str = "stream_stopped") -> None:
         """设备停流：**不结束记录**，只把参与端标成暂离并通知。
@@ -599,21 +989,21 @@ class MirrorRecordRegistry:
                 if participant.state == STATE_ACCEPTED:
                     participant.away = True
             targets = [clients.get(item.client_id) for item in record.participants.values()]
-            initiator = clients.get(record.initiator_client_id)
-            session_state = record.public()
+            # The paused roster snapshot must follow previously queued updates.
+            self._queue_initiator_notice_locked(record, clients, {
+                "type": "record_session", "session": record.public(), "role": "initiator",
+            })
         notice = {"type": "record_stream_stopped", "session": record.id, "reason": reason}
         for client in targets:
             if client is not None:
                 self._push_notice(client, notice)
-        # 发起端也要知道「画面停了但记录还在」，面板据此显示「暂离/等待重连」。
-        if initiator is not None:
-            self._push_notice(initiator, {"type": "record_session", "session": session_state, "role": "initiator"})
         log.info("MIRROR_RECORD_STREAM_STOPPED device=%s session=%s reason=%s", device_id, record.id, reason)
 
     def reset(self) -> None:
         """仅供测试/排查：清空所有内存态记录会话。"""
         with self._lock:
             self._sessions.clear()
+            self._pending_bytes = 0
 
 
 record_registry = MirrorRecordRegistry()

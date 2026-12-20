@@ -23,6 +23,7 @@ FIELDS = {
     "show_version": ("login", "显示版本号", "Show version", None),
     "SCRCPY_BITRATE_MODE": ("encoder", "码率模式", "Bitrate mode", ["auto", "cbr", "vbr"]),
     "SG_AUTO_UPLINK_MBPS": ("encoder", "自动档每台设备上行预算 (Mbps)", "Auto uplink budget per device (Mbps)", (0.5, 1000)),
+    "SG_AUTO_RATE_POLICY": ("encoder", "自动档反馈策略（共享 / 控制者优先）", "Auto feedback (shared / controller first)", ["shared", "controller_first"]),
     "max_mbps": ("encoder", "码率上限 (Mbps)", "Bitrate ceiling (Mbps)", (0.1, 10)),
     "SCRCPY_I_FRAME_INTERVAL": ("encoder", "关键帧间隔 (秒)", "Keyframe interval (s)", (1, 60)),
     "SCRCPY_LOW_LATENCY_ENCODER_HINTS": ("encoder", "低延迟提示", "Low latency hints", None),
@@ -58,6 +59,15 @@ _inherited = {}
 _sources = {}
 shadowed = []
 _live = {}
+
+
+def environment_value(name):
+    """Resolve the scoped Compose override without erasing a service env_file value."""
+    if name == "SG_AUTO_UPLINK_MBPS":
+        tagged = os.getenv("SCRCPYGATE_COMPOSE_AUTO_UPLINK_MBPS", "")
+        if tagged.startswith("set:"):
+            return tagged[4:].strip()
+    return os.getenv(name, "").strip()
 
 
 def _read_yaml(path):
@@ -108,7 +118,7 @@ def load_defaults():
     inherited.update(configured)
     sources.update(dict.fromkeys(configured, "yaml"))
     for name in FIELDS:
-        if name in DEFAULTS and os.getenv(name, "").strip():
+        if name in DEFAULTS and environment_value(name):
             inherited.pop(name, None)
             sources[name] = "env"
     validate(configured, inherited=inherited)
@@ -133,16 +143,16 @@ def _fallback(name, inherited=None):
     if name in defaults:
         return defaults[name]
     default = BASE[name]
-    raw = os.getenv(name) if name in DEFAULTS else None
-    if raw is None or not raw.strip():
+    raw = environment_value(name) if name in DEFAULTS else ""
+    if not raw:
         return default
     if isinstance(default, bool):
-        return env_bool(name, default)
+        return env_bool(name, default, environ={name: raw})
     if isinstance(default, str):
-        value = raw.strip().lower() if name == "SCRCPY_BITRATE_MODE" else raw.strip().upper()
-        return value if value in FIELDS[name][3] else default
+        # Enum values retain their declared casing (vbr, controller_first, INFO).
+        return next((v for v in FIELDS[name][3] if v.casefold() == raw.casefold()), default)
     read = env_float if isinstance(default, float) else env_int
-    value = read(name, default)
+    value = read(name, default, environ={name: raw})
     minimum, maximum = FIELDS[name][3]
     if name in {"LOG_MAX_BYTES", "LOG_BACKUP_COUNT", "VIEWER_WATCH_RETENTION_DAYS", "ADB_HEARTBEAT_CONCURRENCY"}:
         value = min(maximum, value)
@@ -209,7 +219,7 @@ def describe(raw, device_id):
         if device_id and group != "encoder":
             continue
         default = _fallback(name)
-        source = _sources.get(name, "env" if name in DEFAULTS and os.getenv(name, "").strip() else "default")
+        source = _sources.get(name, "env" if name in DEFAULTS and environment_value(name) else "default")
         if device_id:
             default = get(name, default)
             source = "global"

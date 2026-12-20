@@ -86,9 +86,17 @@ a traffic shaper or an Internet speed test.
 Auto uses the optional modified scrcpy servers documented in THIRD_PARTY.md.
 The shared encoder responds to viewer count, measured compressed output,
 WebSocket round-trip delay, queue pressure and browser WebRTC packet loss.
-A slow viewer can reduce quality for everyone on the same device. Recovery
-is gradual. No playback buffering, resolution or frame-rate changes are
+Viewers that do not answer probes still count toward the shared budget and
+queue checks. A lone missed reply does not reduce quality when another
+viewer has fresh, healthy feedback. Measured congestion still applies and
+recovery is gradual. No playback buffering, resolution or frame-rate changes are
 requested. Some hardware encoders may ignore runtime bitrate requests.
+
+By default (`SG_AUTO_RATE_POLICY=shared`), a viewer with sustained high RTT
+or reported WebRTC loss can lower the shared target. With `controller_first`,
+a uniquely bound, probe-capable controller's feedback takes precedence over
+spectators' network reports. All viewers still count toward the budget and
+server queue/drop checks. See [configuration and rollback](docs/deployment/configuration.md#automatic-bitrate-feedback).
 Select a fixed network preset or follow the quality target to return to
 the official scrcpy server on the next stream.
 

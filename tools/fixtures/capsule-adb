@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Local, synthetic Android/scrcpy fixture; all sockets are loopback-only."""
+import concurrent.futures
+import itertools
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import struct
+import sys
+import threading
+
+ROOT = Path(os.environ["SG_SMOKE_FIXTURES"]).resolve()
+SERIALS = ("sg-test-a", "sg-test-b", "sg-test-c")
+LOG = ROOT / "events.jsonl"
+
+
+def event(kind, **extra):
+    with LOG.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"event": kind, **extra}, separators=(",", ":")) + "\n")
+
+
+def forward_path(address):
+    if address not in SERIALS:
+        raise ValueError("unexpected fixture device")
+    return ROOT / (address + ".port")
+
+
+def getstate(address):
+    return "device" if address in SERIALS else "offline"
+
+
+def clip_frames():
+    source = (ROOT / "clip.h264").read_bytes()
+    starts = list(re.finditer(b"\x00\x00(?:\x00)?\x01", source))
+    nals = [(source[m.end()] & 31, source[m.start():ends[i]]) for ends in
+            [[x.start() for x in starts[1:]] + [len(source)]] for i, m in enumerate(starts)]
+    pictures = []
+    picture = []
+    for kind, segment in nals:
+        if kind == 9 and picture:
+            pictures.append(picture)
+            picture = []
+        picture.append((kind, segment))
+    if picture:
+        pictures.append(picture)
+    for picture in pictures:
+        if not any(1 <= kind <= 5 for kind, _ in picture):
+            continue
+        config = b"".join(s for kind, s in picture if kind in (7, 8))
+        frame = b"".join(s for kind, s in picture if kind not in (7, 8))
+        yield (any(kind == 5 for kind, _ in picture), config, frame)
+
+
+def packet(flags, data):
+    return struct.pack(">QI", flags, len(data)) + data
+
+
+def shell_server(address, cmd):
+    path = forward_path(address)
+    port = int(path.read_text())
+    stop = threading.Event()
+    # Close the fake process cleanly when the normal ADB shell client is stopped.
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    mode = 62 if "Server 5.1 " in cmd else 63
+    frames = list(clip_frames())
+    if not frames or not frames[0][0] or not frames[0][1]:
+        raise RuntimeError("expected keyframe and parameter sets at start of H.264 fixture")
+    event("shell_enter", address=address, pid=os.getpid(), port=port)
+    fps = re.search(r"\bmax_fps=(\d+)", cmd)
+    frame_period = 1 / min(10, int(fps[1]) or 10) if fps else 0.1
+    try:
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(("127.0.0.1", port))
+            listener.listen(2)
+            listener.settimeout(0.2)
+
+            def accept():
+                while not stop.is_set():
+                    try:
+                        conn, _ = listener.accept()
+                        conn.settimeout(0.25)
+                        return conn
+                    except TimeoutError:
+                        continue
+                raise ConnectionAbortedError("stopped")
+
+            print(f"INFO: serving fake Android {address}", flush=True)
+            with accept() as video:
+                video.sendall(b"\x00")
+                with accept() as control:
+                    def read_control():
+                        while not stop.is_set():
+                            try:
+                                data = control.recv(4096)
+                                if not data:
+                                    break
+                                event("control", address=address, payload=data.hex())
+                            except TimeoutError:
+                                continue
+                            except OSError:
+                                break
+                        stop.set()
+
+                    with concurrent.futures.ThreadPoolExecutor(1) as readers:
+                        readers.submit(read_control)
+                        try:
+                            for i, (key, config, nal) in enumerate(itertools.cycle(frames)):
+                                if stop.is_set():
+                                    break
+                                stamp = round(i * frame_period * 1_000_000)
+                                if config:
+                                    video.sendall(packet(1 << mode, config))
+                                video.sendall(packet(stamp | ((1 << (mode - 1)) if key else 0), nal))
+                                stop.wait(frame_period)
+                        finally:
+                            stop.set()
+    except OSError:
+        if not stop.is_set():
+            event("shell_socket_end", address=address)
+    finally:
+        event("shell_exit", address=address, pid=os.getpid())
+    return 0
+
+
+def main():
+    args = sys.argv[1:]
+    address = ""
+    if args[:1] == ["-s"]:
+        address, args = args[1], args[2:]
+    if not args:
+        return 1
+    if args[0] == "get-state":
+        event("get_state", address=address)
+        print(getstate(address))
+    elif args[0] == "devices":
+        print("List of devices attached")
+        for target in SERIALS:
+            print(f"{target}\tdevice")
+    elif args[0] == "push":
+        event("push", address=address)
+        print("fixture transferred")
+    elif args[0] == "forward":
+        if args[1] == "--list":
+            for target in SERIALS:
+                path = forward_path(target)
+                if path.exists():
+                    print(target, "tcp:" + path.read_text(), "localabstract:scrcpy")
+        else:
+            path = forward_path(address)
+            if args[1] == "--remove":
+                path.unlink(missing_ok=True)
+                event("forward_remove", address=address, port=int(args[2].removeprefix("tcp:")))
+            elif args[1].startswith("tcp:"):
+                port = int(args[1][4:])
+                path.write_text(str(port))
+                event("forward_set", address=address, port=port)
+            else:
+                return 1
+    elif args[0] == "shell":
+        cmd = " ".join(args[1:])
+        if cmd.startswith("CLASSPATH=/data/local/tmp/scrcpy-server.jar ") and "com.genymobile.scrcpy.Server" in cmd:
+            return shell_server(address, cmd)
+        if "dumpsys display" in cmd:
+            print("mCurrentOrientation=0")
+        elif "getprop" in cmd:
+            print("scrcpygate/local-fixture")
+        elif "dumpsys window" in cmd:
+            print("mCurrentFocus=null")
+        else:
+            event("unused_shell", address=address, command=cmd)
+    else:
+        event("unsupported", argv=args)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

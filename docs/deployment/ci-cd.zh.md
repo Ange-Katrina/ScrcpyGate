@@ -42,8 +42,9 @@
 真实设备投屏和实际 ALAS 服务联调仍需独立验证。
 
 镜像随附 `/app/LICENSE`、`/app/THIRD_PARTY.md` 和第三方组件声明，两种架构的
-启动检查都会验证这些文件。`tools/release_manifest.py` 记录应用与部署输入，
-包含两份 Compose 文件和许可证文档；它与 CI 生成的镜像 SPDX SBOM 分工不同。
+启动检查都会验证这些文件。`tools/release_manifest.py` 从干净的 checkout 记录
+Git 已跟踪的应用与部署输入，包括 Compose 配置、LAN 构建与预检文件以及许可证文档。
+它不会记录被 Git 忽略的本地文件，与 CI 生成的镜像 SPDX SBOM 分工不同。
 
 ## 首次配置 GitHub
 
@@ -172,7 +173,11 @@ sh tools/deploy_release.sh \
   --compose-dir /path/to/deployment
 ```
 
-该脚本使用 `compose.yaml`，存在上一版镜像时才能自动回滚。宿主网络模式需要在
+标准部署优先使用上文的 `sh ./deploy.sh --update --image <镜像摘要引用>`，它会在升级前备份数据。这里的简化脚本**不备份数据库，也不回退数据库迁移**，请先备份。它要求目标 Compose 项目和服务恰有一个正在运行的实例；名称不同请传 `--project` 和 `--service`，本机 HTTP 端口不是 5000 时请传 `--health-url`。不要并发运行其他部署命令。
+
+脚本先确认目标镜像，再更新配置。已发布的可变标签会重新拉取，已有 digest 可直接复用。它同时核对实际容器的镜像 ID、Docker 健康状态（如已配置）及 HTTP 200。失败时用指向**原镜像 ID** 的本地标签回滚，即使原发布标签已移动也不会回到新镜像。退出码 2 表示已验证回滚镜像及健康状态；3 表示无法确认，需要检查服务，必要时恢复配套数据备份。`--dry-run` 只显示计划，不访问 Docker，也不验证镜像可用性。
+
+宿主网络模式需要在
 服务器 `.env` 中设置 `SCRCPYGATE_IMAGE`，再显式选择配置文件：
 
 ```sh

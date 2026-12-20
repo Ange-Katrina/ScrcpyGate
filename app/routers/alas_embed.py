@@ -301,16 +301,14 @@ async def _forward_proxy_response(
 @router.api_route("/alas/embed/proxy/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
 async def alas_embed_proxy(request: Request, path: str = ""):
     """执行 ALAS HTTP 代理权限检查并转发到 Runtime。"""
-    gateway_context = _gateway_request_context(request)
-    if security.is_alas_origin_request(request) and not gateway_context:
+    is_gateway = security.is_alas_origin_request(request)
+    if alas_gateway.enabled() and not is_gateway:
+        # The workbench shell issues a gateway ticket. As with the WebSocket
+        # route, never serve upstream content on the primary origin in this mode.
+        raise HTTPException(status_code=404, detail="Not Found")
+    gateway_context = await asyncio.to_thread(_gateway_request_context, request) if is_gateway else None
+    if is_gateway and not gateway_context:
         raise HTTPException(status_code=401, detail=i18n.translate("server.security.login_required"))
-    if not gateway_context and alas_gateway.enabled():
-        # gateway 模式下主站 origin 不再是合法代理入口：阻断被诱导的顶层导航/跨站请求
-        # 把上游 JS 带回主站 origin 执行（同站子域/端口场景下 SameSite=strict 无法兜底）。
-        fetch_dest = request.headers.get("sec-fetch-dest", "").strip().lower()
-        fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
-        if fetch_dest != "iframe" or fetch_site != "same-origin":
-            raise HTTPException(status_code=404, detail="Not Found")
     body = b""
     parsed_body = None
     if request.method.upper() not in embed_policy.SAFE_METHODS:
@@ -437,10 +435,11 @@ async def alas_embed_websocket(websocket: WebSocket, path: str = ""):
         )
         await websocket.close(code=4403)
         return
-    gateway_context = _gateway_websocket_context(websocket)
-    if security.is_alas_origin_request(websocket):
-        if security.normalize_origin(websocket.headers.get("origin", "")) != alas_gateway.configured_origin():
-            gateway_context = None
+    is_gateway = security.is_alas_origin_request(websocket)
+    gateway_context = None
+    if is_gateway:
+        if security.normalize_origin(websocket.headers.get("origin", "")) == alas_gateway.configured_origin():
+            gateway_context = await asyncio.to_thread(_gateway_websocket_context, websocket)
         if not gateway_context:
             log_alas_websocket_close(connection_id, None, "authentication_required", 1008)
             await websocket.close(code=1008)

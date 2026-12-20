@@ -50,12 +50,32 @@ class WireTests(unittest.TestCase):
                 return scrcpy.Scrcpy._build_server_command(SimpleNamespace(**(opts | overrides)))
 
         self.assertIn('i-frame-interval:float=0.5,frame-rate=30,priority=0,latency=1 ', command())
+        rtc = SimpleNamespace(scid="00001234", jar="/data/local/tmp/test.jar")
+        self.assertIn("max_fps=31", command(rtc=rtc))
+        self.assertIn("max_fps=30", command())
+        self.assertIn("max_fps=30", command(rtc=rtc, target='other'))
         for args in [dict(target=''), dict(target='*'), dict(_adb_target='other'), dict(version='3.1'),
                      dict(encoder_name=''), dict(encoder_name='another.encoder'), dict(max_fps=1),
                      dict(max_fps=60), dict(stream_mode='protocol'), dict(frame_interval=2)]:
             with self.subTest(args=args):
                 self.assertNotIn('frame-rate=', command(**args))
                 self.assertNotIn('interval:float', command(**args))
+
+    def test_mode_metadata_matches_receiver(self):
+        opts = dict(frame_interval=1, bitrate_mode="", low_latency=True, server_log_level="INFO",
+                    video_bit_rate=3500000, encoder_name="", max_size=1280, max_fps=30)
+        for version in ("3.1", "5.1"):
+            for mode in ("protocol", "raw", "legacy"):
+                with self.subTest(version=version, mode=mode), patch.object(scrcpy, "SCRCPY_SERVER_VERSION", version):
+                    cmd = scrcpy.Scrcpy._build_server_command(SimpleNamespace(**opts, stream_mode=mode))
+                    flags = {item.split("=", 1)[0]: item.split("=", 1)[1]
+                             for item in cmd.split() if item.startswith("send_")}
+                    if mode == "protocol":
+                        self.assertEqual(flags, {})
+                    else:
+                        stream_meta = "send_stream_meta" if version == "5.1" else "send_codec_meta"
+                        self.assertEqual(flags, {"send_device_meta": "false", stream_meta: "false",
+                                                 "send_frame_meta": "true" if mode == "raw" else "false"})
 
     def test_command(self):
         opts = SimpleNamespace(frame_interval=1, bitrate_mode='', low_latency=True, server_log_level='INFO',

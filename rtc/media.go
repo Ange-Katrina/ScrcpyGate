@@ -8,13 +8,18 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/pion/rtp"
 	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v4"
 )
 
-const maxFrame = 8 << 20
+const (
+	maxFrame      = 8 << 20
+	rtpPayloadMTU = 1150
+	maxSwapAge    = 8 * time.Millisecond
+)
 
 type frame struct {
 	Data      []byte
@@ -32,17 +37,6 @@ func splitSet(value string) map[string]bool {
 	return out
 }
 
-func nals(data []byte) [][]byte {
-	var out [][]byte
-	for _, v := range bytes.Split(data, []byte{0, 0, 1}) {
-		v = bytes.TrimRight(v, "\x00")
-		if len(v) > 0 {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
 type configState struct {
 	sps, pps []byte
 	active   bool
@@ -54,7 +48,12 @@ func (c *configState) prepare(data []byte) ([]byte, bool) {
 	var sps, pps []byte
 	var picture byte
 	invalidate := func() ([]byte, bool) { *c = configState{}; return nil, false }
-	for _, n := range nals(data) {
+	// Inspect NAL views directly; do not allocate per-picture slice tables.
+	for n := range bytes.SplitSeq(data, []byte{0, 0, 1}) {
+		n = bytes.TrimRight(n, "\x00")
+		if len(n) == 0 {
+			continue
+		}
 		if n[0]&0x80 != 0 {
 			return invalidate()
 		}
@@ -120,11 +119,13 @@ func (c *configState) capability() webrtc.RTPCodecCapability {
 		SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=" + profile}
 }
 
-// Assemble only the current access unit. There is no timed reorder buffer or
-// playout queue. After a hole, wait for a complete independently decodable IDR.
+// Assemble only the current access unit. One-packet lookahead can repair a
+// local 1,3,2 swap; unrepaired holes still require a fresh independent IDR.
 type assembler struct {
 	data                  []byte
 	dep                   codecs.H264Packet
+	ahead                 *rtp.Packet
+	aheadAt               time.Time
 	prev                  uint16
 	timestamp             uint32
 	seen, partial, broken bool
@@ -179,11 +180,49 @@ func (a *assembler) accept(payload []byte) bool {
 	if err != nil || len(a.data)+len(b) > maxFrame {
 		return false
 	}
-	a.data = append(a.data, b...)
+	// Pion returns owned Annex B data (zero-allocation mode is off).
+	// Keep that allocation for a single-slice frame instead of copying it.
+	if len(a.data) == 0 {
+		a.data = b
+	} else {
+		a.data = append(a.data, b...)
+	}
 	return true
 }
 
 func (a *assembler) push(p *rtp.Packet) *frame {
+	if h := a.ahead; h != nil {
+		if p.SequenceNumber == h.SequenceNumber || int16(p.SequenceNumber-a.prev) <= 0 {
+			return nil // Duplicate/late packet cannot fill the single missing slot.
+		}
+		a.ahead = nil
+		if p.SequenceNumber == a.prev+1 && p.Timestamp == h.Timestamp && !p.Marker &&
+			time.Since(a.aheadAt) <= maxSwapAge {
+			a.pushOrdered(p) // Not the marker: cannot produce a picture here.
+			return a.pushOrdered(h)
+		}
+		// h skipped a fragment in its picture. Committing the hole
+		// discards that picture; do not delay the incoming one.
+		a.pushOrdered(h)
+	}
+	if a.seen && !a.broken && p.SequenceNumber == a.prev+2 && len(p.Payload) <= rtpPayloadMTU {
+		inPicture := a.partial && p.Timestamp == a.timestamp
+		// After the previous marker, a non-start FU-A with a new timestamp
+		// cannot begin an access unit on its own. Its start may have arrived
+		// one packet late. Do not hold a usable first NAL or a complete IDR.
+		leadingFU := !a.partial && p.Timestamp != a.timestamp &&
+			len(p.Payload) >= 3 && p.Payload[0]&0x9f == 28 && p.Payload[1]&0x80 == 0
+		if inPicture || leadingFU {
+			// TrackRemote.ReadRTP provides a distinct packet for each read.
+			// Only wait for the matching picture, never a later frame.
+			a.ahead, a.aheadAt = p, time.Now()
+			return nil
+		}
+	}
+	return a.pushOrdered(p)
+}
+
+func (a *assembler) pushOrdered(p *rtp.Packet) *frame {
 	// Late retransmissions cannot repair an already discarded access unit.
 	// Ignore them without breaking the new chain, including across wraparound.
 	if a.seen && int16(p.SequenceNumber-a.prev) <= 0 {
@@ -237,7 +276,6 @@ type mailbox struct {
 	mu      sync.Mutex
 	queue   chan *frame
 	waiting bool
-	Drops   uint64
 }
 
 func newMailbox() *mailbox { return &mailbox{queue: make(chan *frame, 1), waiting: true} }
@@ -253,7 +291,6 @@ func (m *mailbox) put(f *frame) {
 		return
 	default:
 	}
-	m.Drops++
 	// Keep the one decodable picture already queued. Never forward deltas
 	// whose reference was dropped. A newer IDR can replace it immediately.
 	if !f.Key {
@@ -271,18 +308,19 @@ func (m *mailbox) put(f *frame) {
 func (m *mailbox) needKey() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.waiting {
-		return
-	}
-	m.waiting = true
 	select {
 	case f := <-m.queue:
 		if f.Key {
+			// The pending IDR is decodable, but cannot replace a delta
+			// lost after it. Only put of a new IDR can reopen that gate.
 			m.queue <- f
-			m.waiting = false
+			return
 		}
 	default:
 	}
+	// No queued IDR. Discard a pending delta even if overflow already
+	// closed the gate: feedback invalidates its previous references.
+	m.waiting = true
 }
 
 type packetWriter struct {
@@ -294,7 +332,7 @@ func (w *packetWriter) write(track *webrtc.TrackLocalStaticRTP, f *frame) error 
 	if w.seq == nil {
 		w.seq = rtp.NewRandomSequencer()
 	}
-	parts := w.pay.Payload(1150, f.Data)
+	parts := w.pay.Payload(rtpPayloadMTU, f.Data)
 	for i, p := range parts {
 		if err := track.WriteRTP(&rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: w.seq.NextSequenceNumber(), Timestamp: f.Timestamp, Marker: i == len(parts)-1}, Payload: p}); err != nil {
 			return err
