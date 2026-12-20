@@ -16,7 +16,7 @@ from app import runtime_settings as rt
 
 log = logging.getLogger("webscrcpy.scrcpy")
 
-SCRCPY_SERVER_VERSION = _read_env_str("SCRCPY_SERVER_VERSION", "3.1", empty_is_default=True)
+SCRCPY_SERVER_VERSION = _read_env_str("SCRCPY_SERVER_VERSION", DEFAULTS["SCRCPY_SERVER_VERSION"], empty_is_default=True)
 if SCRCPY_SERVER_VERSION not in ("3.1", "5.1"):
     raise ValueError("Unsupported SCRCPY_SERVER_VERSION")
 SERVER_FILES = {"3.1": "scrcpy-server", "5.1": "scrcpy-server-v5.1"}

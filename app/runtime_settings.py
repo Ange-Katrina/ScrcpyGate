@@ -10,6 +10,13 @@ from .config import env_bool, env_int, env_float
 from .config_defaults import DEFAULTS
 
 KEY = "runtime_options_v1"
+# Each admin page edits its own part of the existing runtime snapshot.
+PAGE_GROUPS = {
+    "quality": ("encoder", "transport", "adb"),
+    "security": ("sessions",),
+    "site": ("login",),
+    "logs": ("logs",),
+}
 # group, Chinese label, English label, choices or inclusive numeric bounds
 FIELDS = {
     "REMEMBER_ENABLED": ("sessions", "允许保持登录", "Allow persistent login", None),
@@ -38,6 +45,8 @@ FIELDS = {
     "ADB_HEARTBEAT_CONCURRENCY": ("adb", "并发检测数", "Concurrent checks", (1, 32)),
     "ADB_ROTATION_RESTART_FALLBACK": ("adb", "转屏重启兼容模式", "Rotation restart fallback", None),
     "ADB_ROTATION_POLL_INTERVAL": ("adb", "转屏轮询 (秒，0 关闭)", "Rotation poll (s, 0 disables)", (0, 60)),
+    "SG_RTC_ENABLED": ("transport", "WebRTC 全局开关", "WebRTC master switch", None),
+    "SCRCPY_SERVER_VERSION": ("transport", "普通投屏的 scrcpy 版本", "scrcpy version for standard streams", ["3.1", "5.1"]),
     "VIDEO_QUEUE_MAXSIZE": ("transport", "队列容量 (项)", "Queue capacity", (8, 256)),
     "VIDEO_QUEUE_SOFT_LIMIT": ("transport", "软限制 (项，0 跟随容量)", "Soft limit (0 uses capacity)", (0, 255)),
     "VIDEO_QUEUE_MAX_BYTES": ("transport", "队列字节上限", "Queue byte limit", (262144, 67108864)),
@@ -138,6 +147,10 @@ def get(name, fallback):
     return _live.get(name, fallback)
 
 
+def webrtc_enabled():
+    return get("SG_RTC_ENABLED", _fallback("SG_RTC_ENABLED"))
+
+
 def _fallback(name, inherited=None):
     defaults = _inherited if inherited is None else inherited
     if name in defaults:
@@ -216,16 +229,42 @@ def revision(raw):
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def describe(raw, device_id, address=None):
-    values = decode(raw, bool(device_id))
+def page_fields(area, device=False):
+    if area not in PAGE_GROUPS or (device and area != "quality"):
+        raise ValueError("Invalid settings area")
+    groups = ("encoder",) if device else PAGE_GROUPS[area]
+    names = {name for name, spec in FIELDS.items() if spec[0] in groups}
+    if device:
+        names.add("webrtc")
+    return names
+
+
+def page_snapshot(values, names, area, device_id):
+    # Bind a draft to its page and device, even if both have empty overrides.
+    # An edit on another page does not invalidate this page's draft.
+    selected = {key: value for key, value in values.items() if key in names}
+    return selected, revision(json.dumps([area, device_id, selected], sort_keys=True))
+
+
+def describe(raw, device_id, address=None, *, area=""):
+    from .rtc_bridge import RTCBridge
+
+    values = decode(raw, bool(device_id), strict=bool(area))
+    if area:
+        names = page_fields(area, bool(device_id))
+        values, version = page_snapshot(values, names, area, device_id)
+    else:
+        version = revision(raw)
     fields = []
     if device_id:
-        from .rtc_bridge import RTCBridge
         target = address or device_id
         fields.append(dict(name="webrtc", group="encoder", kind="bool", rule=None,
                            zh="WebRTC 视频（5.1 · raw）", en="WebRTC video (5.1 · raw)",
-                           default=RTCBridge.allowed(target), source="env" if os.getenv("SG_RTC_TARGET") else "default"))
+                           default=RTCBridge.device_enabled(target), global_enabled=webrtc_enabled(),
+                           source="env" if os.getenv("SG_RTC_TARGET") else "default"))
     for name, (group, zh, en, rule) in FIELDS.items():
+        if area and name not in names:
+            continue
         if device_id and group != "encoder":
             continue
         default = _fallback(name)
@@ -239,8 +278,13 @@ def describe(raw, device_id, address=None):
         fields.append(dict(name=name, group=group, zh=zh, en=en, default=default, source=source,
                            kind=type(BASE[name]).__name__, rule=rule))
     from .deployment import diagnostics
-    return dict(fields=fields, values=values, revision=revision(raw),
-                diagnostics=diagnostics() if not device_id else [])
+    result = dict(fields=fields, values=values, revision=version,
+                  diagnostics=diagnostics() if not device_id and area in ("", "site") else [])
+    if not device_id and area == "quality":
+        result["rtc_helpers_available"] = RTCBridge.helpers_available()
+    if area:
+        result["area"] = area
+    return result
 
 
 def install(values):

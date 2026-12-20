@@ -67,6 +67,8 @@ _DASHBOARD_ACTION_LABELS = {
     "video_preferences": "更新画质偏好",
     "video_preference_save": "保存画质偏好",
     "video_settings": "保存画质与传输设置",
+    "video_runtime_update": "保存投屏运行设置",
+    "runtime_settings_update": "保存系统运行设置",
     "video_restart": "重启视频传输",
     "video_preset_create": "创建画质预设",
     "video_preset_update": "更新画质预设",

@@ -13,6 +13,7 @@ import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
+from . import runtime_settings as rt
 from .config import env_str
 
 log = logging.getLogger("webscrcpy.rtc")
@@ -119,7 +120,9 @@ class RTCSetupError(ConnectionError):
 
 class RTCBridge:
     @staticmethod
-    def allowed(target, override=None):
+    def device_enabled(target, override=None):
+        # Preserve the device preference while the master switch is off. Only
+        # the original deployment opt-in can enable a target by inheritance.
         allow = os.environ.get("SG_RTC_TARGET", "").strip()
         if not target or target == "*" or (allow and target != allow):
             return False
@@ -128,17 +131,27 @@ class RTCBridge:
         return bool(allow and env_str("SCRCPY_SERVER_VERSION", "3.1") == "5.1")
 
     @classmethod
+    def allowed(cls, target, override=None):
+        return rt.webrtc_enabled() and cls.device_enabled(target, override)
+
+    @staticmethod
+    def _helper_paths():
+        return (Path(os.environ.get("SG_RTC_BRIDGE") or "bin/sg-bridge"),
+                Path(os.environ.get("SG_RTC_AGENT") or "bin/sg-android"))
+
+    @classmethod
+    def helpers_available(cls):
+        return all(path.is_file() for path in cls._helper_paths())
+
+    @classmethod
     def configured(cls, target, override=None):
-        return bool(cls.allowed(target, override)
-                    and Path(os.environ.get("SG_RTC_BRIDGE") or "bin/sg-bridge").is_file()
-                    and Path(os.environ.get("SG_RTC_AGENT") or "bin/sg-android").is_file())
+        return cls.allowed(target, override) and cls.helpers_available()
 
     @classmethod
     def select(cls, adb_path, target, version, mode, *, override=None):
         if version != "5.1" or mode != "raw" or not cls.allowed(target, override):
             return None
-        host = Path(os.environ.get("SG_RTC_BRIDGE") or "bin/sg-bridge")
-        agent = Path(os.environ.get("SG_RTC_AGENT") or "bin/sg-android")
+        host, agent = cls._helper_paths()
         if not host.is_file() or not agent.is_file():
             log.warning("RTC_HELPER_UNAVAILABLE using standard transport")
             return None

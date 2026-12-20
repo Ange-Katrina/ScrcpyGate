@@ -1313,250 +1313,29 @@
       });
 
       /* ---------- 分段切换与诊断折叠 ---------- */
-      /* 运行参数与画质预设分开保存。只提交用户明确覆盖的字段。 */
-      var runtimeScope='', runtimeConfig=null, runtimeDirty=false;
-      var runtimeGroup=new URLSearchParams(location.search).get('group') || 'encoder';
-      function syncDraftNote(){
-        var note=$('quality-draft-note');
-        var inRuntime=!$('seg-panel-runtime').hidden;
-        note.hidden=!(inRuntime ? qualityDirty : runtimeDirty);
-        if(!note.hidden)note.textContent=inRuntime
-          ? runtimeText('画质或策略有未保存的修改，请在对应页签保存。','Save pending quality or policy edits in their tab.')
-          : runtimeText('运行设置有未保存的修改，请在「运行设置」中保存。','Save pending runtime changes separately in Runtime settings.');
-        $('seg-runtime').classList.toggle('has-draft',!!runtimeDirty);
+      function syncDraftNote() {
+        var note = $('quality-draft-note');
+        var runtimeDirty = window.ScrcpyGateRuntimeSettings.isDirty();
+        var inRuntime = !$('seg-panel-runtime').hidden;
+        note.hidden = !(inRuntime ? qualityDirty : runtimeDirty);
+        if (!note.hidden) note.textContent = inRuntime
+          ? tr('画质或策略有未保存的修改，请在对应页签保存。')
+          : tr('运行设置有未保存的修改，请在「运行设置」中保存。');
+        $('seg-runtime').classList.toggle('has-draft', runtimeDirty);
       }
-      window.addEventListener('beforeunload',function(event){
-        if(!qualityDirty&&!runtimeDirty)return;
+      $('runtime-form').addEventListener('runtimedirty', syncDraftNote);
+      window.addEventListener('beforeunload', function (event) {
+        if (!qualityDirty) return;
         event.preventDefault();
-        event.returnValue='';
+        event.returnValue = '';
       });
-      var runtimeUrl='/api/admin/video/runtime';
-      function runtimeText(zh,en){ return document.documentElement.lang.indexOf('en')===0?en:zh; }
-      function runtimeBusy(busy){
-        $('runtime-inputs').disabled=busy||!runtimeConfig;
-        $('runtime-scope').disabled=busy;
-        $('runtime-refresh').disabled=busy;
-        $('runtime-save').disabled=busy||!runtimeDirty;
-      }
-      function runtimeChanged(){
-        var count=$('runtime-fields').querySelectorAll('.runtime-row.is-changed').length;
-        runtimeDirty=count>0;
-        $('runtime-save').disabled=!runtimeDirty;
-        $('runtime-message').textContent=count ? count+runtimeText(' 项待保存',' unsaved') : '';
-        $('runtime-groups').querySelectorAll('button').forEach(function(button){
-          var section=$('runtime-section-'+button.dataset.group);
-          button.classList.toggle('has-draft',!!section.querySelector('.is-changed'));
-        });
-        syncDraftNote();
-      }
-      function filterRuntime(){
-        var query=$('runtime-search').value.trim().toLowerCase();
-        var visible=0;
-        $('runtime-fields').querySelectorAll('section').forEach(function(section){
-          var matches=0;
-          section.querySelectorAll('.runtime-row').forEach(function(row){
-            row.hidden=!!query && !row.dataset.search.includes(query);
-            if(!row.hidden)matches++;
-          });
-          section.hidden=query ? !matches : section.dataset.group!==runtimeGroup;
-          if(!section.hidden)visible+=matches;
-        });
-        $('runtime-groups').querySelectorAll('button').forEach(function(button){
-          button.setAttribute('aria-pressed',String(!query && button.dataset.group===runtimeGroup));
-        });
-        $('runtime-group').value=query?'':runtimeGroup;
-        $('runtime-empty').hidden=visible>0;
-      }
-      function selectRuntimeGroup(group){
-        runtimeGroup=group;
-        $('runtime-search').value='';
-        filterRuntime();
-      }
-      function revealRuntimeField(input){
-        var section=input.closest('.runtime-section');
-        if(!section)return;
-        selectRuntimeGroup(section.dataset.group);
-        input.focus();
-      }
-      $('runtime-group').onchange=function(){selectRuntimeGroup(this.value);};
-      $('runtime-search').oninput=filterRuntime;
-      $('runtime-search').onkeydown=function(event){if(event.key==='Enter')event.preventDefault();};
-      // Only reveal the first invalid field, even when several groups have errors.
-      $('runtime-form').addEventListener('invalid',function(event){
-        if(event.target===$('runtime-inputs').querySelector('.runtime-row :invalid'))revealRuntimeField(event.target);
-      },true);
-      function renderRuntime(data){
-        runtimeConfig=data;
-        runtimeDirty=false;
-        var root=$('runtime-fields');
-        root.replaceChildren();
-        var nav=$('runtime-groups'), picker=$('runtime-group');
-        nav.replaceChildren();
-        picker.replaceChildren(new Option(runtimeText('搜索结果','Search results'),''));
-        picker.options[0].disabled=true;
-        $('runtime-diagnostics').replaceChildren();
-        syncDraftNote();
-        if(data.diagnostics && data.diagnostics.length){
-          var info=document.createElement('details');
-          info.className='panel admin-disclosure runtime-diagnostics';
-          var summary=document.createElement('summary');
-          summary.textContent=runtimeText('部署诊断 · 只读','Deployment diagnostics · Read only');
-          var diagnostics=document.createElement('div');
-          info.append(summary,diagnostics);
-          var context = window.isSecureContext && window.crypto && window.crypto.subtle;
-          var contextLine = document.createElement('p');
-          contextLine.textContent = context ? runtimeText('当前浏览器支持本机验证','Browser verification available')
-            : runtimeText('当前浏览器无法验证，请使用 HTTPS 或 localhost','Verification requires HTTPS or localhost');
-          diagnostics.appendChild(contextLine);
-          data.diagnostics.forEach(function(pair){
-            var line=document.createElement('p');
-            line.textContent=pair.join(' · ');
-            diagnostics.appendChild(line);
-          });
-          $('runtime-diagnostics').appendChild(info);
-        }
-        var labels={
-          transport:['传输与连接','Transport and connections','队列和并发限制用于新连接。软限制须小于容量。','Queue and connection limits apply to new connections. Keep the soft limit below capacity.'],
-          logs:['日志与记录','Logs and history','应用日志立即生效。保留天数在下次清理时生效。','Application logging changes now. Retention applies on the next cleanup.'],
-          encoder:['视频编码','Video encoder','下次投屏生效，设备上限仍受全局和硬件限制。','Next stream. Global and hardware limits still apply.'],
-          sessions:['登录与会话','Login sessions','有效期和数量上限用于新登录。已有会话保留原到期时间，续期受最长时限约束。','New logins use these limits. Renewal respects the original absolute deadline.'],
-          adb:['ADB 与设备探测','ADB and discovery','下次检测生效。转屏兼容模式需要重新投屏。','Next check. Restart capture for rotation changes.'],
-          login:['登录页','Login page','刷新登录页生效。公告公开可见，请勿填写敏感信息。','Reload the login page. Notices are public.']
-        };
-        var sources={yaml:'YAML',compose:'Compose',env:'ENV',default:runtimeText('默认','Default'),global:runtimeText('全局','Global')};
-        var icons={encoder:'video',transport:'route',adb:'smartphone',sessions:'clock',login:'log-in',logs:'scroll-text'};
-        ['encoder','transport','adb','sessions','login','logs'].forEach(function(group){
-          var fields=data.fields.filter(function(f){return f.group===group;});
-          if(!fields.length)return;
-          var box=document.createElement('section');
-          box.className='panel runtime-section';
-          box.id='runtime-section-'+group;
-          box.dataset.group=group;
-          var title=document.createElement('h3'), hint=document.createElement('p');
-          var l=labels[group];
-          title.textContent=runtimeText(l[0],l[1]);
-          var button=document.createElement('button');
-          button.type='button';
-          button.dataset.group=group;
-          button.setAttribute('aria-controls',box.id);
-          var icon=document.createElement('i'), counter=document.createElement('small');
-          icon.setAttribute('data-lucide',icons[group]);
-          counter.textContent=String(fields.length);
-          button.append(icon,title.textContent,counter);
-          button.onclick=function(){selectRuntimeGroup(group);};
-          nav.appendChild(button);
-          picker.add(new Option(title.textContent,group));
-          hint.textContent=runtimeText(l[2],l[3]);
-          if(group==='encoder'&&runtimeScope)hint.textContent+=' '+runtimeText('全局上限','Global ceiling')+' '+data.ceiling+' Mbps';
-          box.append(title,hint);
-          fields.forEach(function(f){
-            var row=document.createElement('div');
-            row.className='runtime-row';
-            row.dataset.search=[title.textContent,f.name,f.zh,f.en].join(' ').toLowerCase();
-            var label=document.createElement('label'), source=document.createElement('small');
-            label.textContent=runtimeText(f.zh,f.en);
-            label.title=f.name;
-            var numeric=f.kind==='float'||f.kind==='int';
-            var textField=typeof f.rule==='number';
-            var input=document.createElement(numeric||textField?'input':'select');
-            input.className='q-input';
-            input.id='runtime-'+f.name;
-            label.htmlFor=input.id;
-            function display(v){return typeof v==='boolean'?(v?runtimeText('开启','On'):runtimeText('关闭','Off')):String(v);}
-            if(textField){
-              input.type='text';input.maxLength=f.rule;input.required=f.name==='site_title';
-            }else if(numeric){
-              input.type='number';input.required=true;
-              input.min=f.rule[0];input.max=f.rule[1];input.step=f.kind==='int'?'1':'any';
-            }else{
-              (f.rule||[true,false]).forEach(function(v){input.add(new Option(display(v),String(v)));});
-            }
-            var reset=document.createElement('button');
-            reset.type='button';reset.className='q-btn';
-            reset.textContent=runtimeText('继承','Inherit');
-            reset.setAttribute('aria-label',label.textContent+' · '+reset.textContent);
-            function mark(custom){
-              reset.disabled=!custom;
-              row.classList.toggle('is-changed',custom!==has || (custom && (numeric ? input.value==='' || Number(input.value)!==data.values[f.name] : input.value!==String(data.values[f.name]))));
-              input.dataset.custom=custom?'1':'0';
-              source.textContent=(custom?runtimeText('已覆盖 · ','Override · '):'')+sources[f.source]+' '+display(f.default)
-                +(numeric?'  ('+f.rule.join('–')+')':'');
-            }
-            var has=Object.prototype.hasOwnProperty.call(data.values,f.name);
-            input.value=String(has?data.values[f.name]:f.default);
-            mark(has);
-            input.addEventListener('input',function(){
-              var inherited=!has && (numeric ? input.value!=='' && Number(input.value)===f.default : input.value===String(f.default));
-              mark(!inherited);
-              runtimeChanged();
-            });
-            reset.onclick=function(){input.value=String(f.default);mark(false);runtimeChanged();};
-            label.appendChild(source);
-            row.append(label,input,reset);
-            box.appendChild(row);
-          });
-          root.appendChild(box);
-        });
-        var empty=document.createElement('div');
-        empty.className='panel';empty.id='runtime-empty';empty.setAttribute('role','status');
-        empty.textContent=runtimeText('没有匹配的设置，请更换关键词。','No matching settings. Try another name.');
-        root.appendChild(empty);
-        $('runtime-nav').hidden=nav.childElementCount<2;
-        if(!Array.from(nav.children).some(function(b){return b.dataset.group===runtimeGroup;}))runtimeGroup='encoder';
-        if(runtimeScope)$('runtime-search').value='';
-        filterRuntime();
-        refreshIcons();
-      }
-      function loadRuntime(scope){
-        if(runtimeDirty&&!window.confirm(runtimeText('放弃未保存的运行设置？','Discard unsaved runtime changes?'))){
-          $('runtime-scope').value=runtimeScope;return;
-        }
-        runtimeBusy(true);
-        $('runtime-message').textContent=runtimeText('加载中…','Loading…');
-        window.ScrcpyGateApi.request(runtimeUrl,{query:{device_id:scope},force:true}).then(function(data){
-          runtimeScope=scope;
-          var select=$('runtime-scope');
-          select.replaceChildren(new Option(runtimeText('全局设置','Global settings'),''));
-          data.devices.forEach(function(d){select.add(new Option(d.name+' · '+d.id,d.id));});
-          select.value=scope;
-          renderRuntime(data);
-          $('runtime-message').textContent='';
-        }).catch(function(error){
-          $('runtime-scope').value=runtimeScope;
-          $('runtime-message').textContent=apiError(error);
-        }).finally(function(){runtimeBusy(false);});
-      }
-      $('runtime-scope').onchange=function(){loadRuntime(this.value);};
-      $('runtime-refresh').onclick=function(){loadRuntime(runtimeScope);};
-      $('runtime-form').onsubmit=function(event){
-        event.preventDefault();
-        if(!runtimeDirty||$('runtime-inputs').disabled)return;
-        var values={};
-        runtimeConfig.fields.forEach(function(f){
-          var input=$('runtime-'+f.name);
-          if(input.dataset.custom==='1')values[f.name]=f.kind==='bool'?input.value==='true':f.kind==='str'?input.value:Number(input.value);
-        });
-        if(!runtimeScope){
-          var soft=$('runtime-VIDEO_QUEUE_SOFT_LIMIT'), capacity=$('runtime-VIDEO_QUEUE_MAXSIZE');
-          if(Number(soft.value)>=Number(capacity.value)){
-            $('runtime-message').textContent=runtimeText('队列软限制必须小于容量','Soft limit must be less than capacity');
-            revealRuntimeField(soft);return;
-          }
-        }
-        runtimeBusy(true);
-        $('runtime-message').textContent=runtimeText('保存中…','Saving…');
-        window.ScrcpyGateApi.request(runtimeUrl,{method:'PUT',query:{device_id:runtimeScope},body:{values:values,revision:runtimeConfig.revision}})
-          .then(function(data){renderRuntime(data);$('runtime-message').textContent=runtimeText('运行设置已保存','Runtime settings saved');})
-          .catch(function(error){$('runtime-message').textContent=error.status===409?runtimeText('配置已更改，请重新加载','Settings changed. Reload to continue.'):apiError(error);})
-          .finally(function(){runtimeBusy(false);});
-      };
 
       var SEGMENTS = ['quality', 'transport', 'session', 'runtime'];
       function showSegment(name, moveFocus) {
         if (SEGMENTS.indexOf(name) < 0) name = 'quality';
         document.querySelector('.quality-dock').hidden=name==='runtime';
         document.querySelector('.quality-overview').hidden=name==='runtime';
-        if(name==='runtime'&&!runtimeConfig&&!$('runtime-scope').disabled)loadRuntime('');
+        if (name === 'runtime') window.ScrcpyGateRuntimeSettings.ensureLoaded();
         var buttons = document.querySelectorAll('.quality-seg');
         buttons.forEach(function (btn) {
           var on = btn.getAttribute('data-seg') === name;
@@ -1585,6 +1364,9 @@
           else if (e.key === 'End') next = all.length - 1;
           showSegment(all[next].getAttribute('data-seg'), true);
         });
+      });
+      $('open-rtc-settings').addEventListener('click', function () {
+        if (window.ScrcpyGateRuntimeSettings.openTransport()) showSegment('runtime', true);
       });
       window.addEventListener('hashchange', function () { showSegment((location.hash || '').replace('#', ''), false); });
       showSegment((location.hash || '').replace('#', '') || 'quality', false);

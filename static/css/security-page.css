@@ -587,12 +587,18 @@ html.dark .security-content { --geo-ok: #67d492; --geo-warn: #ffb258; --geo-erro
 }
 
 /* 登录保护沿用通知推送的主表单和状态栏布局。 */
-#sec-panel-login { container: login / inline-size; }
+#sec-panel-login, #sec-panel-sessions { container: login / inline-size; }
 .login-layout {
   display:grid; grid-template-columns:minmax(0,1.35fr) minmax(310px,1fr);
   max-width:1100px; margin:auto; gap:18px; align-items:start;
 }
 .login-side { display:grid; gap:16px; min-width:0; }
+#sec-panel-sessions .login-card { padding:0; }
+#sec-panel-sessions .guard-locked-ip { min-width:0; overflow-wrap:anywhere; }
+#sec-panel-sessions .guard-locked-meta { margin-left:0; }
+#sec-panel-sessions .guard-locked-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px 10px; }
+#sec-panel-sessions .guard-locked-row > :nth-child(2) { grid-column:1/-1; grid-row:2; }
+#sec-panel-sessions .guard-locked-row > :last-child { grid-column:2; grid-row:1; }
 .login-card {
   min-width:0; padding:20px; border:1px solid var(--admin-border);
   border-radius:20px; background:var(--admin-surface); color:var(--admin-text);

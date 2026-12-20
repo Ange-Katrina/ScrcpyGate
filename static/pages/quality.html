@@ -86,7 +86,7 @@
         <div class="admin-content workspace-refined page-quality">
           <div class="page-heading">
             <h1>画质与传输</h1>
-            <p>画质、连接与会话策略</p>
+            <p>投屏画质、传输链路与自动停止策略</p>
           </div>
 
           <div class="quality-segments sg-segments" role="tablist" aria-label="画质与传输分区">
@@ -244,8 +244,8 @@
             <div class="main-col">
               <section class="panel" id="transport" aria-labelledby="transport-panel-title">
                 <div class="panel-header">
-                  <h2 class="panel-title" id="transport-panel-title">传输链路</h2>
-                  <span class="panel-subtitle">选择默认协议，并控制哪些协议可用</span>
+                  <h2 class="panel-title" id="transport-panel-title">传输链路<span class="panel-subtitle">选择默认协议，并控制哪些协议可用</span></h2>
+                  <button class="refresh-btn" id="open-rtc-settings" type="button"><i data-lucide="settings-2"></i><span>WebRTC 与 scrcpy 设置</span></button>
                 </div>
                 <div class="transport-modes" id="transport-modes">
                   <div class="mode-card" data-mode="rawV2">
@@ -607,7 +607,7 @@
           </section>
 
           <section id="seg-panel-runtime" data-seg-panel="runtime" role="tabpanel" aria-labelledby="seg-runtime" hidden>
-            <form id="runtime-form">
+            <form id="runtime-form" data-runtime-area="quality">
               <div class="panel runtime-bar">
                 <label class="runtime-scope-label" for="runtime-scope"><i data-lucide="layers"></i>配置范围</label>
                   <select class="q-input" id="runtime-scope" aria-label="配置范围"><option value="">全局设置</option></select>
@@ -624,7 +624,6 @@
                     </div>
                     <div id="runtime-fields"></div>
                   </div>
-                  <div id="runtime-diagnostics"></div>
                 </fieldset>
             </form>
           </section>

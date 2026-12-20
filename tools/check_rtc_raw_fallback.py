@@ -138,6 +138,21 @@ class RawFallbackChecks(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.session._video_reset_task)
         self.send_control.assert_not_called()
 
+    async def test_new_viewer_receives_raw_while_master_is_off_and_first_peer_stays_on_rtc(self):
+        other = ClientSession("late", "late", AsyncMock(), rtc_requested=True)
+        self.session.add_client(other)
+        with patch("app.runtime_settings._live", {"SG_RTC_ENABLED": False}):
+            hello = {}
+            self.assertFalse(_VideoStreamState().bind_rtc(other, self.session, hello))
+            self.assertNotIn("rtc", hello)
+            self.publish(key=True)
+            self.publish()
+            self.assertEqual(await self.sequences(other), [1, 2])
+            self.assertEqual(await self.sequences(), [])
+            self.assertTrue(self.client.rtc_active)
+            self.bridge.detach.assert_not_called()
+            self.send_control.assert_not_called()
+
     async def test_queue_cannot_fit_whole_gop_keeps_notices_but_no_preview(self):
         self.client.queue_limit = 4
         self.client.push_notice({"type": "note"})

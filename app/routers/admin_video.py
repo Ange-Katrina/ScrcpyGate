@@ -1249,31 +1249,39 @@ _runtime_lock = asyncio.Lock()
 
 
 @router.get("/api/admin/video/runtime")
-async def runtime_config(request: Request, device_id: str = ""):
+async def runtime_config(request: Request, device_id: str = "", area: str = ""):
     security.require_admin(request)
-    devices = await asyncio.to_thread(storage.list_all_devices)
+    if area and (area not in rt.PAGE_GROUPS or (device_id and area != "quality")):
+        raise HTTPException(422, "Invalid settings area")
+    video = area in ("", "quality")
+    devices = await asyncio.to_thread(storage.list_all_devices) if video else []
     device = next((d for d in devices if d["id"] == device_id), None)
     if device_id and device is None:
         raise HTTPException(404, "Device not found")
     raw = await asyncio.to_thread(storage.get_setting, rt.key(device_id))
-    return {
-        **rt.describe(raw, device_id, device["address"] if device else None),
-        "devices": [{"id": d["id"], "name": d["name"]} for d in devices],
-        "ceiling": rt.get("max_mbps", 10),
-    }
+    try:
+        result = rt.describe(raw, device_id, device["address"] if device else None, area=area)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if video:
+        result.update(devices=[{"id": d["id"], "name": d["name"]} for d in devices],
+                      ceiling=rt.get("max_mbps", 10))
+    return result
 
 
 @router.put("/api/admin/video/runtime")
-async def save_runtime_config(request: Request, device_id: str = ""):
+async def save_runtime_config(request: Request, device_id: str = "", area: str = ""):
     security.verify_csrf(request)
     admin = security.require_admin(request)
     payload = await parse_body(request)
     try:
-        values = rt.validate(payload.get("values"), bool(device_id))
+        submitted = rt.validate(payload.get("values"), bool(device_id))
+        names = rt.page_fields(area, bool(device_id)) if area else None
+        if names is not None and not submitted.keys() <= names:
+            raise ValueError("Setting outside this area")
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     key = rt.key(device_id)
-    raw = json.dumps(values, sort_keys=True)
 
     def persist():
         with storage.db_connect() as conn:
@@ -1286,26 +1294,44 @@ async def save_runtime_config(request: Request, device_id: str = ""):
                 address = device["address"] or device_id
             row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
             previous = row["value"] if row else ""
-            if payload.get("revision") != rt.revision(previous):
+            try:
+                old = rt.decode(previous, bool(device_id), strict=bool(area))
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            if names is None:
+                # Original clients submit a complete replacement.
+                version = rt.revision(previous)
+                values = submitted
+            else:
+                _, version = rt.page_snapshot(old, names, area, device_id)
+                # Omission resets a field to its inherited value only on this page.
+                values = {key: value for key, value in old.items() if key not in names}
+                values.update(submitted)
+            if payload.get("revision") != version:
                 raise HTTPException(409, "Settings changed. Reload before saving.")
-            old = rt.decode(previous, bool(device_id))
             if values.get("webrtc") and not old.get("webrtc"):
-                if not RTCBridge.allowed(address, True):
+                if not RTCBridge.device_enabled(address, True):
                     raise HTTPException(422, "Device is outside SG_RTC_TARGET")
-                if not RTCBridge.configured(address, True):
+                if not RTCBridge.helpers_available():
                     raise HTTPException(422, "WebRTC helpers unavailable")
+            raw = json.dumps(values, sort_keys=True)
             conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (key, raw))
             conn.commit()
-            return old, address
+            return old, values, raw, address
 
     async with _runtime_lock:
-        old, address = await asyncio.to_thread(persist)
+        old, values, raw, address = await asyncio.to_thread(persist)
         changed = sorted(k for k in old.keys() | values.keys() if old.get(k) != values.get(k))
         if not device_id:
             rt.install(values)
             if any(k.startswith("LOG_") for k in changed):
                 from ..logging_config import setup_logging
                 await asyncio.to_thread(setup_logging)
-        audit_request(request, admin, "video_runtime_update", target_type="video_transport",
-                      target_id=device_id or "all", metadata={"fields": changed})
-    return {"ok": True, "ceiling": rt.get("max_mbps", 10), **rt.describe(raw, device_id, address)}
+        video = area in ("", "quality")
+        audit_request(request, admin, "video_runtime_update" if video else "runtime_settings_update",
+                      target_type="video_transport" if video else "system_settings",
+                      target_id=(device_id or "all") if video else area, metadata={"fields": changed})
+    result = rt.describe(raw, device_id, address, area=area)
+    if video:
+        result["ceiling"] = rt.get("max_mbps", 10)
+    return {"ok": True, **result}

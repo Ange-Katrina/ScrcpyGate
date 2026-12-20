@@ -10,6 +10,8 @@ adb:
   SCRCPY_CODEC_PROBE: true
   ADB_HEARTBEAT_INTERVAL: 15
 transport:
+  # SG_RTC_ENABLED: true  # 允许按设备启用 WebRTC，设为 false 时保留各设备的选择
+  # SCRCPY_SERVER_VERSION: "3.1"  # 普通投屏用 "3.1" 或 "5.1"，版本号须加引号
   VIDEO_QUEUE_MAXSIZE: 24
   VIDEO_QUEUE_SOFT_LIMIT: 0
   MAX_VIDEO_CONNECTIONS_PER_USER: 4

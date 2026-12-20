@@ -1,6 +1,6 @@
 # ScrcpyGate UI layout rules
 
-These rules cover all ten pages in `static/pages/`. They apply the hierarchy and interaction principles in Apple's [Layout](https://developer.apple.com/design/human-interface-guidelines/layout), [Labels](https://developer.apple.com/design/human-interface-guidelines/labels), [Toolbars](https://developer.apple.com/design/human-interface-guidelines/toolbars), and [Segmented controls](https://developer.apple.com/design/human-interface-guidelines/segmented-controls) guidance while retaining ScrcpyGate's existing palette, themes, icons, and native HTML/CSS/JS stack. They are not a pixel-for-pixel iOS imitation.
+These rules cover all pages in `static/pages/`. They apply the hierarchy and interaction principles in Apple's [Layout](https://developer.apple.com/design/human-interface-guidelines/layout), [Labels](https://developer.apple.com/design/human-interface-guidelines/labels), [Toolbars](https://developer.apple.com/design/human-interface-guidelines/toolbars), and [Segmented controls](https://developer.apple.com/design/human-interface-guidelines/segmented-controls) guidance while retaining ScrcpyGate's existing palette, themes, icons, and native HTML/CSS/JS stack. They are not a pixel-for-pixel iOS imitation.
 
 ## Hierarchy
 
@@ -19,18 +19,20 @@ These rules cover all ten pages in `static/pages/`. They apply the hierarchy and
 | Dashboard | Scan devices and attention items | None | Device filters and alert views stay in their panels |
 | Devices | Browse devices and details | None | Search and filters stay with the list |
 | Users | Browse and manage users | None | Filters stay inside the list; account policy is a separate disclosure |
-| Quality | Configure video and sessions | Quality/transport/session | Preset actions stay with presets |
+| Quality | Configure streaming and connections | Quality / transport / auto-stop / runtime settings | Transport links to global WebRTC and scrcpy settings. Runtime controls cover encoding, transport and ADB discovery |
 | Mirror administration | Configure by role | Admin/user | Button-level choices stay with their settings |
 | ALAS | Manage ownership and configuration | Users/configurations/visibility | Status is shared; list filters stay in the list |
-| Security | Manage access, bans, geo, and login | Four security sections | Filters and downloads stay in their section |
-| Logs | Search runtime and audit events | None | Runtime/audit stays in the log panel; structured/raw stays with runtime logs |
+| Security | Manage access and login | Access records / IP bans / geo restrictions / login protection / login sessions | Session limits accompany the active session list |
+| Logs | Search and maintain logs | Audit / runtime logs / storage and maintenance | Logging, rotation and retention belong in maintenance |
+| Site settings | Manage the public login page | None | Deployment diagnostics are read-only |
+| Notifications | Configure notifications | None | Delivery tests and history stay with channel settings |
 
 ## Sizing and accessibility
 
 - Admin controls are compact at 36px, with 16px content spacing. Primary touch controls are at least 44px high, with 12px content spacing on narrow screens. `admin-workspace.css`, `interface-controls.css`, and existing tokens own the values.
 - The admin rail shows one clear label per destination. Dashboard and log summaries use a compact information band; device and ALAS summaries use smaller independent cards that wrap into two columns on narrow screens.
 - In the mirror workbench, keep the two device-view choices together beside the workspace title. The sidebar owns device selection; the status line leads with the current device and control ownership. The bottom toolbar keeps session and control actions visible, moving secondary actions into More when space is limited. Selected and error states remain distinct.
-- Use ScrcpyGate's own radius scale on all ten pages: 8px for fields, command buttons, and icon buttons; 12px outside and 9px inside segmented choices; 16px for peer cards and centered dialogs. The workbench status bar uses a capsule container; its bottom toolbar has a 20px outer radius and compact rectangular buttons with 8px corners. These values are project decisions, not Apple HIG specifications. Status badges, avatars, switch tracks, and genuinely circular indicators retain their semantic shapes. Keep each compound field's border on its outer wrapper only.
+- Use ScrcpyGate's own radius scale on all pages: 8px for fields, command buttons, and icon buttons; 12px outside and 9px inside segmented choices; 16px for peer cards and centered dialogs. The workbench status bar uses a capsule container; its bottom toolbar has a 20px outer radius and compact rectangular buttons with 8px corners. These values are project decisions, not Apple HIG specifications. Status badges, avatars, switch tracks, and genuinely circular indicators retain their semantic shapes. Keep each compound field's border on its outer wrapper only.
 - Every field has a visible label or a clear accessible name; a placeholder is not a label. Both locales must wrap naturally.
 - Reflow by available width on phones and tablets. Segmented controls may scroll without a visible scrollbar when space is scarce, while all choices remain keyboard focusable. Preserve video space in the mirror workbench and necessary controls in fullscreen.
 - Use existing semantic colors in both themes, with text or icons alongside color. Keep keyboard focus visible. The workbench explicitly uses standard motion; other controls retain their existing system preference behavior.

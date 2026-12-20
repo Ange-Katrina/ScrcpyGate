@@ -8,6 +8,8 @@ from concurrent.futures import Future
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
+from app import runtime_settings as rt
+from app.devices import device_payload
 from app.mirror_runtime import ClientSession, StreamNotice, StreamReset
 from app.mirror_websocket import _VideoStreamState
 from app.rtc_bridge import RTCBridge, RTCSetupError, SignalingPipe
@@ -185,6 +187,26 @@ class SignalingChecks(unittest.IsolatedAsyncioTestCase):
             os.environ['SCRCPY_SERVER_VERSION'] = '5.1'
             self.assertTrue(RTCBridge.configured('other'))
             self.assertFalse(RTCBridge.configured('other', False))
+
+    def test_master_switch_stops_new_rtc_peers_without_dropping_existing_peers(self):
+        device = {'id': 'test', 'address': 'test', 'webrtc': True}
+        other = ClientSession('two', 'viewer', AsyncMock(), rtc_requested=True)
+        state = _VideoStreamState()
+        self.client.rtc_active = True
+        with patch.dict(os.environ, SG_RTC_TARGET='test', SG_RTC_BRIDGE=__file__, SG_RTC_AGENT=__file__,
+                        SCRCPY_SERVER_VERSION='5.1'), patch.object(rt, '_live', {'SG_RTC_ENABLED': False}):
+            for override in (None, True, False):
+                self.assertFalse(RTCBridge.configured('test', override))
+                self.assertIsNone(RTCBridge.select('adb', 'test', '5.1', 'raw', override=override))
+            self.assertNotIn('rtc_available', device_payload(device, include_address=False))
+            self.assertFalse(state.bind_rtc(other, self.session, {}))
+            self.assertIs(self.state.bridge, self.bridge)
+            self.assertTrue(self.client.rtc_active)
+            self.bridge.detach.assert_not_called()
+            rt._live['SG_RTC_ENABLED'] = True
+            self.assertTrue(device_payload(device, include_address=False)['rtc_available'])
+            self.assertTrue(state.bind_rtc(other, self.session, {}))
+            self.assertFalse(RTCBridge.configured('test', False))
 
     def test_cancelled_writer_and_failed_write_leave_no_pending(self):
         pipe = SignalingPipe.__new__(SignalingPipe)

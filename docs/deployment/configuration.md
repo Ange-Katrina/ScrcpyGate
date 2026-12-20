@@ -28,9 +28,27 @@ Both Compose entrypoints load `.env` through an optional `env_file`. A missing f
 | Logging | `LOG_LEVEL` | `INFO` | Application log level. |
 | Documentation | `ENABLE_API_DOCS` | `false` | Enables the API documentation endpoints. |
 
+## Runtime settings in the admin console
+
+Each page saves its own overrides. Choose **Inherit** and save to remove an override.
+
+| Location | Settings |
+| --- | --- |
+| Quality & transfer → Runtime settings | WebRTC master switch, standard scrcpy version, encoder, transport, ADB discovery and per-device WebRTC |
+| Security → Login sessions | Session limits, persistence and active sessions |
+| Site settings | Login page name, notice, version visibility and deployment diagnostics |
+| Log audit → Storage and maintenance | Logging levels, file rotation and watch history retention |
+
+## WebRTC and scrcpy
+
+Open **Quality & transfer → Transport link → WebRTC and scrcpy settings**. This opens the global **Transport and connections** group in Runtime settings. Save there. The next capture uses the new settings without a service restart.
+
+- `transport.SG_RTC_ENABLED` defaults to `true` and respects each device's opt-in and any deployment restriction in `SG_RTC_TARGET`. Turning it off sends new viewers over WebSocket and starts new captures over standard ADB. Existing peers keep playing. Turning it back on preserves the device choices.
+- `transport.SCRCPY_SERVER_VERSION` selects the standard server. Use `"3.1"` (default) or `"5.1"`, quoted in YAML. WebRTC uses Raw v2 and scrcpy 5.1. Changing the standard version in the UI leaves the WebRTC opt-ins unchanged.
+
 ## Automatic bitrate feedback
 
-For **Auto** network mode, set **Quality & transport → Runtime settings → Encoder** globally or per device.
+For **Auto** network mode, set **Quality & transfer → Runtime settings → Video encoder** globally or per device.
 Alternatively set `encoder.SG_AUTO_RATE_POLICY` in runtime YAML or use the environment variable
 `SG_AUTO_RATE_POLICY`. Device and global admin overrides take precedence over environment/YAML.
 The encoder reads the setting on the **next device stream start**, not when another tab joins the existing stream.

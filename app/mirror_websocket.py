@@ -258,6 +258,10 @@ class _VideoStreamState:
     epoch: int | None = None
 
     def bind_rtc(self, client, session, payload):
+        # A new viewer can join an older shared capture after WebRTC was disabled.
+        # Leave existing peers alone and serve this viewer the regular video stream.
+        if not rt.webrtc_enabled():
+            return False
         bridge = getattr(getattr(session, "scrcpy", None), "rtc", None)
         if self.bridge is not None or client.terminated or not client.rtc_requested or not isinstance(bridge, RTCBridge):
             return False

@@ -6,6 +6,7 @@
   'use strict';
 
   var ACTION_TITLES = {
+    video_runtime_update: '保存投屏运行设置', runtime_settings_update: '保存系统运行设置',
     geo_database_import: '手动上传地区库',
     geo_database_delete: '删除地区库',
     login: '登录', login_success: '登录成功', login_failed: '登录失败', login_rate_limited: '登录请求被限流', logout: '退出登录',
@@ -27,6 +28,7 @@
     ui_settings_update: '更新界面设置', ui_settings_import: '导入界面设置', ui_settings_reset: '重置界面设置', ui_settings_maintenance: '维护界面设置', admin_access: '访问管理后台', authentication: '认证访问', account_expired: '账户到期访问', page_index: '进入投屏工作台', page_admin: '进入管理后台', mirror_switch_cleanup: '清理切换投屏', audit: '审计操作', csrf_validation: '安全校验', http_boundary: 'HTTP 边界校验', http_operation: 'HTTP 请求失败', http_request: 'HTTP 请求', websocket_access: 'WebSocket 访问', connect: '建立连接', authorization: '授权校验', downstream: '下游消息', message: '消息处理', exception: '发生异常'
   };
   var ACTION_TITLES_EN = {
+    video_runtime_update: 'Save streaming settings', runtime_settings_update: 'Save system settings',
     geo_database_import: 'Upload geolocation database',
     geo_database_delete: 'Delete geolocation database',
     login: 'Sign in', login_success: 'Sign in', login_failed: 'Sign in failed', login_rate_limited: 'Sign-in rate limited', logout: 'Sign out',

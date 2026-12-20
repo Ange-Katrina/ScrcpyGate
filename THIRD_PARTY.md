@@ -133,8 +133,9 @@ license and this attribution when updating or redistributing the sprite.
 
 Official [v5.1 Android server](https://github.com/Genymobile/scrcpy/releases/tag/v5.1), Apache-2.0.
 SHA-256 from upstream install_release.sh is 7adb82c9634e015df3b34d7eef44a2a0fde4cd2a5d302a886e438e47f15c1739.
-Set SCRCPY_SERVER_VERSION=5.1 in the service environment to opt in for all devices in that process.
-Unset it or select 3.1 and restart the process to revert. Browser scroll messages retain 3.1 units.
+For standard streams, select 5.1 or 3.1 under Quality & transfer → Runtime settings → Transport and connections.
+The next capture uses the selected version. Inherit restores the deployment default (SCRCPY_SERVER_VERSION).
+WebRTC uses 5.1. Browser scroll messages retain 3.1 units.
 
 ## Automatic bitrate variants
 

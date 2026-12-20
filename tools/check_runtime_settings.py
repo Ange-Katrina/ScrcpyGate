@@ -4,7 +4,9 @@ import os
 import tempfile
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
+
+from fastapi import HTTPException
 
 from app import runtime_settings as rt, storage
 from app.adb_monitor import AdbDeviceMonitor
@@ -12,6 +14,23 @@ from app.mirror_runtime import ClientSession
 
 
 class RuntimeSettingsTests(unittest.TestCase):
+    def test_runtime_pages_cover_every_global_field_once(self):
+        remaining = set(rt.FIELDS)
+        for area, groups in {
+            "quality": {"encoder", "transport", "adb"}, "security": {"sessions"},
+            "site": {"login"}, "logs": {"logs"},
+        }.items():
+            fields = rt.page_fields(area)
+            self.assertLessEqual(fields, remaining)
+            self.assertEqual({rt.FIELDS[k][0] for k in fields}, groups)
+            remaining -= fields
+        self.assertFalse(remaining)
+        device = rt.page_fields("quality", device=True)
+        self.assertEqual(device, {k for k, spec in rt.FIELDS.items() if spec[0] == "encoder"} | {"webrtc"})
+        for area in ("security", "site", "logs", "unknown"):
+            with self.assertRaises(ValueError):
+                rt.page_fields(area, device=True)
+
     def test_yaml_inheritance(self):
         example = Path(__file__).resolve().parents[1] / "config.example.yaml"
         with patch.dict(os.environ, {"SCRCPYGATE_CONFIG_FILE": str(example),
@@ -84,6 +103,36 @@ class RuntimeSettingsTests(unittest.TestCase):
             self.assertIs(rt.encoder_options("phone")["webrtc"], True)
             self.assertIsNone(rt.encoder_options("other")["webrtc"])
             self.assertEqual(rt.encoder_options("phone")["max_mbps"], 3)
+
+    def test_global_transport_fields_are_typed_and_inherit_deployment_defaults(self):
+        valid = {"SG_RTC_ENABLED": False, "SCRCPY_SERVER_VERSION": "5.1"}
+        self.assertEqual(rt.validate(valid), valid)
+        for key, value in valid.items():
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                rt.validate({key: value}, device=True)
+        for invalid in ({"SG_RTC_ENABLED": "false"}, {"SG_RTC_ENABLED": 1},
+                        {"SCRCPY_SERVER_VERSION": 5.1}, {"SCRCPY_SERVER_VERSION": "latest"}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                rt.validate(invalid)
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True), \
+                patch.multiple(rt, _live={}, _sources={}, _inherited={}, shadowed=[]):
+            path = Path(directory) / "test.yaml"
+            path.write_text('transport: {SG_RTC_ENABLED: false, SCRCPY_SERVER_VERSION: "5.1"}', encoding="utf-8")
+            os.environ["SCRCPYGATE_CONFIG_FILE"] = str(path)
+            rt.load_defaults()
+            rt.install({})
+            self.assertFalse(rt.webrtc_enabled())
+            self.assertEqual(rt.get("SCRCPY_SERVER_VERSION", "3.1"), "5.1")
+            os.environ.update(SG_RTC_ENABLED="true", SCRCPY_SERVER_VERSION="3.1")
+            rt.load_defaults()
+            rt.install_saved(json.dumps(valid))
+            self.assertFalse(rt.webrtc_enabled())
+            self.assertEqual(rt.get("SCRCPY_SERVER_VERSION", "3.1"), "5.1")
+            rt.install({})
+            self.assertTrue(rt.webrtc_enabled())
+            fields = {f["name"]: f for f in rt.describe("", "", area="quality")["fields"]}
+            self.assertEqual(fields["SCRCPY_SERVER_VERSION"]["default"], "3.1")
+            self.assertEqual(fields["SG_RTC_ENABLED"]["source"], "env")
 
     def test_new_viewer_uses_admin_default_transport_unless_saved_or_unavailable(self):
         from app.routers.admin_video import _build_video_updates
@@ -212,6 +261,100 @@ class RuntimeSettingsTests(unittest.TestCase):
             monitor.refresh_settings()
             self.assertEqual(monitor.interval, 8)
             self.assertFalse(monitor.codec_probe)
+
+
+class RuntimePageSaveTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from app import storage_core
+        from app.routers import admin_video
+
+        self.routes = admin_video
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.multiple(storage_core, DATA_DIR=root, DB_PATH=root / "test.db"))
+        self.enterContext(patch.multiple(rt, _live={}, _sources={}, _inherited={}))
+        self.enterContext(patch.object(storage, "list_all_devices", return_value=[]))
+        self.enterContext(patch.object(admin_video.security, "require_admin"))
+        self.enterContext(patch.object(admin_video.security, "verify_csrf"))
+        self.audit = self.enterContext(patch.object(admin_video, "audit_request"))
+        self.reload_logs = self.enterContext(patch("app.logging_config.setup_logging"))
+        with storage.db_connect() as conn:
+            conn.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)")
+            conn.execute("CREATE TABLE devices(id TEXT PRIMARY KEY, address TEXT)")
+            conn.execute("INSERT INTO devices VALUES ('A', 'a'), ('B', 'b')")
+            conn.commit()
+
+    async def save(self, area, version, values, device_id=""):
+        body = {"values": values, "revision": version}
+        with patch.object(self.routes, "parse_body", AsyncMock(return_value=body)):
+            return await self.routes.save_runtime_config(None, area=area, device_id=device_id)
+
+    async def test_empty_device_draft_cannot_overwrite_another_scope(self):
+        version = rt.describe("", "A", area="quality")["revision"]
+        for target in ("", "B"):
+            with self.subTest(target=target), self.assertRaises(HTTPException) as caught:
+                await self.save("quality", version, {"max_mbps": 5}, target)
+            self.assertEqual(caught.exception.status_code, 409)
+        self.audit.assert_not_called()
+        result = await self.save("quality", version, {"max_mbps": 5}, "A")
+        self.assertEqual(result["values"], {"max_mbps": 5})
+        self.assertFalse(rt._live)
+
+    async def test_different_pages_merge_and_inherit_without_resetting_others(self):
+        legacy = await self.routes.runtime_config(None)
+        self.assertNotIn("area", legacy)
+        old = {"site_title": "Original", "max_mbps": 6.5, "SESSION_IDLE_HOURS": 12}
+        full = await self.save("", legacy["revision"], old)
+        self.assertEqual(full["values"], old)
+        site = await self.routes.runtime_config(None, area="site")
+        logs = await self.routes.runtime_config(None, area="logs")
+        self.assertEqual(site["values"], {"site_title": "Original"})
+        self.assertNotIn("devices", site)
+        self.assertTrue(site["diagnostics"])
+        self.assertFalse(logs["diagnostics"])
+        result = await self.save("logs", logs["revision"], {"LOG_BACKUP_COUNT": 8})
+        self.assertEqual(result["values"], {"LOG_BACKUP_COUNT": 8})
+        self.reload_logs.assert_called_once()
+        self.assertEqual(self.audit.call_args.kwargs["metadata"]["fields"], ["LOG_BACKUP_COUNT"])
+        await self.save("site", site["revision"], {"show_version": False})
+        self.reload_logs.assert_called_once()
+        expected = {"max_mbps": 6.5, "SESSION_IDLE_HOURS": 12, "LOG_BACKUP_COUNT": 8, "show_version": False}
+        self.assertEqual(json.loads(storage.get_setting(rt.KEY)), expected)
+        self.assertEqual(rt._live, expected)
+        self.assertEqual(self.audit.call_args.kwargs["metadata"]["fields"], ["show_version", "site_title"])
+        self.assertEqual(self.audit.call_args.kwargs["target_type"], "system_settings")
+
+    async def test_master_switch_preserves_per_device_preferences_and_target(self):
+        from app.rtc_bridge import RTCBridge
+
+        with patch.dict(os.environ, SG_RTC_TARGET="a", SCRCPY_SERVER_VERSION="3.1",
+                        SG_RTC_BRIDGE=__file__, SG_RTC_AGENT=__file__):
+            info = await self.routes.runtime_config(None, area="quality")
+            self.assertTrue(info["rtc_helpers_available"])
+            off = await self.save("quality", info["revision"], {"SG_RTC_ENABLED": False, "SCRCPY_SERVER_VERSION": "5.1"})
+            device = rt.describe("", "A", "a", area="quality")
+            saved = await self.save("quality", device["revision"], {"webrtc": True}, "A")
+            self.assertFalse(saved["fields"][0]["global_enabled"])
+            self.assertFalse(RTCBridge.configured("a", True))
+            with self.assertRaises(HTTPException) as caught:
+                await self.save("quality", rt.describe("", "B", "b", area="quality")["revision"], {"webrtc": True}, "B")
+            self.assertEqual(caught.exception.status_code, 422)
+            await self.save("quality", off["revision"], {"SG_RTC_ENABLED": True, "SCRCPY_SERVER_VERSION": "5.1"})
+            self.assertEqual(json.loads(storage.get_setting(rt.key("A"))), {"webrtc": True})
+            self.assertTrue(RTCBridge.configured("a", rt.encoder_options("A")["webrtc"]))
+            self.assertFalse(RTCBridge.configured("a"))  # Changing the classic version does not opt in a device.
+            self.assertFalse(RTCBridge.configured("b", True))
+
+    async def test_reject_stale_or_misdirected_saves(self):
+        version = (await self.routes.runtime_config(None, area="site"))["revision"]
+        await self.save("site", version, {"site_title": "Current"})
+        for area, values, status in [("site", {"site_title": "Stale"}, 409), ("", {}, 409),
+                                     ("logs", {}, 409), ("unknown", {}, 422),
+                                     ("site", {"LOG_BACKUP_COUNT": 8}, 422)]:
+            with self.subTest(area=area), self.assertRaises(HTTPException) as caught:
+                await self.save(area, version, values)
+            self.assertEqual(caught.exception.status_code, status)
+        self.assertEqual(json.loads(storage.get_setting(rt.KEY)), {"site_title": "Current"})
+        self.audit.assert_called_once()
 
 
 if __name__ == "__main__":

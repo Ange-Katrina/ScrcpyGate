@@ -131,6 +131,10 @@
     登录保护
    </span>
   </button>
+  <button aria-controls="sec-panel-sessions" aria-selected="false" class="sec-tab" data-security-tab="sessions" id="sec-tab-sessions" role="tab" tabindex="-1" type="button">
+   <i aria-hidden="true" data-lucide="clock"></i>
+   <span>登录与会话</span>
+  </button>
  </div>
  <div aria-labelledby="sec-tab-access" class="sec-tab-panel" id="sec-panel-access" role="tabpanel" tabindex="0">
   <section aria-labelledby="vis-title" class="panel sec-card vis-card" data-card="access-log">
@@ -970,8 +974,7 @@
        </div>
       </div>
      </div>
-    <a class="settings-crosslink" href="/quality?group=sessions#runtime"><i data-lucide="clock"></i>登录与会话时限<i data-lucide="arrow-up-right"></i></a>
-              <p class="login-policy" id="guard-policy" aria-live="polite"></p>
+    <p class="login-policy" id="guard-policy" aria-live="polite"></p>
     <details class="sec-disclosure sec-advanced" data-start-closed>
      <summary>
       高级验证设置
@@ -1139,10 +1142,17 @@
       </ul>
      </div>
     </section>
+   </div>
+  </div>
+ </div>
+ <div aria-labelledby="sec-tab-sessions" class="sec-tab-panel" hidden id="sec-panel-sessions" role="tabpanel" tabindex="0">
+  <div class="login-layout">
+   <form class="panel runtime-single" id="runtime-form" data-runtime-area="security" aria-label="登录与会话"></form>
+   <div class="login-side">
     <details aria-labelledby="sec-login-sessions-title" class="login-card sec-disclosure" data-card="login-sessions">
      <summary class="panel-header">
       <h2 class="panel-title" id="sec-login-sessions-title">
-       <i data-lucide="users"></i>登录会话
+       <i data-lucide="users"></i>当前登录会话
        <span class="panel-subtitle" id="login-sessions-count">
         等待数据
        </span>
@@ -1151,7 +1161,7 @@
      </summary>
      <div class="guard-body">
       <p class="sec-hint">
-       按会话结束登录：被踢出的浏览器立即失效（包括它正在投屏的页面）。列表只显示会话标识，不显示登录令牌。
+       结束会话会让对应浏览器立即退出登录，并中断该会话的投屏。
       </p>
       <ul aria-label="登录会话列表" class="guard-locked" id="login-sessions-list">
        <li class="table-empty">

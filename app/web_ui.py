@@ -173,11 +173,18 @@ PAGE_ROUTES = {
     "/devices": ("devices.html", True),
     "/users": ("users.html", True),
     "/quality": ("quality.html", True),
+    "/site": ("site.html", True),
     "/mirror-admin": ("mirror-admin.html", True),
     "/alas": ("alas.html", True),
     "/security": ("security.html", True),
     "/logs": ("logs.html", True),
     "/push": ("push.html", True),
+}
+
+_MOVED_QUALITY_GROUPS = {
+    "login": "/site#login",
+    "sessions": "/security#sessions",
+    "logs": "/logs#maintenance",
 }
 
 _LEGACY_ASSET_RE = re.compile(
@@ -243,6 +250,10 @@ ADMIN_PAGE_STYLE_TAG = f'<link rel="stylesheet" href="{asset_url("css/admin-page
 # 兄弟页面把这一层各自打包进 <page>-page.css；/security 只带页面自身的规则，
 # 因此显式引用这份共享样式。
 ADMIN_SHELL_STYLE_TAG = f'<link rel="stylesheet" href="{asset_url("css/admin-shell.css")}">'
+RUNTIME_SETTINGS_ASSETS = [
+    f'<link rel="stylesheet" href="{asset_url("css/runtime-settings.css")}">',
+    f'<script defer src="{asset_url("shared/runtime-settings.js")}"></script>',
+]
 PAGE_STYLE_TAGS = {
     name: f'<link rel="stylesheet" href="{asset_url(f"css/{name}-page.css")}">'
     for name in ("alas", "devices", "logs", "mirror", "mirror-admin", "quality", "security", "users", "login", "push")
@@ -298,16 +309,17 @@ EXTRA_SCRIPTS = {
     "devices.html": COMMON_PAGE_ASSETS + [PAGE_STYLE_TAGS["devices"], ADMIN_DASHBOARD_SCRIPT_TAG, AUDIT_MAPPING_SCRIPT_TAG, DASHBOARD_STATE_SCRIPT_TAG, V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, PAGE_SCRIPT_TAGS["devices"]],
     "users.html": COMMON_PAGE_ASSETS + [PAGE_STYLE_TAGS["users"], ADMIN_DASHBOARD_SCRIPT_TAG, AUDIT_MAPPING_SCRIPT_TAG, DASHBOARD_STATE_SCRIPT_TAG, V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, PAGE_SCRIPT_TAGS["users"]],
     "alas.html": COMMON_PAGE_ASSETS + [PAGE_STYLE_TAGS["alas"], ADMIN_DASHBOARD_SCRIPT_TAG, AUDIT_MAPPING_SCRIPT_TAG, DASHBOARD_STATE_SCRIPT_TAG, V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, PAGE_SCRIPT_TAGS["alas"]],
-    "quality.html": COMMON_PAGE_ASSETS + [PAGE_STYLE_TAGS["quality"], ADMIN_DASHBOARD_SCRIPT_TAG, AUDIT_MAPPING_SCRIPT_TAG, DASHBOARD_STATE_SCRIPT_TAG, V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, PAGE_SCRIPT_TAGS["quality"]],
-    "security.html": COMMON_PAGE_ASSETS + [ADMIN_SHELL_STYLE_TAG, PAGE_STYLE_TAGS["security"], V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, PAGE_SCRIPT_TAGS["security"], ACCESS_LOG_SCRIPT_TAG, BAN_SCRIPT_TAG, GEO_SCRIPT_TAG, POW_SOLVER_SCRIPT_TAG],
+    "quality.html": COMMON_PAGE_ASSETS + [PAGE_STYLE_TAGS["quality"], ADMIN_DASHBOARD_SCRIPT_TAG, AUDIT_MAPPING_SCRIPT_TAG, DASHBOARD_STATE_SCRIPT_TAG, V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, *RUNTIME_SETTINGS_ASSETS, PAGE_SCRIPT_TAGS["quality"]],
+    "site.html": COMMON_PAGE_ASSETS + [ADMIN_SHELL_STYLE_TAG, V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, *RUNTIME_SETTINGS_ASSETS],
+    "security.html": COMMON_PAGE_ASSETS + [ADMIN_SHELL_STYLE_TAG, PAGE_STYLE_TAGS["security"], V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, *RUNTIME_SETTINGS_ASSETS, PAGE_SCRIPT_TAGS["security"], ACCESS_LOG_SCRIPT_TAG, BAN_SCRIPT_TAG, GEO_SCRIPT_TAG, POW_SOLVER_SCRIPT_TAG],
     "mirror-admin.html": COMMON_PAGE_ASSETS + [ADMIN_SHELL_STYLE_TAG, PAGE_STYLE_TAGS["mirror-admin"], V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, f'<script defer src="{asset_url("shared/workbench-dock.js")}"></script>', PAGE_SCRIPT_TAGS["mirror-admin"]],
-    "logs.html": COMMON_PAGE_ASSETS + [PAGE_STYLE_TAGS["logs"], ADMIN_DASHBOARD_SCRIPT_TAG, AUDIT_MAPPING_SCRIPT_TAG, DASHBOARD_STATE_SCRIPT_TAG, V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, PAGE_SCRIPT_TAGS["logs"]],
+    "logs.html": COMMON_PAGE_ASSETS + [PAGE_STYLE_TAGS["logs"], ADMIN_DASHBOARD_SCRIPT_TAG, AUDIT_MAPPING_SCRIPT_TAG, DASHBOARD_STATE_SCRIPT_TAG, V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, *RUNTIME_SETTINGS_ASSETS, PAGE_SCRIPT_TAGS["logs"]],
     "login.html": COMMON_PAGE_ASSETS + [PAGE_STYLE_TAGS["login"], AUDIT_MAPPING_SCRIPT_TAG, V2_ADAPTER_SCRIPT_TAG, POW_SOLVER_SCRIPT_TAG, PAGE_SCRIPT_TAGS["login"]],
     "push.html": COMMON_PAGE_ASSETS + [ADMIN_SHELL_STYLE_TAG, PAGE_STYLE_TAGS["push"], V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, PAGE_SCRIPT_TAGS["push"]],
 }
 
 # Load shared administration refinements after the legacy page styles.
-for _page in ("admin", "devices", "users", "alas", "quality", "mirror-admin", "logs", "security", "push"):
+for _page in ("admin", "devices", "users", "alas", "quality", "mirror-admin", "logs", "security", "push", "site"):
     EXTRA_SCRIPTS[f"{_page}.html"].append(
         f'<link rel="stylesheet" href="{asset_url("css/admin-workspace.css")}">'
     )
@@ -378,6 +390,10 @@ def _make_handler(file: str, admin_only: bool):
                 return RedirectResponse("/mirror?password_change=1", status_code=302)
             if admin_only and user.get("role") != "admin":
                 return RedirectResponse("/", status_code=302)
+        if file == "quality.html":
+            moved = _MOVED_QUALITY_GROUPS.get(request.query_params.get("group"))
+            if moved:
+                return RedirectResponse(moved, status_code=302)
         path = STATIC_PAGES / file
         if not path.exists():
             return HTMLResponse("页面资源缺失: " + file, status_code=404)

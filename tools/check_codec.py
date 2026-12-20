@@ -228,6 +228,47 @@ class CaptureChecks(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(session.protocol_demuxer.session_headers, expected == "5.1")
                 self.assertIn(f"Server {expected} ", session.scrcpy._build_server_command())
 
+    async def test_web_version_and_master_switch_apply_only_on_new_capture(self):
+        settings = {runtime.rt.key("phone"): '{"webrtc": true}'}
+        options = {"video_bit_rate": 3000000, "max_size": 1280, "max_fps": 30}
+
+        def start(server, callback, bitrate, size, fps, **kwargs):
+            server.video_bit_rate, server.max_size, server.max_fps = bitrate, size, fps
+            server.stream_mode = kwargs["stream_mode"]
+            return True
+
+        async def capture(device, version, rtc, mode="raw"):
+            session = runtime.MirrorSession(device, device, asyncio.get_running_loop())
+            session._wait_for_stream_health = AsyncMock(return_value=True)
+            self.assertTrue(await session.start(dict(options, scrcpy_stream_mode=mode)))
+            self.assertEqual(session.scrcpy.server_version, version)
+            self.assertIs(session.scrcpy.webrtc_override, rtc)
+            self.assertEqual(session.protocol_demuxer.session_headers, version == "5.1")
+            self.assertIn(f"Server {version} ", session.scrcpy._build_server_command())
+            return session
+
+        with (patch.dict(os.environ, SG_RTC_TARGET="", SG_RTC_BRIDGE=__file__, SG_RTC_AGENT=__file__),
+              patch.object(runtime, "SCRCPY_SERVER_VERSION", "3.1"),
+              patch.object(runtime.rt, "_live", {}), patch.object(runtime.rt, "_inherited", {}),
+              patch.object(runtime.storage, "get_settings", return_value=settings),
+              patch.object(runtime.storage, "get_setting", return_value="raw,protocol"),
+              patch.object(runtime.adb_monitor, "ensure_connected", AsyncMock(return_value={"ok": True})),
+              patch.object(Scrcpy, "scrcpy_start", start)):
+            runtime.rt.install({"SG_RTC_ENABLED": True, "SCRCPY_SERVER_VERSION": "3.1"})
+            live = await capture("phone", "5.1", True)
+            await capture("other", "3.1", False)
+            await capture("phone", "3.1", False, "protocol")
+            runtime.rt.install({"SG_RTC_ENABLED": False, "SCRCPY_SERVER_VERSION": "3.1"})
+            self.assertTrue(await live.start(options))
+            self.assertTrue(live.scrcpy.webrtc_override)
+            self.assertEqual(live.scrcpy.server_version, "5.1")
+            await capture("phone", "3.1", False)
+            runtime.rt.install({"SG_RTC_ENABLED": False, "SCRCPY_SERVER_VERSION": "5.1"})
+            await capture("phone", "5.1", False)
+            await capture("other", "5.1", False, "protocol")
+            runtime.rt.install({})
+            await capture("other", "3.1", False)
+
     async def test_start(self):
         for fail_first in (False, True):
             commands = []

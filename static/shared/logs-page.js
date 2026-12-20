@@ -16,7 +16,7 @@
   var requestedEventOpened = false;
   try { requestedEventId = new URLSearchParams(window.location.search).get('event_id') || ''; } catch (_) {}
   var state = {
-    activeTab: 'audit', viewMode: 'structured',
+    activeTab: location.hash === '#maintenance' && !requestedEventId ? 'maintenance' : 'audit', viewMode: 'structured',
     kw: '', time: '24h', dateFrom: '', dateTo: '',
     severity: 'all', source: 'all', device: 'all', user: 'all',
     auditKw: '', auditTime: '24h', auditDateFrom: '', auditDateTo: '',
@@ -755,6 +755,10 @@
 
   function syncTabUI() {
     var isLogs = state.activeTab === 'logs', maintenance = state.activeTab === 'maintenance';
+    if (maintenance) window.ScrcpyGateRuntimeSettings.ensureLoaded();
+    if (maintenance || location.hash === '#maintenance') {
+      history.replaceState(null, '', location.pathname + location.search + (maintenance ? '#maintenance' : ''));
+    }
     toggle($('logs-panel'), !maintenance);
     toggle($('log-maintenance'), maintenance);
     toggle($('audit-overview'), state.activeTab === 'audit');
@@ -998,6 +1002,10 @@
   }
 
   $('tab-maintenance').onclick = function () { state.activeTab = 'maintenance'; syncTabUI(); };
+  window.addEventListener('hashchange', function () {
+    if (location.hash === '#maintenance') $('tab-maintenance').click();
+    else if (state.activeTab === 'maintenance') $('tab-audit').click();
+  });
   $('tab-logs').addEventListener('click', function () { if (state.activeTab !== 'logs') { state.activeTab = 'logs'; syncTabUI(); listRuntimeFiles(); loadLogs({ show:false }).catch(function () {}); } });
   $('tab-audit').addEventListener('click', function () { if (state.activeTab !== 'audit') { state.activeTab = 'audit'; syncTabUI(); loadAudits({ show:false }).catch(function () {}); } });
   $('view-structured').addEventListener('click', function () { state.viewMode = 'structured'; syncViewSeg(); renderContent(); renderFooter(); });

@@ -1,6 +1,6 @@
 # ScrcpyGate 界面布局规范
 
-本规范适用于 `static/pages/` 的全部十个页面。以 [Apple HIG Layout](https://developer.apple.com/design/human-interface-guidelines/layout)、[Labels](https://developer.apple.com/design/human-interface-guidelines/labels)、[Toolbars](https://developer.apple.com/design/human-interface-guidelines/toolbars) 和 [Segmented controls](https://developer.apple.com/design/human-interface-guidelines/segmented-controls) 的信息层级与交互原则为参考，沿用项目现有配色、字体、图标、原生 HTML/CSS/JS 以及深浅色主题。它不是 iOS 外观的逐像素复刻。
+本规范适用于 `static/pages/` 的全部页面。以 [Apple HIG Layout](https://developer.apple.com/design/human-interface-guidelines/layout)、[Labels](https://developer.apple.com/design/human-interface-guidelines/labels)、[Toolbars](https://developer.apple.com/design/human-interface-guidelines/toolbars) 和 [Segmented controls](https://developer.apple.com/design/human-interface-guidelines/segmented-controls) 的信息层级与交互原则为参考，沿用项目现有配色、字体、图标、原生 HTML/CSS/JS 以及深浅色主题。它不是 iOS 外观的逐像素复刻。
 
 ## 层级与位置
 
@@ -19,18 +19,20 @@
 | 仪表盘 | 扫描设备与待处理状态 | 无 | 设备状态筛选与告警切换留在所属面板 |
 | 设备管理 | 浏览设备与查看详情 | 无 | 搜索和筛选归设备列表，详情跟随当前设备 |
 | 用户与权限 | 浏览、筛选和管理用户 | 无 | 用户列表内筛选；到期策略是独立可收起区域 |
-| 画质与传输 | 配置画质、传输与会话 | 画质档位 / 传输链路 / 会话策略 | 预设操作留在预设区 |
+| 画质与传输 | 配置投屏画质和连接 | 画质档位 / 传输链路 / 自动停止策略 / 运行设置 | 传输链路可直达全局 WebRTC 与 scrcpy 设置。运行设置包含视频编码、传输与连接、ADB 与设备探测 |
 | 投屏管理 | 按角色配置工作台 | 管理员 / 普通用户 | 按钮层级切换留在对应设置项 |
 | ALAS 管理 | 查看归属、配置与状态 | 用户与归属 / 配置目录 / 隐藏范围 | 状态摘要跨视图可见；列表筛选留在列表 |
-| 安全机制 | 管理访问、封禁、地域与登录 | 四个安全分区 | 各分区内的筛选和下载设置留在该分区 |
-| 日志审计 | 检索运行与审计记录 | 无 | 运行日志 / 安全审计属于日志面板；结构化 / 原始视图属于运行日志 |
+| 安全机制 | 管理访问、封禁、地域与登录 | 访问记录 / IP 封禁 / 地域限制 / 登录保护 / 登录与会话 | 会话策略和登录会话列表放在一起 |
+| 日志审计 | 检索和维护日志 | 安全审计 / 运行日志 / 存储与维护 | 日志轮转、观看记录和保留时长归入存储与维护 |
+| 站点设置 | 管理登录页公开信息 | 无 | 部署诊断为只读折叠区 |
+| 通知推送 | 配置通知渠道和提醒 | 无 | 测试推送与投递记录留在渠道设置旁 |
 
 ## 度量与响应
 
 - 后台使用紧凑的 36px 常规控件和 16px 内容间距；触屏或窄屏的主要控件至少 44px 高，页面间距缩为 12px。具体值由 `admin-workspace.css`、`interface-controls.css` 和现有令牌维护。
 - 后台侧栏只呈现一级导航名称；仪表盘和日志概览使用紧凑信息带。设备与 ALAS 的状态摘要使用更小的独立卡片，窄屏两列换行，长状态文字自然换行。
 - 投屏工作台的两个设备视图选项紧邻标题；侧栏负责设备选择。状态行先显示当前设备和控制权；底部工具栏优先保留观看和控制操作，空间不足时把次要操作移入“更多”。选中态和错误态仍保留清楚区分。
-- 十页共用 ScrcpyGate 自定的圆角尺度：输入框、操作按钮和图标按钮为 8px；分段切换外层 12px、选项 9px；同级卡片和居中弹窗为 16px。工作台状态栏使用胶囊容器，底部控制栏外层为 20px 圆角，内部使用紧凑的 8px 圆角矩形按钮。这些数值不是 Apple HIG 规定的数值。状态徽标、头像、开关轨道和真正的圆形指示器保留对应形状。组合输入框只由外层绘制边框。
+- 各页共用 ScrcpyGate 自定的圆角尺度：输入框、操作按钮和图标按钮为 8px；分段切换外层 12px、选项 9px；同级卡片和居中弹窗为 16px。工作台状态栏使用胶囊容器，底部控制栏外层为 20px 圆角，内部使用紧凑的 8px 圆角矩形按钮。这些数值不是 Apple HIG 规定的数值。状态徽标、头像、开关轨道和真正的圆形指示器保留对应形状。组合输入框只由外层绘制边框。
 - 标题、标签、辅助信息、数值和操作按阅读顺序排列。字段须有可见标签或明确的无障碍名称；占位文字不能代替字段名。中英文文案都应允许自然换行。
 - 手机与平板按可用宽度重排，不让固定宽度造成页面横向溢出。分段控件空间不足时可横向滑动且隐藏滚动条，但键盘仍能逐项聚焦。投屏画面优先于侧栏和工具栏；全屏时只保留必要控制。
 - 深浅色下都用现有语义色表示成功、警告、错误和选中。颜色之外还保留文字、图标或状态名称。键盘焦点始终可见；工作台明确使用标准动画，其他控件保持原有系统偏好行为。

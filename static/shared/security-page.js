@@ -8,6 +8,7 @@
   function selectSection(key, moveFocus) {
     key = aliases[key] || key;
     if (!tabs.some(function (tab) { return tab.dataset.securityTab === key; })) key = 'access';
+    if (key === 'sessions') window.ScrcpyGateRuntimeSettings.ensureLoaded();
     tabs.forEach(function (tab) {
       var active = tab.dataset.securityTab === key;
       tab.setAttribute('aria-selected', String(active));
@@ -496,6 +497,7 @@
   if (window.ScrcpyGateI18n && window.ScrcpyGateI18n.on) {
     window.ScrcpyGateI18n.on(function () {
       if (snapshot.config.enabled !== undefined) { renderSummary(); syncPresetState(); }
+      if (sessionData) renderLoginSessions(sessionData);
       renderPow();
       renderPowBenchResult();
     });
@@ -572,12 +574,14 @@
   var sessionList = document.getElementById('login-sessions-list');
   var sessionCount = document.getElementById('login-sessions-count');
   var sessionRefresh = document.getElementById('login-sessions-refresh');
+  var sessionData = null;
+  function sessionText(zh, en) { return document.documentElement.lang.indexOf('en') === 0 ? en : zh; }
 
   function fmtSessionTime(seconds) {
     var value = Number(seconds || 0);
     if (!value) return '—';
     try {
-      return new Date(value * 1000).toLocaleString();
+      return new Date(value * 1000).toLocaleString(document.documentElement.lang);
     } catch (err) {
       return '—';
     }
@@ -585,7 +589,7 @@
 
   function describeClient(item) {
     var agent = String(item.user_agent || '');
-    var label = '未知客户端';
+    var label = translate('未知客户端');
     if (/Windows/i.test(agent)) label = 'Windows';
     else if (/Android/i.test(agent)) label = 'Android';
     else if (/iPhone|iPad|iOS/i.test(agent)) label = 'iOS';
@@ -605,6 +609,7 @@
 
   function renderLoginSessions(payload) {
     if (!sessionList) return;
+    sessionData = payload;
     var rows = (payload && payload.sessions) || [];
     sessionList.innerHTML = '';
     var groups = [];
@@ -627,7 +632,6 @@
     } else {
       groups.forEach(function (group) {
         var items = group.items;
-        var currentItem = items.filter(function (item) { return item.current; })[0] || null;
         var ips = [];
         items.forEach(function (item) {
           var ip = String(item.client_ip || '');
@@ -637,24 +641,25 @@
         var lastSeen = Math.max.apply(null, items.map(function (item) { return Number(item.last_seen_at) || 0; }).filter(Boolean));
         var li = document.createElement('li');
         li.className = 'guard-locked-row';
-        var who = escapeText(items[0].username) + (items[0].role === 'admin' ? '（管理员）' : '');
+        var who = escapeText(items[0].username) + (items[0].role === 'admin' ? sessionText('（管理员）', ' (Admin)') : '');
         var metaLines = [
           escapeText(describeClient(items[0])),
-          '登录于 ' + escapeText(fmtSessionTime(firstLogin)) + ' · 最近活动 ' + escapeText(fmtSessionTime(lastSeen))
+          sessionText('登录于 ', 'Signed in ') + escapeText(fmtSessionTime(firstLogin)) + sessionText(' · 最近活动 ', ' · Last active ') + escapeText(fmtSessionTime(lastSeen))
         ];
-        if (group.deviceId) metaLines.push('设备标识 ' + escapeText(group.deviceId.slice(0, 12)));
-        if (ips.length > 1) metaLines.push('来源 IP ' + escapeText(ips.join(' / ')));
+        if (group.deviceId) metaLines.push(sessionText('设备标识 ', 'Device ID ') + escapeText(group.deviceId.slice(0, 12)));
+        if (ips.length > 1) metaLines.push(sessionText('来源 IP ', 'Source IP ') + escapeText(ips.join(' / ')));
         // 同一设备多条会话合成一行：数量写出来，操作合并成「踢出该设备」。
         var revokeIds = items.filter(function (item) { return !item.current; }).map(function (item) { return String(item.id); });
         var action;
         if (!revokeIds.length) {
-          action = '<span class="guard-locked-meta">当前会话</span>';
+          action = '<span class="guard-locked-meta">' + translate('当前会话') + '</span>';
         } else {
-          var label = items.length > 1 ? ('踢出该设备（' + revokeIds.length + '）') : '踢出';
+          var label = items.length > 1 ? sessionText('踢出该设备（' + revokeIds.length + '）', 'End sessions (' + revokeIds.length + ')') : sessionText('踢出', 'End session');
           action = '<button type="button" class="guard-unlock guard-revoke" data-sessions="' + escapeText(revokeIds.join(',')) + '">' + label + '</button>';
         }
+        li.setAttribute('data-i18n-skip', '');
         li.innerHTML = '<span class="guard-locked-ip">' + who
-          + (items.length > 1 ? '<br><small class="guard-locked-meta">同一台设备 ' + items.length + ' 个会话</small>' : '')
+          + (items.length > 1 ? '<br><small class="guard-locked-meta">' + sessionText('同一台设备 ' + items.length + ' 个会话', items.length + ' sessions on this device') + '</small>' : '')
           + '</span>'
           + '<span class="guard-locked-meta">' + metaLines.join('<br>') + '</span>'
           + action;
@@ -663,8 +668,9 @@
     }
     if (sessionCount) {
       var max = Number((payload && payload.max_per_user) || 0);
-      var deviceText = groups.length !== rows.length ? ('（归并自 ' + rows.length + ' 条会话 · ' + groups.length + ' 台设备）') : '';
-      sessionCount.textContent = rows.length + ' 个登录会话' + deviceText + (max > 0 ? '（每账户上限 ' + max + '）' : '');
+      var deviceText = groups.length !== rows.length ? sessionText(' · ' + groups.length + ' 台设备', ' · Devices ' + groups.length) : '';
+      var limit = max > 0 ? sessionText(' · 每账户上限 ' + max, ' · Limit per account ' + max) : '';
+      sessionCount.textContent = sessionText(rows.length + ' 个会话', 'Sessions ' + rows.length) + deviceText + limit;
     }
     if (window.lucide && window.lucide.createIcons) window.lucide.createIcons();
   }
@@ -685,8 +691,8 @@
         .split(',').map(function (value) { return value.trim(); }).filter(Boolean);
       if (!ids.length) return;
       var question = ids.length > 1
-        ? ('确认结束这 ' + ids.length + ' 个登录会话（同一台设备）？该设备需要重新登录。')
-        : '确认结束该登录会话？对方需要重新登录。';
+        ? sessionText('确认结束这 ' + ids.length + ' 个登录会话（同一台设备）？该设备需要重新登录。', 'End ' + ids.length + ' sessions on this device? It will need to sign in again.')
+        : sessionText('确认结束该登录会话？对方需要重新登录。', 'End this session? The user will need to sign in again.');
       if (!window.confirm(question)) return;
       button.disabled = true;
       Promise.all(ids.map(function (sessionId) {
@@ -699,6 +705,7 @@
         });
     });
     if (sessionRefresh) sessionRefresh.addEventListener('click', loadLoginSessions);
+    document.getElementById('runtime-form').addEventListener('runtimesaved', loadLoginSessions);
     loadLoginSessions();
     // 列表只用来看一眼，30 秒刷一次；刷新时不动任何输入控件。
     window.setInterval(loadLoginSessions, 30000);

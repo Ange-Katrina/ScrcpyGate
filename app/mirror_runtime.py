@@ -1057,7 +1057,7 @@ class MirrorSession:
         options = await asyncio.to_thread(rt.encoder_options, self.device_id)
         # Freeze the transport and protocol together for this generation, including ADB retries.
         use_webrtc = mode == "raw" and RTCBridge.configured(self.address or self.device_id, options.get("webrtc"))
-        version = "5.1" if use_webrtc else SCRCPY_SERVER_VERSION
+        version = "5.1" if use_webrtc else rt.get("SCRCPY_SERVER_VERSION", SCRCPY_SERVER_VERSION)
         bit_rate = min(bit_rate, round(options["max_mbps"] * 1000000))
         selected = resolve_encoder(report, bit_rate, options["SCRCPY_BITRATE_MODE"])
         requested_size, requested_fps = max_size, max_fps
