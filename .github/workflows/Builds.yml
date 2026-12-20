@@ -2,10 +2,10 @@ name: Builds
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main, dev, dev-WebRTC]
     tags: ["v*"]
   pull_request:
-    branches: [main, dev]
+    branches: [main, dev, dev-WebRTC]
   workflow_dispatch:
     inputs:
       deploy:
@@ -124,6 +124,14 @@ jobs:
             org.opencontainers.image.licenses=Apache-2.0
           cache-from: type=gha,scope=verified-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=verified-${{ matrix.arch }}
+      - name: Verify bundled RTC helpers
+        run: |
+          docker run --rm --entrypoint sh scrcpygate-ci:${{ matrix.arch }} -ec '
+            test -x /app/bin/sg-bridge
+            test -x /app/bin/sg-android
+            test -s /app/licenses/rtc/Go
+            SG_RTC_TOKEN=$(python -c "import secrets; print(secrets.token_hex(32))") timeout 15 /app/bin/sg-bridge bridge </dev/null
+          '
       - name: Check bridge and host-network startup
         env:
           IMAGE: scrcpygate-ci:${{ matrix.arch }}
@@ -296,7 +304,7 @@ jobs:
     needs: [checks, publish]
     if: >-
       (github.event_name == 'workflow_dispatch' && inputs.deploy == true) ||
-      (github.event_name == 'push' && github.ref_type == 'branch' &&
+      (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name != 'dev-WebRTC' &&
        vars.SCRCPYGATE_DEPLOY_BRANCH != '' && github.ref_name == vars.SCRCPYGATE_DEPLOY_BRANCH)
     runs-on: ubuntu-24.04
     timeout-minutes: 45

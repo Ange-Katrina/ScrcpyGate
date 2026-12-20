@@ -173,7 +173,9 @@ def device_payload(
         "session": session,
     }
     # A boolean hint for the single-view page. Only the video WS can authorize a peer.
-    if payload["enabled"] and payload["can_view"] and RTCBridge.configured(device.get("address") or real_id):
+    if payload["enabled"] and payload["can_view"] and RTCBridge.configured(
+        device.get("address") or real_id, device.get("webrtc")
+    ):
         payload["rtc_available"] = True
     if include_address:
         try:

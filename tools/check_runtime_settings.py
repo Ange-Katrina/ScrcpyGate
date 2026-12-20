@@ -74,6 +74,17 @@ class RuntimeSettingsTests(unittest.TestCase):
             rt._live.clear()
             self.assertEqual(rt.encoder_options("phone")["SCRCPY_BITRATE_MODE"], "vbr")
 
+    def test_webrtc_is_a_device_only_override(self):
+        with self.assertRaises(ValueError):
+            rt.validate({"webrtc": True})
+        with self.assertRaises(ValueError):
+            rt.validate({"webrtc": "true"}, device=True)
+        settings = {rt.key("phone"): '{"webrtc": true, "max_mbps": 3}'}
+        with patch.object(storage, "get_settings", return_value=settings):
+            self.assertIs(rt.encoder_options("phone")["webrtc"], True)
+            self.assertIsNone(rt.encoder_options("other")["webrtc"])
+            self.assertEqual(rt.encoder_options("phone")["max_mbps"], 3)
+
     def test_new_viewer_uses_admin_default_transport_unless_saved_or_unavailable(self):
         from app.routers.admin_video import _build_video_updates
         from app.services.domain_helpers import user_video_fallback, user_video_options

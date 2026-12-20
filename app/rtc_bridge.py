@@ -119,17 +119,23 @@ class RTCSetupError(ConnectionError):
 
 class RTCBridge:
     @staticmethod
-    def configured(target):
+    def allowed(target, override=None):
         allow = os.environ.get("SG_RTC_TARGET", "").strip()
-        return bool(allow and allow != "*" and allow == target
-                    and env_str("SCRCPY_SERVER_VERSION", "3.1") == "5.1"
+        if not target or target == "*" or (allow and target != allow):
+            return False
+        if override is not None:
+            return override is True
+        return bool(allow and env_str("SCRCPY_SERVER_VERSION", "3.1") == "5.1")
+
+    @classmethod
+    def configured(cls, target, override=None):
+        return bool(cls.allowed(target, override)
                     and Path(os.environ.get("SG_RTC_BRIDGE") or "bin/sg-bridge").is_file()
                     and Path(os.environ.get("SG_RTC_AGENT") or "bin/sg-android").is_file())
 
     @classmethod
-    def select(cls, adb_path, target, version, mode):
-        allow = os.environ.get("SG_RTC_TARGET", "").strip()
-        if not allow or allow == "*" or target != allow or version != "5.1" or mode != "raw":
+    def select(cls, adb_path, target, version, mode, *, override=None):
+        if version != "5.1" or mode != "raw" or not cls.allowed(target, override):
             return None
         host = Path(os.environ.get("SG_RTC_BRIDGE") or "bin/sg-bridge")
         agent = Path(os.environ.get("SG_RTC_AGENT") or "bin/sg-android")

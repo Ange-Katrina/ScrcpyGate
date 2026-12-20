@@ -149,4 +149,4 @@ The upstream checkout must contain both pinned commits.
 
 ## Optional WebRTC helpers
 
-The optional Go programs under rtc use [Pion WebRTC v4.2.30](https://github.com/pion/webrtc/tree/v4.2.30), [Pion RTP v1.10.6](https://github.com/pion/rtp/tree/v1.10.6) and [Pion RTCP v1.2.21](https://github.com/pion/rtcp/tree/v1.2.21) under the MIT license. See rtc/go.mod and rtc/go.sum for the complete dependency set. The default application image does not include the helper binaries. Redistributors of built helpers should include the applicable Go and dependency copyright notices and license texts.
+The optional Go programs under rtc use [Pion WebRTC v4.2.30](https://github.com/pion/webrtc/tree/v4.2.30), [Pion RTP v1.10.6](https://github.com/pion/rtp/tree/v1.10.6) and [Pion RTCP v1.2.21](https://github.com/pion/rtcp/tree/v1.2.21) under the MIT license. See rtc/go.mod and rtc/go.sum for the complete dependency set. The application image includes both helpers and their Go and module licenses under /app/licenses/rtc/. Redistributors of built helpers should include the applicable Go and dependency copyright notices and license texts.

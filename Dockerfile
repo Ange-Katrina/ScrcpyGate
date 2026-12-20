@@ -1,4 +1,23 @@
 ARG PYTHON_IMAGE=python:3.12-alpine
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS rtc-build
+ARG TARGETARCH
+WORKDIR /src/rtc
+COPY rtc/go.mod rtc/go.sum ./
+RUN go mod download
+COPY rtc/*.go rtc/build.sh ./
+RUN sh build.sh "$TARGETARCH"
+RUN set -eu; \
+    mkdir /licenses; \
+    cp "$(go env GOROOT)/LICENSE" /licenses/Go; \
+    CGO_ENABLED=0 GOOS=linux GOARCH="$TARGETARCH" go list -mod=readonly -deps \
+      -f '{{with .Module}}{{if not .Main}}{{.Dir}}{{end}}{{end}}' . > /tmp/modules; \
+    modcache=$(go env GOMODCACHE); \
+    sort -u /tmp/modules | while read -r dir; do \
+      [ -n "$dir" ] || continue; \
+      name=$(echo "${dir#"$modcache"/}" | tr / _); \
+      cp "$dir/LICENSE" "/licenses/$name"; \
+    done
+
 FROM ${PYTHON_IMAGE}
 
 # Local builds use VERSION; CI supplies a validated release/development version.
@@ -28,6 +47,8 @@ RUN python -m venv /app/venv && \
       pip install --no-cache-dir -r requirements.txt; \
     fi
 
+COPY --from=rtc-build /src/build/rtc/ /app/bin/
+COPY --from=rtc-build /licenses/ /app/licenses/rtc/
 COPY app/ app/
 COPY static/ static/
 COPY LICENSE THIRD_PARTY.md VERSION ./

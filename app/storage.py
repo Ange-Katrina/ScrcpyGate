@@ -3033,18 +3033,28 @@ def delete_user(username: str) -> None:
 def list_devices_for_user(username: str, is_admin: bool = False) -> list[dict]:
     with db_connect() as conn:
         if is_admin:
-            rows = conn.execute("SELECT d.*, 1 AS can_view, 1 AS can_control FROM devices d ORDER BY d.id").fetchall()
+            rows = conn.execute(
+                """SELECT d.*, 1 AS can_view, 1 AS can_control, s.value AS runtime_options
+                   FROM devices d LEFT JOIN settings s ON s.key = ? || d.id ORDER BY d.id""",
+                (rt.KEY + ":",),
+            ).fetchall()
         else:
             rows = conn.execute(
                 """
-                SELECT d.*, ud.can_view, ud.can_control
+                SELECT d.*, ud.can_view, ud.can_control, s.value AS runtime_options
                 FROM devices d JOIN user_devices ud ON d.id=ud.device_id
+                LEFT JOIN settings s ON s.key = ? || d.id
                 WHERE ud.username=? AND ud.can_view=1 AND d.enabled=1
                 ORDER BY d.id
                 """,
-                (username,),
+                (rt.KEY + ":", username),
             ).fetchall()
-    return [dict(row) for row in rows]
+    devices = [dict(row) for row in rows]
+    for device in devices:
+        raw = device.pop("runtime_options")
+        if raw:
+            device["webrtc"] = rt.decode(raw, device=True).get("webrtc")
+    return devices
 
 
 def get_user_video_preference(username: str) -> dict | None:

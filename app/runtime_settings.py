@@ -163,6 +163,10 @@ def validate(values, device=False, *, inherited=None):
     if not isinstance(values, dict):
         raise ValueError("Invalid settings")
     for name, value in values.items():
+        if device and name == "webrtc":
+            if type(value) is not bool:
+                raise ValueError(name)
+            continue
         if name not in FIELDS or (device and FIELDS[name][0] != "encoder"):
             raise ValueError("Unsupported setting")
         rule = FIELDS[name][3]
@@ -212,9 +216,15 @@ def revision(raw):
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def describe(raw, device_id):
+def describe(raw, device_id, address=None):
     values = decode(raw, bool(device_id))
     fields = []
+    if device_id:
+        from .rtc_bridge import RTCBridge
+        target = address or device_id
+        fields.append(dict(name="webrtc", group="encoder", kind="bool", rule=None,
+                           zh="WebRTC 视频（5.1 · raw）", en="WebRTC video (5.1 · raw)",
+                           default=RTCBridge.allowed(target), source="env" if os.getenv("SG_RTC_TARGET") else "default"))
     for name, (group, zh, en, rule) in FIELDS.items():
         if device_id and group != "encoder":
             continue
@@ -252,6 +262,8 @@ def encoder_options(device_id):
     network = network_limit_mbps(tier)
     current = _live
     options = {n: device.get(n, current.get(n, _fallback(n))) for n, spec in FIELDS.items() if spec[0] == "encoder"}
+    # An absent override inherits the deployment's exact ADB target.
+    options["webrtc"] = device.get("webrtc")
     options["auto_rate"] = tier == "auto"
     global_limit = current.get("max_mbps", 10)
     options["limit_source"] = "device" if options["max_mbps"] < global_limit else "global"

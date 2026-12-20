@@ -45,13 +45,14 @@ def image_metadata(event: str, ref: str, sha: str, repository: str) -> dict[str,
     image = f"ghcr.io/{repository.split('/')[0].lower()}/scrcpygate"
     source = source_version()
     channel = "pr" if event == "pull_request" else "preview"
-    if ref in {"refs/heads/main", "refs/heads/dev"}:
+    branch_tag = {"refs/heads/main": "edge", "refs/heads/dev": "dev", "refs/heads/dev-WebRTC": "dev-WebRTC"}.get(ref)
+    if branch_tag:
         channel = ref.rsplit("/", 1)[-1]
     build_version = f"{source}-dev.{channel}.g{sha[:12]}"
     publish = event in {"push", "workflow_dispatch"}
     tags = [f"{image}:sha-{sha}"]
-    if ref in {"refs/heads/main", "refs/heads/dev"}:
-        tags.append(f"{image}:{'edge' if ref.endswith('/main') else 'dev'}")
+    if branch_tag:
+        tags.append(f"{image}:{branch_tag}")
     elif ref.startswith("refs/tags/"):
         version = ref.removeprefix("refs/tags/")
         match = validate_release_tag(version)

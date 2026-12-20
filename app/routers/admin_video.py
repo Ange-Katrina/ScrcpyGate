@@ -16,6 +16,7 @@ from .. import runtime_settings as rt
 from ..booleans import InvalidBooleanValue, parse_bool_strict
 from ..http_helpers import parse_body, parse_bool, video_option_error_message
 from ..mirror_manager import manager
+from ..rtc_bridge import RTCBridge
 from ..services.audit_service import audit_request
 from ..video_options import (
     BANDWIDTH_PRESET_KEYS,
@@ -1251,11 +1252,12 @@ _runtime_lock = asyncio.Lock()
 async def runtime_config(request: Request, device_id: str = ""):
     security.require_admin(request)
     devices = await asyncio.to_thread(storage.list_all_devices)
-    if device_id and not any(d["id"] == device_id for d in devices):
+    device = next((d for d in devices if d["id"] == device_id), None)
+    if device_id and device is None:
         raise HTTPException(404, "Device not found")
     raw = await asyncio.to_thread(storage.get_setting, rt.key(device_id))
     return {
-        **rt.describe(raw, device_id),
+        **rt.describe(raw, device_id, device["address"] if device else None),
         "devices": [{"id": d["id"], "name": d["name"]} for d in devices],
         "ceiling": rt.get("max_mbps", 10),
     }
@@ -1276,18 +1278,28 @@ async def save_runtime_config(request: Request, device_id: str = ""):
     def persist():
         with storage.db_connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            if device_id and not conn.execute("SELECT 1 FROM devices WHERE id=?", (device_id,)).fetchone():
-                raise HTTPException(404, "Device not found")
+            address = None
+            if device_id:
+                device = conn.execute("SELECT address FROM devices WHERE id=?", (device_id,)).fetchone()
+                if not device:
+                    raise HTTPException(404, "Device not found")
+                address = device["address"] or device_id
             row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
             previous = row["value"] if row else ""
             if payload.get("revision") != rt.revision(previous):
                 raise HTTPException(409, "Settings changed. Reload before saving.")
+            old = rt.decode(previous, bool(device_id))
+            if values.get("webrtc") and not old.get("webrtc"):
+                if not RTCBridge.allowed(address, True):
+                    raise HTTPException(422, "Device is outside SG_RTC_TARGET")
+                if not RTCBridge.configured(address, True):
+                    raise HTTPException(422, "WebRTC helpers unavailable")
             conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (key, raw))
             conn.commit()
-            return rt.decode(previous, bool(device_id))
+            return old, address
 
     async with _runtime_lock:
-        old = await asyncio.to_thread(persist)
+        old, address = await asyncio.to_thread(persist)
         changed = sorted(k for k in old.keys() | values.keys() if old.get(k) != values.get(k))
         if not device_id:
             rt.install(values)
@@ -1296,4 +1308,4 @@ async def save_runtime_config(request: Request, device_id: str = ""):
                 await asyncio.to_thread(setup_logging)
         audit_request(request, admin, "video_runtime_update", target_type="video_transport",
                       target_id=device_id or "all", metadata={"fields": changed})
-    return {"ok": True, **rt.describe(raw, device_id)}
+    return {"ok": True, "ceiling": rt.get("max_mbps", 10), **rt.describe(raw, device_id, address)}

@@ -1,6 +1,7 @@
 """Offline checks for the Android probe and stream startup. Run python -m tools.check_codec."""
 import asyncio
 import json
+import os
 import tempfile
 from threading import Barrier
 import unittest
@@ -202,6 +203,30 @@ class CaptureChecks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response["sessions"], {"public": {"device_id": "public", "running": True}})
         self.assertTrue(response["viewer_stop"]["viewer_hidden_stop_enabled"])
         all_sessions.assert_awaited_once()
+
+    async def test_webrtc_and_classic_sessions_share_one_process(self):
+        settings = {runtime.rt.key("phone"): '{"webrtc": true}'}
+
+        def start(server, callback, bitrate, size, fps, **kwargs):
+            server.video_bit_rate, server.max_size, server.max_fps = bitrate, size, fps
+            server.stream_mode = kwargs["stream_mode"]
+            return True
+
+        with (patch.dict(os.environ, SG_RTC_TARGET="", SG_RTC_BRIDGE=__file__, SG_RTC_AGENT=__file__),
+              patch.object(runtime, "SCRCPY_SERVER_VERSION", "3.1"),
+              patch.object(runtime.storage, "get_settings", return_value=settings),
+              patch.object(runtime.storage, "get_setting", side_effect=lambda key, default="": default),
+              patch.object(runtime.adb_monitor, "ensure_connected", AsyncMock(return_value={"ok": True})),
+              patch.object(Scrcpy, "scrcpy_start", start)):
+            sessions = [runtime.MirrorSession(key, key, asyncio.get_running_loop()) for key in ("phone", "other")]
+            for session in sessions:
+                session._wait_for_stream_health = AsyncMock(return_value=True)
+                self.assertTrue(await session.start({"video_bit_rate": 3000000, "max_size": 1280, "max_fps": 30}))
+            for session, expected in zip(sessions, ("5.1", "3.1")):
+                self.assertEqual(session.scrcpy.server_version, expected)
+                self.assertEqual(session.scrcpy.webrtc_override, expected == "5.1")
+                self.assertEqual(session.protocol_demuxer.session_headers, expected == "5.1")
+                self.assertIn(f"Server {expected} ", session.scrcpy._build_server_command())
 
     async def test_start(self):
         for fail_first in (False, True):

@@ -173,6 +173,19 @@ class SignalingChecks(unittest.IsolatedAsyncioTestCase):
                 os.environ['SG_RTC_TARGET'] = value
                 self.assertIsNone(RTCBridge.select('adb', value, '5.1', 'raw'))
 
+    def test_per_device_override_respects_deployment_scope(self):
+        with patch.dict(os.environ, SG_RTC_TARGET='', SG_RTC_BRIDGE=__file__, SG_RTC_AGENT=__file__,
+                        SCRCPY_SERVER_VERSION='3.1'):
+            self.assertFalse(RTCBridge.configured('phone'))
+            self.assertTrue(RTCBridge.configured('phone', True))
+            self.assertIsNotNone(RTCBridge.select('adb', 'phone', '5.1', 'raw', override=True))
+            self.assertIsNone(RTCBridge.select('adb', 'phone', '5.1', 'protocol', override=True))
+            os.environ['SG_RTC_TARGET'] = 'other'
+            self.assertFalse(RTCBridge.configured('phone', True))
+            os.environ['SCRCPY_SERVER_VERSION'] = '5.1'
+            self.assertTrue(RTCBridge.configured('other'))
+            self.assertFalse(RTCBridge.configured('other', False))
+
     def test_cancelled_writer_and_failed_write_leave_no_pending(self):
         pipe = SignalingPipe.__new__(SignalingPipe)
         pipe._lock, pipe._pending, pipe._closed = threading.Lock(), {}, False
