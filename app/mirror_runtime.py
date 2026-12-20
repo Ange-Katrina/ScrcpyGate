@@ -1006,7 +1006,9 @@ class MirrorSession:
         for attempt, encoder in enumerate(attempts):
             if selected["name"]:
                 max_size, max_fps = supported_limits(report, requested_size, requested_fps, retry=bool(attempt))
-            encoder.update(max_size=max_size, max_fps=max_fps, limit_source=limit_source)
+            encoder.update(max_size=max_size, max_fps=max_fps, limit_source=limit_source, auto_rate=options.get("auto_rate", False))
+            if encoder["auto_rate"]:
+                encoder["uplink_mbps"] = options["SG_AUTO_UPLINK_MBPS"]
             if (max_size, max_fps) != (requested_size, requested_fps):
                 encoder["size_reason"] = "retry" if attempt else "probe"
                 log.warning(
@@ -1299,6 +1301,9 @@ class MirrorSession:
     ) -> bool:
         scpy = Scrcpy()
         if encoder:
+            if encoder.get("auto_rate"):
+                from .auto_rate import AutoRate
+                scpy.auto_rate = AutoRate(bit_rate, encoder["limit_source"], encoder["uplink_mbps"])
             scpy.encoder_name = encoder["name"]
             if "interval" in encoder:
                 scpy.frame_interval = encoder["interval"]

@@ -731,7 +731,7 @@
         $('devDetailAvatar').textContent = devInit(d);
         $('devDetailName').textContent = d.name;
         var encoder = d.streaming && d.quality && d.quality.encoder;
-        var sources = {preset:'画质预设', global:'全局码率上限', device:'设备码率上限', encoder:'编码器声明上限'};
+        var sources = {network:'网络预设', preset:'画质预设', global:'全局码率上限', device:'设备码率上限', encoder:'编码器声明上限'};
         fact('devFactTarget', encoder ? d.quality.requestedMbps + ' → ' + encoder.bitrate / 1000000 + ' Mbps' : '—');
         fact('devFactLimit', encoder && sources[encoder.limit_source] ? tr(sources[encoder.limit_source]) : '—');
         var codec = d.codec;

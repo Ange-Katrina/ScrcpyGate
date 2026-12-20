@@ -31,7 +31,7 @@ RUN python -m venv /app/venv && \
 COPY app/ app/
 COPY static/ static/
 COPY LICENSE THIRD_PARTY.md VERSION ./
-COPY adb_manager.py scrcpy.py scrcpy-server scrcpy-server-v5.1 docker-entrypoint.sh ./
+COPY adb_manager.py scrcpy.py scrcpy-server scrcpy-server-v5.1 scrcpy-server-auto-3.1 scrcpy-server-auto-5.1 docker-entrypoint.sh ./
 COPY adb/linux/ adb/linux/
 
 RUN python -c 'import os; from pathlib import Path; from app.version import validate_version; p = Path("/app/VERSION"); value = os.environ.get("SCRCPYGATE_VERSION") or p.read_text().strip(); p.write_text(validate_version(value) + "\n", encoding="utf-8")'

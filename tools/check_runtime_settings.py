@@ -65,7 +65,7 @@ class RuntimeSettingsTests(unittest.TestCase):
     def test_device_inheritance(self):
         device = {"max_mbps": 7, "SCRCPY_I_FRAME_INTERVAL": 2}
         with patch.dict(os.environ, SCRCPY_BITRATE_MODE="vbr"), \
-                patch.object(storage, "get_setting", return_value=json.dumps(device)), \
+                patch.object(storage, "get_settings", return_value={rt.key("phone"): json.dumps(device)}), \
                 patch.object(rt, "_live", {"max_mbps": 4, "SCRCPY_BITRATE_MODE": "cbr"}):
             resolved = rt.encoder_options("phone")
             self.assertEqual(resolved["max_mbps"], 4)
@@ -73,6 +73,71 @@ class RuntimeSettingsTests(unittest.TestCase):
             self.assertEqual(resolved["SCRCPY_I_FRAME_INTERVAL"], 2)
             rt._live.clear()
             self.assertEqual(rt.encoder_options("phone")["SCRCPY_BITRATE_MODE"], "vbr")
+
+    def test_network_does_not_rewrite_quality(self):
+        from app.routers.admin_video import _build_video_updates
+        settings = dict(storage.DEFAULT_SETTINGS, video_preset_balanced_max_fps="48")
+        for tier in ("auto", "2mbps", "5mbps", "10mbps", "20mbps", ""):
+            updates = _build_video_updates({"bandwidth_preset": tier}, settings)
+            self.assertEqual(updates, {
+                "video_bandwidth_preset": tier,
+                "video_bandwidth_profile": f"h264:{tier}" if tier else "",
+            })
+            settings.update(updates)
+            self.assertFalse(any(k.startswith("video_preset_") for k in _build_video_updates({}, settings)))
+
+    def test_automatic_network_feedback(self):
+        from app.auto_rate import AutoRate, Feedback
+        from app.mirror_websocket import validate_client_control_payload
+
+        # A zero-ms sample is valid on a coarse local clock.
+        sample = Feedback()
+        for i, delay in enumerate((0, .24, .24)):
+            sample.sent, sample.token = i, str(i)
+            sample.ack({"token": str(i)}, i + delay, False)
+        self.assertEqual(sample.bad, 2)
+        sample.ack({"token": "2"}, 3, False)
+        self.assertEqual(sample.bad, 2)
+        sample.token = "new"
+        sample.ack({"token": "new", "loss": True}, 2.01, True)
+        self.assertEqual(sample.bad, 3)
+        self.assertFalse(validate_client_control_payload(bytes([125, 0, 1, 2, 3]))[0])
+
+        policy = AutoRate(6_500_000, uplink_mbps=10)
+        policy.target = policy.decide(3, False, True, 1)
+        self.assertEqual(policy.target, 2_600_000)
+        policy.target = policy.decide(3, True, False, 2)
+        self.assertEqual(policy.target, 1_800_000)
+        self.assertEqual(policy.decide(1, False, True, 5), policy.target)
+        self.assertGreater(policy.decide(1, False, True, 8), policy.target)
+        for t in range(9, 60):
+            policy.target = policy.decide(1, False, True, t)
+        self.assertEqual(policy.target, policy.ceiling)
+
+    def test_auto_budget_uses_actual_video(self):
+        from app.auto_rate import AutoRate
+        rate = AutoRate(6_500_000, uplink_mbps=4.5)
+        self.assertFalse(rate.measure(3, 0))
+        rate.total_bytes = 750_000  # 2 Mbps per viewer for 3 s
+        self.assertTrue(rate.measure(3, 3))
+        self.assertFalse(rate.measure(1, 4))
+        rate.total_bytes += 750_000
+        self.assertFalse(rate.measure(1, 7))
+        settings = {"video_bandwidth_profile": "h264:auto", rt.key("phone"): '{"SG_AUTO_UPLINK_MBPS":4.5}'}
+        with patch.object(storage, "get_settings", return_value=settings):
+            options = rt.encoder_options("phone")
+            self.assertTrue(options["auto_rate"])
+            self.assertEqual(options["SG_AUTO_UPLINK_MBPS"], 4.5)
+
+    def test_network_ceiling(self):
+        settings = {"video_bandwidth_preset": "2mbps"}
+        with patch.object(storage, "get_settings", return_value=settings), patch.object(rt, "_live", {"max_mbps": 6}):
+            self.assertEqual(rt.encoder_options("phone")["max_mbps"], 1.3)
+            self.assertEqual(rt.encoder_options("phone")["limit_source"], "network")
+            settings["video_bandwidth_profile"] = "h264:20mbps"
+            self.assertEqual(rt.encoder_options("phone")["max_mbps"], 6)
+            settings[rt.key("phone")] = json.dumps({"max_mbps": 1})
+            self.assertEqual(rt.encoder_options("phone")["limit_source"], "device")
 
     def test_queue_snapshot(self):
         with patch.object(rt, "_live", {"VIDEO_QUEUE_MAXSIZE": 22, "VIDEO_QUEUE_SOFT_LIMIT": 7}):

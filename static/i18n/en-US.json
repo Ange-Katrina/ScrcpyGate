@@ -1577,21 +1577,22 @@
       "low_latency": "Low latency"
     },
     "bandwidth": {
+      "auto": {"label": "Auto", "description": "Adjusts to viewer count, round-trip delay and packet loss. Recovers gradually."},
       "2mbps": {
-        "label": "2 Mbps",
-        "description": "Ultra-low uplink · weak networks or single-device low bitrate"
+        "label": "Limited · 2 Mbps",
+        "description": "Target bitrate capped at 1.3 Mbps per stream"
       },
       "5mbps": {
-        "label": "5 Mbps",
-        "description": "Balanced · home broadband with a few concurrent viewers"
+        "label": "Standard · 5 Mbps",
+        "description": "Target bitrate capped at 3.2 Mbps per stream"
       },
       "10mbps": {
-        "label": "10 Mbps",
-        "description": "High definition · fast uplink with multiple streams"
+        "label": "Fast · 10 Mbps",
+        "description": "Target bitrate capped at 6.5 Mbps per stream"
       },
       "20mbps": {
-        "label": "20 Mbps",
-        "description": "Maximum · best quality when uplink is plentiful"
+        "label": "High capacity · 20 Mbps",
+        "description": "Target bitrate capped at 8.5 Mbps per stream"
       }
     },
     "video_error": {

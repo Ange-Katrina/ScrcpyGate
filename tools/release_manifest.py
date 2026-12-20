@@ -32,6 +32,8 @@ ROOT_FILES = (
     "requirements.txt",
     "scrcpy-server",
     "scrcpy-server-v5.1",
+    "scrcpy-server-auto-3.1",
+    "scrcpy-server-auto-5.1",
     "rtc/README.md",
     "rtc/go.mod",
     "rtc/go.sum",

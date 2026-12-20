@@ -1577,21 +1577,22 @@
       "low_latency": "低延迟"
     },
     "bandwidth": {
+      "auto": {"label": "自动", "description": "按观看人数、往返延迟和丢包动态调节，网络恢复后逐步提高清晰度。"},
       "2mbps": {
-        "label": "2 Mbps",
-        "description": "极省上行 · 弱网或单设备低码率场景"
+        "label": "弱网 · 2 Mbps",
+        "description": "每路目标码率上限 1.3 Mbps"
       },
       "5mbps": {
-        "label": "5 Mbps",
-        "description": "均衡 · 适合家庭宽带与少量并发观看"
+        "label": "标准 · 5 Mbps",
+        "description": "每路目标码率上限 3.2 Mbps"
       },
       "10mbps": {
-        "label": "10 Mbps",
-        "description": "高清 · 适合高速宽带与多路并发"
+        "label": "高速 · 10 Mbps",
+        "description": "每路目标码率上限 6.5 Mbps"
       },
       "20mbps": {
-        "label": "20 Mbps",
-        "description": "极致 · 上行充裕时获得最佳画质"
+        "label": "宽裕 · 20 Mbps",
+        "description": "每路目标码率上限 8.5 Mbps"
       }
     },
     "video_error": {

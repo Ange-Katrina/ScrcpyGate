@@ -22,6 +22,7 @@ FIELDS = {
     "login_notice": ("login", "登录公告", "Login notice", 240),
     "show_version": ("login", "显示版本号", "Show version", None),
     "SCRCPY_BITRATE_MODE": ("encoder", "码率模式", "Bitrate mode", ["auto", "cbr", "vbr"]),
+    "SG_AUTO_UPLINK_MBPS": ("encoder", "自动档每台设备上行预算 (Mbps)", "Auto uplink budget per device (Mbps)", (0.5, 1000)),
     "max_mbps": ("encoder", "码率上限 (Mbps)", "Bitrate ceiling (Mbps)", (0.1, 10)),
     "SCRCPY_I_FRAME_INTERVAL": ("encoder", "关键帧间隔 (秒)", "Keyframe interval (s)", (1, 60)),
     "SCRCPY_LOW_LATENCY_ENCODER_HINTS": ("encoder", "低延迟提示", "Low latency hints", None),
@@ -234,10 +235,17 @@ def install(values):
 
 def encoder_options(device_id):
     from . import storage
-    device = decode(storage.get_setting(key(device_id)), True)
+    from .video_options import bandwidth_preset_value, network_limit_mbps
+    settings = storage.get_settings([key(device_id), "video_bandwidth_profile", "video_bandwidth_preset"])
+    device = decode(settings.get(key(device_id)), True)
+    tier = bandwidth_preset_value(settings.get("video_bandwidth_profile") or settings.get("video_bandwidth_preset"))
+    network = network_limit_mbps(tier)
     current = _live
     options = {n: device.get(n, current.get(n, _fallback(n))) for n, spec in FIELDS.items() if spec[0] == "encoder"}
+    options["auto_rate"] = tier == "auto"
     global_limit = current.get("max_mbps", 10)
     options["limit_source"] = "device" if options["max_mbps"] < global_limit else "global"
     options["max_mbps"] = min(options["max_mbps"], global_limit)
+    if network is not None and network < options["max_mbps"]:
+        options.update(max_mbps=network, limit_source="network")
     return options

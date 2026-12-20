@@ -200,6 +200,16 @@
                         <div class="param-field-error" id="err-bitrate"><i data-lucide="circle-alert"></i><span>码率需在 0.1-10 Mbps 之间</span></div>
                       </div>
                     </div>
+                    <div class="param-row" id="row-bandwidth">
+                      <div class="param-copy">
+                        <div class="param-label"><i data-lucide="gauge"></i>网络预设</div>
+                        <div class="param-desc">按每路可用上行选择。只限制目标码率，保留分辨率和帧率。</div>
+                      </div>
+                      <div class="param-control param-control-col">
+                        <div class="bw-tier-list" id="bw-tier-list" role="radiogroup" aria-label="网络预设"></div>
+                        <div class="bw-tier-note" id="bw-tier-note" aria-live="polite"></div>
+                      </div>
+                    </div>
                   </div>
                   <details class="admin-disclosure param-group" open>
                     <summary class="param-group-title"><i data-lucide="users"></i>用户画质控制</summary>
@@ -213,16 +223,6 @@
                           <option value="">正在加载</option>
                         </select>
                         <div class="param-desc" id="default-preset-note">应急兼容仅在所有普通预设失效时自动使用，且不可修改。</div>
-                      </div>
-                    </div>
-                    <div class="param-row" id="row-bandwidth">
-                      <div class="param-copy">
-                        <div class="param-label"><i data-lucide="gauge"></i>带宽预设</div>
-                        <div class="param-desc">点击档位后保存，将自动调整全部画质预设的码率、分辨率与帧率，避免占满上行带宽</div>
-                      </div>
-                      <div class="param-control param-control-col">
-                        <div class="bw-tier-list" id="bw-tier-list"></div>
-                        <div class="bw-tier-note" id="bw-tier-note"></div>
                       </div>
                     </div>
                     <div class="param-row" id="row-max-size-limit">
@@ -800,11 +800,11 @@
 
   <div class="q-modal-mask" id="modal-bandwidth" role="dialog" aria-modal="true" aria-labelledby="bandwidth-title">
     <div class="q-modal">
-      <div class="q-modal-head"><h3 class="q-modal-title" id="bandwidth-title">切换带宽档位</h3><button class="q-modal-close" type="button" data-close aria-label="关闭"><i data-lucide="x"></i></button></div>
+      <div class="q-modal-head"><h3 class="q-modal-title" id="bandwidth-title">切换网络预设</h3><button class="q-modal-close" type="button" data-close aria-label="关闭"><i data-lucide="x"></i></button></div>
       <div class="q-modal-body">
-        <p class="q-modal-target" id="bw-confirm-title">切换带宽档位</p>
+        <p class="q-modal-target" id="bw-confirm-title">切换网络预设</p>
         <ul class="bw-confirm-list" id="bw-confirm-list"></ul>
-        <div class="q-modal-warn"><i data-lucide="triangle-alert"></i><span>保存后，服务端会按推荐值覆盖全部内置预设的码率、分辨率与帧率；自定义预设不受影响。</span></div>
+        <div class="q-modal-warn"><i data-lucide="triangle-alert"></i><span>下次开播生效。全局、设备与编码器上限仍然有效。</span></div>
       </div>
       <div class="q-modal-foot">
         <button class="q-btn" type="button" data-close>取消</button>

@@ -18,6 +18,7 @@ from ..video_options import (
     PROFILE_NAMES,
     VideoOptionError,
     bandwidth_preset_value,
+    bandwidth_profile_value,
     enabled_profile_ids_value,
     enabled_stream_modes_value,
     int_value,
@@ -324,6 +325,7 @@ def _normalize_imported_video(section: dict) -> dict[str, str]:
         updates["video_bandwidth_preset"] = bandwidth_preset_value(
             section["video_bandwidth_preset"], strict=True
         )
+        updates["video_bandwidth_profile"] = bandwidth_profile_value(updates["video_bandwidth_preset"])
     profiles = profile_payloads({**storage.get_settings(), **updates})
     for key in _VIDEO_IMPORT_PROFILE_KEYS:
         if key not in section:

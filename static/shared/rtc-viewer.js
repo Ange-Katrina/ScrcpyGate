@@ -79,7 +79,10 @@
             var bytes = r.bytesReceived - previous.bytesReceived;
             var frames = r.framesDecoded - previous.framesDecoded;
             var elapsed = r.timestamp - previous.timestamp;
-            opts.rate(Math.max(0, bytes) * 8 / (elapsed * 1000), Math.max(0, frames) * 1000 / elapsed, r);
+            var lost = Math.max(0, r.packetsLost - previous.packetsLost);
+            var received = Math.max(0, r.packetsReceived - previous.packetsReceived);
+            opts.rate(Math.max(0, bytes) * 8 / (elapsed * 1000), Math.max(0, frames) * 1000 / elapsed, r,
+              lost >= 3 && lost > (lost + received) * 0.025);
             // A static screen alone is not a decoder failure.
             if (bytes > 0 && frames === 0 && !root.document.hidden) {
               if (!stallAt) stallAt = previous.timestamp;

@@ -74,6 +74,24 @@ flowchart LR
 
 The server starts scrcpy on the device over ADB and shares the H.264 stream with connected browsers. It checks device permissions and control ownership before forwarding input.
 
+### Automatic network preset
+
+Select **Auto** in the network presets and save before starting a new stream.
+Set the per-device upload budget in the encoder settings or with
+`SG_AUTO_UPLINK_MBPS` (default 10). For example, three viewers share 80% of
+10 Mbps, giving a target of up to 2.6 Mbps each. Divide a shared uplink among
+simultaneously active devices when assigning budgets. This is a target, not
+a traffic shaper or an Internet speed test.
+
+Auto uses the optional modified scrcpy servers documented in THIRD_PARTY.md.
+The shared encoder responds to viewer count, measured compressed output,
+WebSocket round-trip delay, queue pressure and browser WebRTC packet loss.
+A slow viewer can reduce quality for everyone on the same device. Recovery
+is gradual. No playback buffering, resolution or frame-rate changes are
+requested. Some hardware encoders may ignore runtime bitrate requests.
+Select a fixed network preset or follow the quality target to return to
+the official scrcpy server on the next stream.
+
 ## Docs
 
 | Task | Guides |

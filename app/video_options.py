@@ -142,7 +142,7 @@ BANDWIDTH_RECOMMENDATIONS = {
     },
 }
 
-BANDWIDTH_PRESET_KEYS = tuple(BANDWIDTH_RECOMMENDATIONS)
+BANDWIDTH_PRESET_KEYS = ("auto", *BANDWIDTH_RECOMMENDATIONS)
 BANDWIDTH_PROFILE_RECOMMENDATIONS = {
     DEFAULT_VIDEO_CODEC: BANDWIDTH_RECOMMENDATIONS,
 }
@@ -536,7 +536,7 @@ def bandwidth_profile_value(value: Any, default: str = "", *, strict: bool = Fal
     if ":" not in key:
         key = f"{DEFAULT_VIDEO_CODEC}:{key}"
     codec, tier = key.split(":", 1)
-    if codec not in BANDWIDTH_PROFILE_RECOMMENDATIONS or tier not in BANDWIDTH_PROFILE_RECOMMENDATIONS[codec]:
+    if codec not in BANDWIDTH_PROFILE_RECOMMENDATIONS or (tier != "auto" and tier not in BANDWIDTH_PROFILE_RECOMMENDATIONS[codec]):
         if strict:
             raise VideoOptionError(
                 "bandwidth_preset is invalid",
@@ -566,20 +566,14 @@ def bandwidth_preset_value(value: Any, default: str = "", *, strict: bool = Fals
     return profile_id.split(":", 1)[1] if profile_id else ""
 
 
-def bandwidth_preset_updates(settings: dict[str, Any] | None, tier: str | dict[str, Any]) -> dict[str, str]:
-    """按 codec-aware 带宽档生成内置预设更新(分辨率受全局上限约束)。"""
-    profile_id = bandwidth_profile_value(tier, strict=True)
-    codec, tier_key = profile_id.split(":", 1)
-    values = BANDWIDTH_PROFILE_RECOMMENDATIONS[codec][tier_key]
-    cap = max_size_limit_value((settings or {}).get("video_max_size_limit"))
-    updates: dict[str, str] = {}
-    for profile in NORMAL_PROFILE_NAMES:
-        for field in PROFILE_FIELDS:
-            recommended = int(values[profile][field])
-            if field == "max_size":
-                recommended = min(recommended, cap)
-            updates[profile_setting_key(profile, field)] = str(recommended)
-    return updates
+def network_limit_mbps(value: Any) -> float | None:
+    """Keep the highest legacy tier rate as a ceiling, never rewrite profiles."""
+    profile = bandwidth_profile_value(value)
+    if not profile or profile.endswith(":auto"):
+        return None
+    codec, tier = profile.split(":", 1)
+    rows = BANDWIDTH_PROFILE_RECOMMENDATIONS[codec][tier]
+    return max(row["video_bit_rate"] for row in rows.values()) / 1_000_000
 
 
 def profile_setting_key(profile: str, field: str) -> str:

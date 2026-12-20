@@ -70,6 +70,7 @@ class MultiViewerChecks(unittest.IsolatedAsyncioTestCase):
         token = self.session.reserve_viewer("single")
         with patch("app.mirror_runtime.adb_monitor.ensure_connected", return_value={"ok": True}), \
                 patch("app.mirror_runtime.storage.get_setting", side_effect=lambda k, default="": default), \
+                patch("app.mirror_runtime.storage.get_settings", return_value={"video_bandwidth_preset": "2mbps"}), \
                 patch.object(self.session, "_start_scrcpy", return_value=True) as start, \
                 patch.object(self.session, "_wait_for_stream_health", return_value=True):
             self.assertTrue(await self.session.start(target, reservation_token=token))
@@ -81,6 +82,7 @@ class MultiViewerChecks(unittest.IsolatedAsyncioTestCase):
             self.session.release_viewer_reservation(pending, "other")
             self.assertTrue(await self.session.start(target, reservation_token=token))
             start.assert_called_once()
+            self.assertLessEqual(start.call_args.args[0], 1_300_000)
             self.assertEqual(self.session.video_options["max_fps"], 30)
             self.assertEqual((await self.first.get_frame()).video["max_fps"], 30)
 

@@ -67,7 +67,6 @@
       var userQuality = { default_preset: 'balanced', enabled_presets: ['smooth','balanced','sharp','low_latency'], bandwidth_preset: '', max_size_limit: 1920 };
       var baselineUQ = null;
       var bandwidthTiers = [];
-      var bandwidthRecommendations = {};
       var pendingBandwidthTier = '';
       var resolutionCapOptions = [];
       // 预设分辨率下限（后端 min_preset_max_size，480p）：低于它的档位对预设不合法。
@@ -170,7 +169,6 @@
            max_size_limit: Number(d.max_size_limit || 1920),
          };
          bandwidthTiers = Array.isArray(d.bandwidth_presets) ? d.bandwidth_presets : [];
-         bandwidthRecommendations = (d.bandwidth_recommendations && typeof d.bandwidth_recommendations === 'object') ? d.bandwidth_recommendations : {};
          resolutionCapOptions = Array.isArray(d.resolution_cap_options) ? d.resolution_cap_options : [];
          if (Number(d.min_preset_max_size) > 0) minPresetMaxSizeValue = Number(d.min_preset_max_size);
           // 码率上限同样以后端为准（bps -> Mbps），并同步到表单属性。
@@ -355,6 +353,7 @@
         // 「应用」才把参数写进下方表单（并进入待保存变更）；点卡片本身只选中预览，
         // 所以单纯点一下预设不会制造待保存变更。
         var applied = String(p.id) === String(selectedPresetId || '');
+        var use = !custom && {smooth:'节省流量', balanced:'日常操作', sharp:'文字细节', low_latency:'快速交互'}[String(p.id).replace(/^p-/, '')];
         var ops = presetToggleHtml(p);
         ops += applied
           ? '<span class="preset-op-state"><i data-lucide="check"></i>' + esc(tr('已应用')) + '</span>'
@@ -367,7 +366,7 @@
         }
         return '<div class="preset-item' + (applied ? ' applied' : '') + '" data-preset-id="' + esc(p.id) + '">' +
           '<button class="preset-item-main" type="button" aria-pressed="false">' +
-            '<span class="preset-top"><span class="preset-name">' + esc(p.name) + '</span><i class="preset-check" data-lucide="check"></i></span>' +
+            '<span class="preset-top"><span class="preset-name">' + esc(p.name) + (use ? ' · ' + esc(tr(use)) : '') + '</span><i class="preset-check" data-lucide="check"></i></span>' +
             '<span class="preset-meta">' + presetMetaHtml(p) + '</span>' +
           '</button>' +
           '<span class="preset-ops">' + ops + '</span>' +
@@ -499,22 +498,17 @@
         for (var i = 0; i < bandwidthTiers.length; i++) {
           if (bandwidthTiers[i].key === k) return bandwidthTiers[i].label;
         }
-        return k ? String(k) : tr('自定义');
+        return k ? String(k) : tr('跟随画质');
+      }
+      function networkCeiling(key) {
+        var tier = bandwidthTiers.find(function (t) { return t.key === key; });
+        return Number(tier && tier.max_mbps) || 0;
       }
       function bandwidthPreviewRows(tierKey) {
-        var rec = bandwidthRecommendations && bandwidthRecommendations[tierKey];
-        var cap = Number(userQuality.max_size_limit) || 1920;
-        return BUILTIN_PRESETS.map(function (p) {
-          var name = String(p.id || '').replace(/^p-/, '');
-          var next = rec && rec[name];
-          var from = (p.width || '—') + '×' + (p.height || '—') + ' · ' + (p.fps || '—') + 'fps · ' + (p.bitrate || '—') + 'Mbps';
-          var to = '';
-          if (next) {
-            var maxSize = Math.min(Number(next.max_size) || 0, cap);
-            var mbps = Math.round((Number(next.video_bit_rate) || 0) / 100000) / 10;
-            to = maxSize + '×' + Math.round(maxSize * 9 / 16) + ' · ' + (next.max_fps || '—') + 'fps · ' + mbps + 'Mbps';
-          }
-          return { name: p.name, from: from, to: to };
+        var limit = networkCeiling(tierKey);
+        return BUILTIN_PRESETS.concat(CUSTOM_PRESETS).map(function (p) {
+          var rate = Number(p.bitrate);
+          return { name: p.name, from: rate + ' Mbps', to: (limit ? Math.min(rate, limit) : rate) + ' Mbps' };
         });
       }
       function renderBandwidthConfirm(tierKey) {
@@ -525,7 +519,7 @@
           return '<li><span class="bw-row-name">' + esc(row.name) + '</span><span class="bw-row-from">' + esc(row.from) + '</span><i data-lucide="arrow-right"></i><span class="bw-row-to">' + esc(row.to || tr('按推荐值')) + '</span></li>';
         }).join('') || '<li class="bw-row-empty">' + esc(tr('没有可预览的内置预设')) + '</li>';
         var title = $('bw-confirm-title');
-        if (title) title.textContent = tr('切换到 ' + tierLabel(tierKey) + ' 档后，内置预设将变为：');
+        if (title) title.textContent = tierLabel(tierKey) + ' · ' + tr('每路目标码率预览');
         refreshIcons();
       }
       function hasUQChanges() {
@@ -572,18 +566,18 @@
           tiers.innerHTML = bandwidthTiers.map(function (t) {
             var active = t.key === userQuality.bandwidth_preset;
             return '<button class="bw-tier-btn' + (active ? ' active' : '') + '" type="button" role="radio" aria-checked="' + (active ? 'true' : 'false') + '" data-tier="' + esc(t.key) + '" title="' + esc(t.description) + '">' + esc(t.label) + '</button>';
-          }).join('') + '<button class="bw-tier-btn' + (!userQuality.bandwidth_preset ? ' active' : '') + '" type="button" role="radio" aria-checked="' + (!userQuality.bandwidth_preset ? 'true' : 'false') + '" data-tier="" title="' + tr('手动维护各预设参数') + '">' + tr('自定义') + '</button>';
+          }).join('') + '<button class="bw-tier-btn' + (!userQuality.bandwidth_preset ? ' active' : '') + '" type="button" role="radio" aria-checked="' + (!userQuality.bandwidth_preset ? 'true' : 'false') + '" data-tier="" title="' + tr('按画质预设的目标码率开播') + '">' + tr('跟随画质') + '</button>';
           tiers.querySelectorAll('.bw-tier-btn').forEach(function (btn) {
             btn.addEventListener('click', function () {
               var key = btn.getAttribute('data-tier') || '';
               if (key === userQuality.bandwidth_preset) return;
-              if (!key) {
-                // 「自定义」只是停止自动调整，不覆盖任何预设，无需确认。
-                userQuality.bandwidth_preset = '';
+              if (!key || key === 'auto') {
+                // 「跟随画质」解除网络上限，不覆盖任何预设，无需确认。
+                userQuality.bandwidth_preset = key;
                 pendingBandwidthTier = '';
                 renderUserQualityControls();
                 renderSummary();
-                showToast(tr('已切换为自定义，不再自动调整预设参数'), 'info');
+                showToast(tr('已选择网络预设，保存后生效'), 'info');
                 return;
               }
               pendingBandwidthTier = key;
@@ -593,11 +587,10 @@
           });
           var note = $('bw-tier-note');
           if (note) {
-            var desc = '';
-            for (var i = 0; i < bandwidthTiers.length; i++) {
-              if (bandwidthTiers[i].key === userQuality.bandwidth_preset) desc = bandwidthTiers[i].description;
-            }
-            note.textContent = desc || tr('手动维护各预设参数，不自动调整');
+            var limit = networkCeiling(userQuality.bandwidth_preset);
+            var auto = bandwidthTiers.find(function (t) { return t.key === 'auto'; });
+            note.textContent = userQuality.bandwidth_preset === 'auto' && auto ? auto.description : limit ? tr('每路上限') + ' ' + limit + ' Mbps · ' + tr('三路合计') + ' ≤ ' +
+              Math.round(limit * 30) / 10 + ' Mbps' : tr('按画质预设的目标码率开播');
           }
         }
         var cap = $('sel-max-size-limit');
@@ -793,7 +786,7 @@
             push('可切换预设', baselineUQ.enabled_presets.map(presetDisplayName).join('、'), userQuality.enabled_presets.map(presetDisplayName).join('、'));
           }
           if (userQuality.bandwidth_preset !== baselineUQ.bandwidth_preset) {
-            push('带宽预设', tierLabel(baselineUQ.bandwidth_preset), tierLabel(userQuality.bandwidth_preset));
+            push('网络预设', tierLabel(baselineUQ.bandwidth_preset), tierLabel(userQuality.bandwidth_preset));
           }
           if (Number(userQuality.max_size_limit) !== Number(baselineUQ.max_size_limit)) {
             push('分辨率上限', capOptionLabel(baselineUQ.max_size_limit), capOptionLabel(userQuality.max_size_limit));
@@ -907,6 +900,8 @@
              max_fps: Math.round(Number(current.fps) || 30)
            };
          }
+         // Saving the network alone must not reapply the selected profile or change the default.
+         if (!presetSwitch && JSON.stringify(current) === JSON.stringify(baseline) && uq) body = uqChangedFields();
          window.ScrcpyGateApi.configured('quality.admin.update', { method: 'PUT', body: body }).then(function (payload) { applyQualityPayload(payload); showToast(tr('设置已保存'), 'success'); }).catch(function (error) { showToast(apiError(error), 'error'); }).finally(function () { btn.classList.remove('loading'); btn.disabled = false; renderSummary(); });
       });
 
@@ -1615,7 +1610,7 @@
           closeModal('modal-bandwidth');
           renderUserQualityControls();
           renderSummary();
-          showToast(tr('已选择 ' + tierLabel(userQuality.bandwidth_preset) + ' 档，保存后自动调整全部预设参数'), 'info');
+          showToast(tr('已选择网络预设，保存后生效'), 'info');
         });
       }
 

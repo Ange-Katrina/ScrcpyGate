@@ -29,7 +29,7 @@ from ..video_options import (
     RESOLUTION_CAP_OPTIONS,
     VIDEO_LIMITS,
     VideoOptionError,
-    bandwidth_preset_updates,
+    network_limit_mbps,
     bandwidth_preset_value,
     bandwidth_profile_payload,
     bandwidth_profile_value,
@@ -207,6 +207,7 @@ def admin_video_quality_payload(settings: dict | None = None) -> dict:
                 "key": key,
                 "codec": "h264",
                 "tier": key,
+                "max_mbps": network_limit_mbps(key),
                 "label": i18n.translate(f"server.bandwidth.{key}.label"),
                 "description": i18n.translate(f"server.bandwidth.{key}.description"),
             }
@@ -342,13 +343,6 @@ def _prepare_video_catalog(payload: dict, current_settings: dict) -> _VideoCatal
     serialized_custom_profiles = serialize_custom_profiles(custom_profiles)
     profile_settings["video_custom_profiles"] = serialized_custom_profiles
     profiles = profile_payloads(profile_settings)
-    if bandwidth_key:
-        updates = bandwidth_preset_updates(
-            {**profile_settings, "video_max_size_limit": str(max_size_limit)},
-            bandwidth_key,
-        )
-        profile_settings.update(updates)
-        profiles = profile_payloads(profile_settings)
 
     return _VideoCatalogContext(
         max_size_limit=max_size_limit,
@@ -568,7 +562,6 @@ def _apply_video_catalog_flags(
 
 def _apply_video_preset_updates(
     settings_updates: dict,
-    current_settings: dict,
     catalog: _VideoCatalogContext,
 ) -> None:
     if catalog.raw_presets is not None:
@@ -578,13 +571,6 @@ def _apply_video_preset_updates(
             for field in PROFILE_FIELDS:
                 if field in values:
                     settings_updates[profile_setting_key(profile, field)] = str(catalog.presets[profile][field])
-    if catalog.bandwidth_profile_id:
-        settings_updates.update(
-            bandwidth_preset_updates(
-                {**current_settings, "video_max_size_limit": str(catalog.max_size_limit)},
-                catalog.bandwidth_profile_id,
-            )
-        )
 
 
 def _clamp_custom_presets_to_cap(serialized: str, cap: int) -> str:
@@ -652,7 +638,7 @@ def _apply_catalog_video_updates(
         settings_updates["auto_stop_time"] = str(limits.auto_stop)
     if limits.max_session_submitted:
         settings_updates["max_session_minutes"] = str(limits.max_session)
-    _apply_video_preset_updates(settings_updates, current_settings, catalog)
+    _apply_video_preset_updates(settings_updates, catalog)
 
 
 def _apply_public_video_updates(

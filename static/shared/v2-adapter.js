@@ -2734,7 +2734,8 @@
           syncScrcpyInputGeometry();
           videoRecord('rtc', 'info', 'WebRTC 首帧已显示');
         },
-        rate: function (mbps, fps, report) {
+        rate: function (mbps, fps, report, loss) {
+          if (loss) ws.sgLossAt = performance.now();
           state.videoRateMbps = Math.round(mbps * 10) / 10;
           state.videoFps = Math.round(fps);
           state.rtcStats = {decoded: report.framesDecoded, dropped: report.framesDropped,
@@ -2809,6 +2810,11 @@
         }
         // 原始层：控制面消息原文（派生事件只保留结论，原文才能看到被摘要掉的字段）。
         // SDP contains ephemeral ICE credentials. Keep it out of diagnostic exports.
+        if (msg.type === 'rate_probe') {
+          if (ws.readyState === 1) ws.send(JSON.stringify({type:'rate_ack', token:msg.token,
+            loss: !!(state.rtcActive && ws.sgLossAt && performance.now() - ws.sgLossAt < 1250)}));
+          return;
+        }
         if (msg.type === 'rtc_ready') {
           if (msg.rtc && state.rawV2Transport === 'raw-v2') startRTC(ws, msg.rtc_epoch);
           return;
@@ -5066,7 +5072,7 @@
 
   function handlerAdminQualityUpdate(opts) {
     var body = (opts && opts.body) || {};
-    var adminUpdates = qualityVideoBody(body);
+    var adminUpdates = body.presetId === undefined && body.resMode === undefined ? {} : qualityVideoBody(body);
     if (body.presets && typeof body.presets === 'object' && !Array.isArray(body.presets)) {
       adminUpdates.presets = body.presets;
     }

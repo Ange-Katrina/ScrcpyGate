@@ -51,6 +51,7 @@ DEFAULTS: Final = MappingProxyType(
         "SCRCPY_I_FRAME_INTERVAL": 1,
         "SCRCPY_CODEC_PROBE": True,
         "SCRCPY_BITRATE_MODE": "auto",
+        "SG_AUTO_UPLINK_MBPS": 10.0,
         "SCRCPY_LOW_LATENCY_ENCODER_HINTS": True,
         "SCRCPY_SERVER_LOG_LEVEL": "VERBOSE",
         "SCRCPY_SOCKET_READY_TIMEOUT": 8.0,

@@ -41,6 +41,7 @@ from ..services.domain_helpers import (
 )
 from ..video_options import (
     BANDWIDTH_PRESET_KEYS,
+    network_limit_mbps,
     FULLSCREEN_MIN_MAX_SIZE,
     RESOLUTION_CAP_OPTIONS,
     VIDEO_LIMITS,
@@ -593,7 +594,7 @@ async def api_video_preferences(request: Request):
             settings.get("video_bandwidth_profile") or settings.get("video_bandwidth_preset")
         ),
         "bandwidth_presets": [
-            {"id": f"h264:{key}", "key": key, "codec": "h264", "tier": key,
+            {"id": f"h264:{key}", "key": key, "codec": "h264", "tier": key, "max_mbps": network_limit_mbps(key),
              "label": i18n.translate(f"server.bandwidth.{key}.label"),
              "description": i18n.translate(f"server.bandwidth.{key}.description")}
             for key in BANDWIDTH_PRESET_KEYS

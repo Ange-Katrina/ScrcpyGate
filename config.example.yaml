@@ -4,6 +4,7 @@
 encoder:
   SCRCPY_BITRATE_MODE: auto
   max_mbps: 10
+  SG_AUTO_UPLINK_MBPS: 10
 adb:
   SCRCPY_CODEC_PROBE: true
   ADB_HEARTBEAT_INTERVAL: 15

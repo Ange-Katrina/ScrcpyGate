@@ -18,6 +18,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from . import i18n, storage
 from .rtc_bridge import RTCBridge
+from .auto_rate import monitor as monitor_rate
 from .booleans import InvalidBooleanValue, parse_bool_strict
 from .mirror_manager import exposed_snapshot, manager
 from . import runtime_settings as rt
@@ -506,6 +507,11 @@ async def _video_receiver(
             # Evaluate the old state before accepting a late focus or activity message.
             if activity.expired(policy, client.grid_view, time.monotonic()):
                 continue
+            if msg.get("type") == "rate_ack":
+                rate = getattr(session.scrcpy, "auto_rate", None)
+                if rate and client.id in rate.samples:
+                    rate.samples[client.id].ack(msg, time.monotonic(), client.rtc_active)
+                continue
             if msg.get("type") in ("rtc_offer", "rtc_playing", "rtc_fallback"):
                 await state.signal(msg, client, session)
             elif msg.get("type") == "viewer_activity":
@@ -637,6 +643,7 @@ async def video_socket(
             _video_receiver(websocket, client, session, device_id, username, session_check, stream_state)
         )
         stream_tasks.append(receiver_task)
+        stream_tasks.append(asyncio.create_task(monitor_rate(session)))
         try:
             await manager.broadcast(
                 {

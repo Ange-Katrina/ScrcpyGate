@@ -246,6 +246,7 @@ class Scrcpy:
         self.video_thread = None
         self.control_thread = None
         self.android_process = None
+        self.auto_rate = None
         self.rtc = None
         
         self.adb_manager = ADBManager()
@@ -318,7 +319,8 @@ class Scrcpy:
         cmd = [self.adb_path]
         if self._adb_target:
             cmd.extend(['-s', self._adb_target])
-        cmd.extend(["push", SCRCPY_SERVER_PATH, self.rtc.jar if self.rtc else DEVICE_SERVER_PATH])
+        server = "scrcpy-server-auto-" + SCRCPY_SERVER_VERSION if self.auto_rate else SCRCPY_SERVER_PATH
+        cmd.extend(["push", server, self.rtc.jar if self.rtc else DEVICE_SERVER_PATH])
         
         try:
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=ADB_COMMAND_TIMEOUT)
@@ -507,6 +509,8 @@ class Scrcpy:
                     data = self.video_socket.recv(65536)
                     if not data:
                         break
+                    if self.auto_rate is not None:
+                        self.auto_rate.total_bytes += len(data)
                     self.video_callback(data)
                 except (OSError, ConnectionError, socket.error) as e:
                     if not self.stop:
