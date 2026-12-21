@@ -82,6 +82,14 @@
       <details class="sidebar-prefs" aria-label="账户与投屏偏好">
         <summary class="sidebar-prefs-title"><i data-lucide="settings"></i><span>投屏偏好</span><i data-lucide="chevron-down" aria-hidden="true"></i></summary>
         <div class="sidebar-prefs-card">
+          <label id="rtc-route-row" class="sidebar-pref-row" hidden>
+            <span>观看线路</span>
+            <select id="rtc-route" aria-label="观看线路" title="下次开始观看时生效">
+              <option value="direct">直连</option>
+              <option value="relay">双端中转</option>
+              <option value="smooth">海外流畅</option>
+            </select>
+          </label>
           <div class="ap-switch-row sidebar-pref-row" id="sidebar-exit-guard">
             <span class="sidebar-pref-icon" aria-hidden="true"><i data-lucide="refresh-cw"></i></span>
             <span class="ap-switch-copy"><b>退出后检测 ALAS</b></span>

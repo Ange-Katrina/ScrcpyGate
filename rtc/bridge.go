@@ -85,7 +85,7 @@ func (h *hub) offer(ctx context.Context, m message) {
 		return
 	}
 	h.close(m.Peer)
-	pc, err := peer(false, h.mux)
+	pc, err := newPeer(false, h.mux, m.Turn)
 	if err != nil {
 		emit(message{Type: "error", ID: m.ID, Error: "could not create peer"})
 		return
@@ -152,7 +152,9 @@ func (h *hub) answer(vctx context.Context, m message, v *viewer, capability webr
 		emit(message{Type: "error", ID: m.ID, Error: "WebRTC negotiation failed"})
 		return
 	}
-	sdp = advertise(vctx, sdp, m, h.mux)
+	if m.Turn == nil {
+		sdp = advertise(vctx, sdp, m, h.mux)
+	}
 	go func() {
 		defer h.release(m.Peer, v)
 		select {

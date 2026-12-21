@@ -39,6 +39,19 @@
 
 对应的环境变量为 `SG_RTC_LAN_IP`、`SG_RTC_PUBLIC_HOST`、`SG_RTC_PUBLIC_PORT`。默认部署使用一个应用进程。该进程中的所有设备和观看端共用一个网关 UDP 端口，最后一路采集停止后释放监听。多实例请为各实例安排独立的绑定地址或端口。客户端源端口由系统分配。另配 STUN/TURN 服务时还需允许相应出站流量。保持 ADB 和后端 TCP 5000 在受信任网络内。
 
+## Cloudflare Realtime TURN 与海外流畅模式
+
+管理员在「画质与传输 → 运行设置 → 传输与连接 → Cloudflare TURN 中转」选择关闭、自动或仅 TLS 443。网页设置覆盖环境默认值。保存后刷新工作台并重新连接，已有连接不会中断。密钥状态仅表示两项已填写。
+
+默认走原有的局域网或公网直连。海外用户可以在「投屏偏好 → 观看线路」里选择「双端中转」或「海外流畅」。偏好保存在当前浏览器，下次连接生效。单画面 WebRTC 才会申请中转，Android 到网关、手机控制和其他观看端沿用原路径。
+
+1. 在 [Cloudflare Realtime TURN](https://developers.cloudflare.com/realtime/turn/generate-credentials/) 创建 TURN Key。将 Key ID 和该密钥的 API Token 分别写入服务器部署目录的私有 `.env` 文件，变量名为 `SG_TURN_KEY_ID` 和 `SG_TURN_KEY_API_TOKEN`。不要上传该文件，也不要把服务端密钥填进网页、公网地址或 `SG_RTC_ICE_JSON`。
+2. 使用包含此版前端、Python 与 Go 网关的同一镜像，在维护窗口重新创建容器以加载环境。保留 WAF、HTTPS、WebSocket 和 UDP 5001。网关需要通过 HTTPS 443 访问 `rtc.live.cloudflare.com`。默认值 `SG_TURN_TRANSPORT=auto` 沿用网关出站连接 `turn.cloudflare.com` 的 UDP 3478，观看端也可尝试 TLS 443。海外 UDP 不稳定时可在部署目录的 `.env` 设置 `SG_TURN_TRANSPORT=tls`，选用中转的观看端和网关都只向该 TURN 域名发起 TLS 443 出站连接。无需新增入站映射。此选项不改变直连、设备上行和播放器缓冲。Cloudflare 未返回 TLS 地址时，该次中转协商失败并保留兼容播放。
+3. 页面和视频 WebSocket 均使用现有可信代理规则识别客户端地址。只向识别为公网地址的观看端提供选项。若反代传来的是内网地址，请检查 WAF 是否正确追加来源地址并仅信任实际代理。局域网、来源未知或未配置密钥时不启用此功能。通过公网出口回流的内网客户端可能被识别为公网，默认仍走直连。
+4. 两端分别申请 4 小时临时凭据。中转要求浏览器及网关均只协商 relay 候选。观看端可在 Chrome 的 `chrome://webrtc-internals` 核对选中候选对的两端类型。中转未就绪时保留兼容画面，失败后回退 WebSocket。长时间观看请留意凭据有效期，目前没有无缝续期。
+
+「双端中转」使用浏览器默认缓冲。「海外流畅」向支持该能力的浏览器请求 100–200 ms 抖动缓冲，遇到丢包、抖动或冻结时上调，连续稳定后逐步降低。目标值与实际时延可能不同，未支持的浏览器继续使用默认缓冲。此设置不会改变共享编码器码率。中转消耗 [Cloudflare 流量额度](https://developers.cloudflare.com/realtime/pricing/)，跨境效果需在实际线路验证。
+
 ## Docker 下已开启却显示 WebSocket
 
 单画面先用 WebSocket 出图，浏览器解码到 WebRTC 首帧后才切换。如果运行日志先出现 `RTC_ICE_RETRY`，接着出现 `RTC_UPSTREAM_FALLBACK stage=upstream_ice reason=TimeoutError`，设备到网关的连接没有建立。此时继续走 ADB 和 WebSocket。新版在状态栏标出「WebSocket · 已回退」，悬停画质可看原因。正常未启用、宫格以及浏览器端回退是不同情况。

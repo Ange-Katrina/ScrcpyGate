@@ -20,6 +20,11 @@
   var icons = {encoder: 'video', transport: 'route', adb: 'smartphone'};
   function $(id) { return document.getElementById('runtime-' + id); }
   function text(zh, en) { return document.documentElement.lang.indexOf('en') === 0 ? en : zh; }
+  function turnLabel(value) {
+    if (value === 'off') return text('关闭', 'Off');
+    if (value === 'tls') return text('仅 TLS 443', 'TLS 443 only');
+    return text('自动（优先 UDP）', 'Auto (prefer UDP)');
+  }
   function display(value) {
     return typeof value === 'boolean' ? (value ? text('开启', 'On') : text('关闭', 'Off')) : String(value);
   }
@@ -139,6 +144,9 @@
       (f.rule || [true, false]).forEach(function (v) { input.add(new Option(display(v), String(v))); });
     }
     function describeSource() {
+      if (f.name === 'SG_TURN_TRANSPORT') {
+        Array.from(input.options).forEach(function (o) { o.textContent = turnLabel(o.value); });
+      }
       var sources = {yaml:'YAML', compose:'Compose', env:'ENV', default:text('默认', 'Default'), global:text('全局', 'Global')};
       var fallback = f.default === '' ? text('空', 'Empty') : display(f.default);
       source.textContent = (custom ? text('已覆盖 · ', 'Override · ') : '') + sources[f.source] + ' ' + fallback +
@@ -156,6 +164,10 @@
         if (input.checked && config.rtc_helpers_available === false) {
           source.textContent += text(' 缺少 WebRTC 组件，将使用普通投屏。', ' WebRTC helpers are missing. Standard streaming will be used.');
         }
+      } else if (f.name === 'SG_TURN_TRANSPORT') {
+        source.textContent += ' · ' + (config.turn_configured
+          ? text('已填写密钥，未验证连通性。仅公网用户可选中转，局域网保持直连。', 'Keys supplied, connectivity unverified. Relay is optional for public viewers. LAN stays direct.')
+          : text('未配置密钥。请在服务器 .env 设置 SG_TURN_KEY_ID 和 SG_TURN_KEY_API_TOKEN 并重建容器。', 'Set SG_TURN_KEY_ID and SG_TURN_KEY_API_TOKEN in the server .env and recreate the container.'));
       } else if (f.name === 'SG_RTC_LAN_IP') {
         input.placeholder = '192.168.1.10';
         source.textContent += ' · ' + text('Docker 桥接时填宿主机内网地址，直连可留空。', 'For Docker bridge, enter the host LAN address. Optional on a direct connection.');

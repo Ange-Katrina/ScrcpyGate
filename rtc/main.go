@@ -17,18 +17,19 @@ import (
 )
 
 type message struct {
-	Stream     string `json:"stream,omitempty"`
-	Token      string `json:"token,omitempty"`
-	LAN        string `json:"lan,omitempty"`
-	Public     string `json:"public,omitempty"`
-	PublicPort int    `json:"public_port,omitempty"`
-	Type       string `json:"type"`
-	ID         string `json:"id,omitempty"`
-	Peer       string `json:"peer,omitempty"`
-	SDP        string `json:"sdp,omitempty"`
-	Error      string `json:"error,omitempty"`
-	Port       int    `json:"port,omitempty"`
-	Trace      bool   `json:"trace,omitempty"`
+	Turn       *webrtc.ICEServer `json:"turn,omitempty"`
+	Stream     string            `json:"stream,omitempty"`
+	Token      string            `json:"token,omitempty"`
+	LAN        string            `json:"lan,omitempty"`
+	Public     string            `json:"public,omitempty"`
+	PublicPort int               `json:"public_port,omitempty"`
+	Type       string            `json:"type"`
+	ID         string            `json:"id,omitempty"`
+	Peer       string            `json:"peer,omitempty"`
+	SDP        string            `json:"sdp,omitempty"`
+	Error      string            `json:"error,omitempty"`
+	Port       int               `json:"port,omitempty"`
+	Trace      bool              `json:"trace,omitempty"`
 }
 
 var outputMu sync.Mutex
@@ -79,6 +80,10 @@ func messages(ctx context.Context) <-chan message {
 }
 
 func peer(upstream bool, mux ice.UDPMux) (*webrtc.PeerConnection, error) {
+	return newPeer(upstream, mux, nil)
+}
+
+func newPeer(upstream bool, mux ice.UDPMux, turn *webrtc.ICEServer) (*webrtc.PeerConnection, error) {
 	var se webrtc.SettingEngine
 	if mux != nil {
 		se.SetICEUDPMux(mux)
@@ -91,6 +96,13 @@ func peer(upstream bool, mux ice.UDPMux) (*webrtc.PeerConnection, error) {
 	}
 	if names := splitSet(os.Getenv("SG_RTC_INTERFACES")); len(names) > 0 {
 		se.SetInterfaceFilter(func(name string) bool { return names[name] })
+	}
+	// This allocation belongs only to a single downstream viewer. Never
+	// synthesize LAN or DNAT candidates on a relay-only peer.
+	if turn != nil {
+		return webrtc.NewAPI(webrtc.WithSettingEngine(se)).NewPeerConnection(webrtc.Configuration{
+			ICETransportPolicy: webrtc.ICETransportPolicyRelay, ICEServers: []webrtc.ICEServer{*turn},
+		})
 	}
 	var iceServers []webrtc.ICEServer
 	if raw := os.Getenv("SG_RTC_ICE_JSON"); raw != "" {

@@ -70,6 +70,12 @@ function fixture() {
   return {
     warning:document.getElementById('mirror-uplink-warning'),
     capsule:document.getElementById('mirror-quality-meta'),
+    network:document.getElementById('mirror-network'),
+    showStats(transport, sample, source=transport) {
+      window.ScrcpyGateV2={state:{rawV2Transport:'raw-v2',rtcActive:transport==='webrtc'}};
+      context.videoStats={transport:source,sample};
+      context.renderQualityMeta();
+    },
     presence(msg){sockets.at(-1).receive(msg);},
     reconnect(){
       sockets.at(-1).onclose({code:1006});
@@ -89,6 +95,30 @@ function fixture() {
     idle(){context.watchState='idle';context.renderQualityMeta();}
   };
 }
+
+test('the network block only shows measured values for the active transport', () => {
+  const f=fixture();
+  f.showStats('raw-v2',null);
+  assert.equal(f.network.hidden,true);
+  f.showStats('raw-v2',{rttMs:18.7,lossPercent:2});
+  assert.equal(f.network.textContent,'延迟 19 ms');
+  assert.equal(f.network.hidden,false);
+  f.showStats('webrtc',{rttMs:19},'raw-v2');
+  assert.equal(f.network.hidden,true);
+  assert.equal(f.network.textContent,'');
+  f.showStats('webrtc',{rttMs:null,lossPercent:0.01});
+  assert.equal(f.network.textContent,'丢包率 <0.1%');
+  f.showStats('webrtc',{rttMs:0,lossPercent:0});
+  assert.equal(f.network.textContent,'延迟 0 ms · 丢包率 0%');
+  assert.equal(f.network.hidden,false);
+  f.showStats('webrtc',{rttMs:NaN,lossPercent:-1});
+  assert.equal(f.network.hidden,true);
+  f.showStats('webrtc',{rttMs:37,lossPercent:1.5});
+  assert.equal(f.network.textContent,'延迟 37 ms · 丢包率 1.5%');
+  f.idle();
+  assert.equal(f.network.hidden,true);
+  assert.equal(f.network.textContent,'');
+});
 
 test('static playback reports strict capacity, and ordinary leave and ordered bare stop clear it', () => {
   const f=fixture();

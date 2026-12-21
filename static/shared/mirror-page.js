@@ -183,7 +183,8 @@ document.addEventListener('DOMContentLoaded',function(){
         var route=document.getElementById('mirror-video-route');
         if(!route) return '';
         route.hidden=watchState!=='playing'||!state||!(state.rtcActive||state.rawV2Transport);
-        route.textContent=route.hidden?'':state.rtcActive?'WebRTC':state.rtcFallback?tr('WebSocket · 已回退'):'WebSocket';
+        var rtc=state&&state.rtcRoute==='smooth'?tr('WebRTC · 海外流畅'):state&&state.rtcRoute==='relay'?tr('WebRTC · 双端中转'):'WebRTC';
+        route.textContent=route.hidden?'':state.rtcActive?rtc:state.rtcFallback?tr('WebSocket · 已回退'):'WebSocket';
         return route.textContent;
       }
       function renderQualityMeta(){
@@ -213,11 +214,15 @@ document.addEventListener('DOMContentLoaded',function(){
         var current=state&&(state.rtcActive?'webrtc':state.rawV2Transport);
         var stats=videoStats&&videoStats.transport===current?videoStats:null;
         var m=stats&&stats.sample||{};
-        var loss=current==='webrtc'&&Number.isFinite(m.lossPercent)
-          ? (m.lossPercent===0?'0':rateText(m.lossPercent))+'%' : '—';
+        var loss=current==='webrtc'&&Number.isFinite(m.lossPercent)&&m.lossPercent>=0&&m.lossPercent<=100
+          ? (m.lossPercent===0?'0':rateText(m.lossPercent))+'%' : '';
         if(network&&route){
-          network.textContent=tr('延迟')+' '+metric(m.rttMs,'ms')+' · '+tr('丢包率')+' '+loss;
-          network.hidden=false;
+          var metrics=[];
+          if(Number.isFinite(m.rttMs)&&m.rttMs>=0) metrics.push(tr('延迟')+' '+metric(m.rttMs,'ms'));
+          if(loss) metrics.push(tr('丢包率')+' '+loss);
+          network.textContent=metrics.join(' · ');
+          network.hidden=!metrics.length;
+          if(network.hidden) network.removeAttribute('title');
         }
         var video=state&&state.videoFrameReady&&state.videoEl;
         var decoded=video&&video.readyState>=2&&video.videoWidth&&video.videoHeight
@@ -250,18 +255,20 @@ document.addEventListener('DOMContentLoaded',function(){
           tr('显示帧率')+' · '+metric(m.presentedFps,'fps',1),
           tr(current==='webrtc'?'媒体往返时延':'WebSocket 往返时延')+' (RTT) · '+metric(m.rttMs,'ms'),
           tr('浏览器与网关之间的往返时间，不含触控和解码耗时'),
-          current==='webrtc'?tr('本次采样的 RTP 丢包率')+' · '+loss:tr('WebSocket 无法统计网络丢包率'),
+          current==='webrtc'?tr('本次采样的 RTP 丢包率')+' · '+(loss||'—'):tr('WebSocket 无法统计网络丢包率'),
           tr('浏览器丢帧')+' · '+metric(m.browserDropped)
         ];
         if(route) detail.unshift(route+(current&&current!=='webrtc'?' ('+current+')':''));
         if(state&&state.rtcFallback&&!state.rtcActive){
           var reason=state.rtcFallbackReason;
+          if(reason==='turn_unavailable'||reason==='turn_timeout') detail.splice(1,0,tr('中转连接不可用，已切换至兼容播放。'));
           if(reason==='upstream_ice_timeout') detail.splice(1,0,tr('设备到网关的 WebRTC 连接超时，请检查两端的 UDP 连通性。'));
           else if(reason==='upstream_ice') detail.splice(1,0,tr('设备到网关的 WebRTC 连接失败。'));
           else if(reason==='upstream_video') detail.splice(1,0,tr('设备已连通，但未接通 scrcpy 视频。'));
           else if(reason==='upstream_prepare') detail.splice(1,0,tr('设备端 WebRTC 启动失败，请检查运行日志。'));
         }
         if(current==='webrtc'){
+          if(state.rtcRoute==='smooth') detail.push(Number.isFinite(state.rtcTargetMs)?tr('缓冲目标')+' · '+metric(state.rtcTargetMs,'ms'):tr('浏览器默认缓冲'));
           detail.push(tr('WebRTC 丢帧')+' · '+metric(m.rtcDropped));
           detail.push(tr('RTP 丢包')+' · '+metric(m.rtpPacketsLost));
         }
@@ -271,7 +278,7 @@ document.addEventListener('DOMContentLoaded',function(){
           m.average.fps.toFixed(1)+' fps · '+rateText(m.average.mbps)+' Mbps');
         if(budgetDetail) detail.push(budgetDetail);
         el.title=detail.join('\n')+encoderText;
-        if(network&&route) network.title=el.title;
+        if(network&&!network.hidden) network.title=el.title;
         fps.title=tr(showDecoded?'实测解码帧率；静止画面会自动降低帧率，不代表卡顿':
           '实测接收帧率；静止画面会自动降低帧率，不代表卡顿')+'\n'+el.title;
         if(pill) pill.title=el.title;
@@ -3085,6 +3092,16 @@ document.addEventListener('DOMContentLoaded',function(){
         if(fullscreenAutoControl) autoAcquireControlOnFullscreen();
       }
       if(popAutoControl) popAutoControl.addEventListener('click',toggleFullscreenControl);
+      var rtcRoute=document.getElementById('rtc-route');
+      if(rtcRoute&&window.ScrcpyGateConfig&&window.ScrcpyGateConfig.rtcTurn&&window.ScrcpyGateRTC&&window.ScrcpyGateRTC.supported()){
+        rtcRoute.value=window.ScrcpyGateRTC.preference();
+        document.getElementById('rtc-route-row').hidden=false;
+        rtcRoute.addEventListener('change',function(){
+          try { localStorage.setItem('sg.rtc.route',rtcRoute.value); }
+          catch(e){ rtcRoute.value=window.ScrcpyGateRTC.preference(); showToast('无法保存观看线路'); return; }
+          showToast('下次开始观看时生效');
+        });
+      }
       if(fullscreenAutoControlBtn) fullscreenAutoControlBtn.addEventListener('click',toggleFullscreenControl);
       if(watchAutoControlBtn) watchAutoControlBtn.addEventListener('click',function(){
         watchAutoControl=!watchAutoControl;

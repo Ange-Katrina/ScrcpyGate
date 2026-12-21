@@ -13,9 +13,10 @@ function fixture({codec = true, disabled = false} = {}) {
     cancelVideoFrameCallback() { this.frame = null; }});
   const surface = {appendChild(el) { el.parentNode = this; }, removeChild(el) { el.parentNode = null; }};
   class Peer {
-    constructor() { peers.push(this); this.iceGatheringState = 'complete'; }
+    constructor(config) { peers.push(this); this.config = config; this.iceGatheringState = 'complete'; }
+    setConfiguration(config) { this.config = config; }
     addTransceiver() { return {setCodecPreferences() {}}; }
-    async createOffer() { return {sdp: 'offer'}; }
+    async createOffer() { return {sdp: this.config.iceServers.length ? 'a=candidate:0 1 udp 1 192.0.2.1 50000 typ relay' : 'offer'}; }
     async setLocalDescription(o) { this.localDescription = o; this.signalingState = 'have-local-offer'; }
     async setRemoteDescription(o) { this.remote = o; }
     async getStats() { return new Map(); }
@@ -145,8 +146,9 @@ test('mount failure or a late readiness timer cannot replace existing MSE', asyn
 // getStats() returns a host Promise which the VM adopts asynchronously.
 const settleStats = () => new Promise(resolve => setImmediate(resolve));
 
-async function playing({rows = r => [r], receiverRows, receiverRead} = {}) {
+async function playing({rows = r => [r], receiverRows, receiverRead, mode = 'direct', targetReceiver} = {}) {
   const f = fixture();
+  f.opts.mode = mode;
   const fallbacks = [], rates = [], health = [], receivedStats = [];
   f.opts.fallback = (reason, active) => fallbacks.push([reason, active]);
   f.opts.rate = (mbps, fps, report, loss, interval) =>
@@ -155,12 +157,13 @@ async function playing({rows = r => [r], receiverRows, receiverRead} = {}) {
   f.opts.receivedStats = snapshot => receivedStats.push(snapshot);
   const v = f.api.create(f.opts);
   await v.start();
+  if (mode !== 'direct') await v.configure([{urls:['turn:example.invalid:3478']}]);
   let report = {id:'video-in', kind:'video', type:'inbound-rtp', ssrc:7, timestamp:1000,
     framesDecoded:1, framesReceived:1, bytesReceived:2000, packetsReceived:3, packetsLost:0};
   const snapshot = getRows => new Map(getRows(report).map(row => [row.id, row]));
   v.pc.getStats = async () => snapshot(rows);
   const receiver = receiverRead ? {getStats:receiverRead} :
-    receiverRows ? {getStats:async () => snapshot(receiverRows)} : null;
+    receiverRows ? {getStats:async () => snapshot(receiverRows)} : targetReceiver || null;
   const track = {kind:'video', id:'presented-track'};
   v.pc.ontrack({track, receiver, transceiver:{mid:'0'}});
   f.video.readyState = 2;
@@ -176,6 +179,47 @@ async function playing({rows = r => [r], receiverRows, receiverRead} = {}) {
   }
   return {...f, v, track, fallbacks, rates, health, receivedStats, tick, ingress, report:() => report};
 }
+
+test('relay discards a direct spare, waits for credentials and only sends one offer', async () => {
+  const f=fixture();
+  f.api.prepare('one'); f.fire(30);
+  const v=f.api.create({...f.opts,mode:'relay'});
+  await v.start(); await v.start();
+  assert.ok(f.peers[0].closed);
+  assert.equal(v.pc.config.iceTransportPolicy,'relay');
+  assert.deepEqual(f.events,['rtc_turn']);
+  await v.configure([{urls:['turn:example.invalid:3478']}]);
+  await v.configure([]);
+  assert.deepEqual(f.events,['rtc_turn','rtc_offer']);
+  assert.equal(v.pc.config.iceTransportPolicy,'relay');
+  v.close();
+  assert.equal(f.timers.size,0);
+});
+
+test('missing or expired relay allocation never presents an unverified connection', async () => {
+  for (const timeout of [true,false]) {
+    const f=fixture(); const v=f.api.create({...f.opts,mode:'smooth'});
+    await v.start();
+    if(timeout) f.fire(21000); else v.configure([]);
+    await v.configure([{urls:['turn:example.invalid:3478']}]);
+    assert.deepEqual(f.events,['rtc_turn',timeout?'turn_timeout':'turn_unavailable']);
+    assert.ok(v.pc.closed);
+  }
+});
+
+test('only smooth viewers request bounded adaptive playout and stable samples lower it slowly', async () => {
+  for (const mode of ['direct','relay','smooth']) {
+    const targetReceiver={jitterBufferTarget:null};
+    const p=await playing({mode,targetReceiver});
+    assert.equal(targetReceiver.jitterBufferTarget,mode==='smooth'?100:null);
+    const next=(jitter)=>p.ingress({jitter, framesDecoded:p.report().framesDecoded+1});
+    for(let i=0;i<6;i++)await next(0.04);
+    assert.equal(targetReceiver.jitterBufferTarget,mode==='smooth'?200:null);
+    for(let i=0;i<6;i++)await next(0.002);
+    assert.equal(targetReceiver.jitterBufferTarget,mode==='smooth'?190:null);
+    p.v.close();
+  }
+});
 
 test('repeated video ingress without decode still falls back across quiet polls', async () => {
   const p = await playing();

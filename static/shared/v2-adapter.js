@@ -38,6 +38,8 @@
     rtcFallback: false,
     rtcStats: null,
     rtcEpoch: null,
+    rtcRoute: null,
+    rtcTargetMs: null,
     rtcFallbackReason: null,
     videoUpstream: null,
     recordedRouteKey: '',
@@ -2874,6 +2876,7 @@
     state.rtcViewer = null;
     state.rtcStats = null;
     state.rtcEpoch = null;
+    state.rtcRoute = state.rtcTargetMs = null;
     if (receiver) receiver.close();
     if (state.rtcActive) {
       state.rtcActive = false;
@@ -2899,7 +2902,9 @@
     var startedAt = performance.now();
     function send(data) { if (current()) ws.send(JSON.stringify(Object.assign({rtc_epoch: epoch}, data))); }
     try {
+      var mode = window.ScrcpyGateRTC.preference ? window.ScrcpyGateRTC.preference() : 'direct';
       var viewer = window.ScrcpyGateRTC.create({
+        mode: mode,
         deviceId: state.deviceId,
         current: function () { return current() && state.rtcViewer === viewer; },
         send: send,
@@ -2915,6 +2920,7 @@
           destroyPlayer();
           resetVideoRateMeter();
           state.rtcActive = true;
+          state.rtcRoute = mode;
           state.rtcFallback = false;
           emitVideoLifecycle('scrcpygate:videoroute');
           var el = ensureVideoElement(element);
@@ -2938,6 +2944,7 @@
           state.rtcStats = {decoded: report.framesDecoded, dropped: report.framesDropped,
             packetsLost: report.packetsLost, freezes: report.freezeCount};
           var previous = windowStats && windowStats.previous;
+          state.rtcTargetMs = windowStats && Number.isFinite(windowStats.targetMs) ? windowStats.targetMs : null;
           var span = windowStats && windowStats.intervalMs / 1000;
           var received = previous ? mediaDelta(report.framesReceived, previous.framesReceived) : null;
           var packets = previous ? mediaDelta(report.packetsReceived, previous.packetsReceived) : null;
@@ -3076,10 +3083,15 @@
           }
           return;
         }
+        // Short-lived TURN credentials must never reach rawRecord or diagnostic exports.
+        if (msg.type === 'rtc_turn') {
+          if (state.rtcViewer && state.rtcEpoch === msg.rtc_epoch) state.rtcViewer.configure(msg.iceServers);
+          return;
+        }
         if (msg.type === 'rtc_answer' || msg.type === 'rtc_fallback') {
           if (state.rtcViewer && state.rtcEpoch === msg.rtc_epoch) {
             if (msg.type === 'rtc_answer') state.rtcViewer.answer(msg.sdp);
-            else state.rtcViewer.fallback('server_fallback');
+            else state.rtcViewer.fallback(msg.reason === 'turn_unavailable' ? 'turn_unavailable' : 'server_fallback');
           }
           return;
         }
@@ -3488,6 +3500,7 @@
       compatibility_protocol_version: standby ? state.rawV2ProtocolVersion : null,
       device_to_gateway_video: videoOpen ? state.videoUpstream || null : null,
       rtc_fallback_reason: videoOpen ? state.rtcFallbackReason || null : null,
+      ...(media === 'webrtc' && state.rtcRoute ? {rtc_route:state.rtcRoute} : {}),
       browser_to_gateway_control: controlOpen ? 'websocket' : null,
       gateway_to_device_control: controlOpen ? 'scrcpy-adb-forward' : null,
       local_control_lease: controlOpen ? !!state.controlOwnership : null

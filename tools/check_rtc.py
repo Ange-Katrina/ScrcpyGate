@@ -8,7 +8,7 @@ from concurrent.futures import Future
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from app import runtime_settings as rt
+from app import rtc_turn, runtime_settings as rt
 from app.devices import device_payload
 from app.mirror_runtime import ClientSession, StreamNotice, StreamReset
 from app.mirror_websocket import _VideoStreamState, _video_sender
@@ -129,6 +129,133 @@ class SignalingChecks(unittest.IsolatedAsyncioTestCase):
         await self.state.release_rtc(self.client)
         self.assertTrue(self.client.queue.empty())
         self.bridge.detach.assert_awaited_once_with('one')
+
+    async def test_turn_is_separate_per_viewer_and_only_the_browser_credential_is_sent(self):
+        browser = {"username": "viewer", "credential": "browser-only"}
+        gateway = {"username": "peer", "credential": "gateway-only"}
+        sdp = "a=candidate:0 1 udp 1 192.0.2.1 52222 typ relay\r\n"
+        with (
+            patch.object(rtc_turn, "available", return_value=True),
+            patch.object(rtc_turn, "issue_pair", new=AsyncMock(return_value=(browser, gateway))) as issue,
+        ):
+            await self.send("rtc_turn", 7)
+            self.assertIsNone(self.state.negotiation)
+            await self.send("rtc_turn")
+            await self.send("rtc_turn")
+            await self.send("rtc_offer")  # not yet provisioned
+            await self.state.negotiation
+            issue.assert_awaited_once()
+        notice = (await self.client.get_frame()).payload
+        self.assertEqual(notice, {"type": "rtc_turn", "rtc_epoch": 8, "iceServers": [browser]})
+        self.bridge.answer.return_value = sdp
+        await self.state.signal({"type": "rtc_offer", "rtc_epoch": 8, "sdp": sdp}, self.client, self.session)
+        await self.state.negotiation
+        self.bridge.answer.assert_awaited_once_with("one", sdp, turn=gateway)
+        self.assertIsNone(self.state.turn_server)
+        self.assertTrue(self.state.answered)
+        await self.send("rtc_playing")
+        self.assertTrue(self.client.rtc_active)
+        await self.state.release_rtc(self.client)
+        self.assertFalse(self.state.turn_requested)
+
+    async def test_turn_denied_on_lan_and_fails_closed_on_upstream_error(self):
+        with (
+            patch.object(rtc_turn, "available", return_value=False),
+            patch.object(rtc_turn, "issue_pair", new=AsyncMock()) as issue,
+        ):
+            await self.send("rtc_turn")
+            await self.state.negotiation
+            issue.assert_not_awaited()
+        self.assertIsNone(self.state.bridge)
+        self.assertEqual((await self.client.get_frame()).payload["reason"], "turn_unavailable")
+        self.assertTrue(self.state.bind_rtc(self.client, self.session, {}))
+        with (
+            patch.object(rtc_turn, "available", return_value=True),
+            patch.object(rtc_turn, "issue_pair", new=AsyncMock(side_effect=ConnectionError())),
+        ):
+            await self.send("rtc_turn")
+            await self.state.negotiation
+        self.assertIsNone(self.state.bridge)
+        self.assertFalse(self.client.rtc_active)
+        self.bridge.answer.assert_not_called()
+        self.session.prime_client.assert_not_called()
+
+    async def test_turn_route_fails_if_gateway_returns_direct_candidates(self):
+        self.state.turn_requested = True
+        self.state.turn_server = {"urls": [rtc_turn._UDP]}
+        sdp = "a=candidate:0 1 udp 1 192.0.2.1 52222 typ relay\r\n"
+        self.bridge.answer.return_value = sdp + sdp.replace("relay", "host")
+        await self.state.signal({"type": "rtc_offer", "rtc_epoch": 8, "sdp": sdp}, self.client, self.session)
+        await self.state.negotiation
+        self.assertEqual((await self.client.get_frame()).payload["type"], "rtc_fallback")
+        self.bridge.detach.assert_awaited_once_with("one")
+        self.assertFalse(self.client.rtc_active)
+
+    async def test_turn_runtime_scope_and_redaction(self):
+        with (patch.dict(os.environ, SG_TURN_KEY_ID="private-id", SG_TURN_KEY_API_TOKEN="private-token",
+                         SG_TURN_TRANSPORT="auto"),
+              patch.object(rt, "_live", {"SG_TURN_TRANSPORT": "off", "SG_RTC_ENABLED": True}),
+              patch.object(rtc_turn.security, "client_ip", return_value="1.1.1.1")):
+            payload = rt.describe("", "", area="quality")
+            self.assertTrue(payload["turn_configured"])
+            self.assertNotIn("private-token", str(payload))
+            self.assertNotIn("private-id", str(payload))
+            self.assertFalse(rtc_turn.available(self.client.websocket))
+            with self.assertRaises(ValueError):
+                await rtc_turn.issue_pair()
+            rt._live["SG_TURN_TRANSPORT"] = "tls"
+            self.assertTrue(rtc_turn.available(self.client.websocket))
+            self.assertEqual(rt.turn_transport(), "tls")
+            for values in ({"SG_TURN_TRANSPORT": "bad"}, {"SG_TURN_KEY_API_TOKEN": "secret"}):
+                with self.assertRaises(ValueError):
+                    rt.validate(values)
+            with self.assertRaises(ValueError):
+                rt.validate({"SG_TURN_TRANSPORT": "auto"}, device=True)
+
+    async def test_turn_config_and_cloudflare_response(self):
+        with patch.dict(os.environ, SG_TURN_KEY_ID="sample", SG_TURN_KEY_API_TOKEN="test-token", SG_TURN_TRANSPORT=""):
+            for address, expected in (("127.0.0.1", False), ("10.0.1.6", False), ("::ffff:192.168.1.2", False),
+                                      ("unknown", False), ("1.1.1.1", True)):
+                with patch.object(rtc_turn.security, "client_ip", return_value=address):
+                    self.assertEqual(rtc_turn.available(self.client.websocket), expected)
+            async def post(url, *, headers, json):
+                self.assertEqual(url, "https://rtc.live.cloudflare.com/v1/turn/keys/sample/credentials/generate-ice-servers")
+                self.assertEqual(headers, {"Authorization": "Bearer test-token"})
+                self.assertEqual(json, {"ttl": 14400})
+                items = [{"urls": ["stun:stun.cloudflare.com:3478"]},
+                         {"urls": [rtc_turn._UDP, rtc_turn._TLS, "turn:unrelated.invalid:3478"],
+                          "username": "temporary", "credential": "example"}]
+                return Mock(json=lambda: {"iceServers": items})
+            with patch.object(rtc_turn.httpx.AsyncClient, "post", new=AsyncMock(side_effect=post)) as request:
+                browser, gateway = await rtc_turn.issue_pair()
+                self.assertEqual(request.await_count, 2)
+                self.assertEqual(browser["urls"], [rtc_turn._UDP, rtc_turn._TLS])
+                self.assertEqual(gateway["urls"], [rtc_turn._UDP])
+            with patch.object(rtc_turn.httpx.AsyncClient, "post", new=AsyncMock(side_effect=ValueError("sample"))):
+                with self.assertRaisesRegex(ConnectionError, "^TURN allocation failed$"):
+                    await rtc_turn.issue_pair()
+
+    async def test_turn_tls_only_uses_provider_tls_for_both_legs(self):
+        def response(name, urls):
+            item = {"urls": urls, "username": name, "credential": "temporary"}
+            return Mock(json=lambda: {"iceServers": [item]})
+
+        with (
+            patch.dict(os.environ, SG_TURN_KEY_ID="sample", SG_TURN_KEY_API_TOKEN="test-token", SG_TURN_TRANSPORT=" TLS "),
+            patch.object(rtc_turn.httpx.AsyncClient, "post", new=AsyncMock()) as request,
+        ):
+            request.side_effect = [response("one", [rtc_turn._UDP, rtc_turn._TLS]), response("two", rtc_turn._TLS)]
+            pair = await rtc_turn.issue_pair()
+            self.assertEqual({item["username"] for item in pair}, {"one", "two"})
+            self.assertTrue(all(item["urls"] == [rtc_turn._TLS] for item in pair))
+            request.side_effect = [response("one", rtc_turn._TLS), response("two", [rtc_turn._UDP])]
+            with self.assertRaisesRegex(ConnectionError, "^TURN allocation failed$"):
+                await rtc_turn.issue_pair()
+            os.environ["SG_TURN_TRANSPORT"] = "typo"
+            request.reset_mock()
+            with self.assertRaises(ValueError):
+                await rtc_turn.issue_pair()
+            request.assert_not_called()
 
     async def test_rejected_offer_keeps_mse(self):
         self.bridge.answer.side_effect = TimeoutError()

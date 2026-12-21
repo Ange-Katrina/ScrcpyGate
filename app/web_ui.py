@@ -347,6 +347,10 @@ def _injection(request: Request, file: str, nonce: str = "") -> str:
         "locale": i18n.current_locale(),
         "endpoints": ENDPOINTS_MAP,
     }
+    if session and file == "mirror.html":
+        from . import rtc_turn
+
+        config["rtcTurn"] = rtc_turn.available(request)
     nonce_attr = f' nonce="{escape_html(nonce, quote=True)}"' if nonce else ""
     config_json = _script_json(config)
     script = "<script" + nonce_attr + ">window.ScrcpyGateConfig = " + config_json + ";</script>"

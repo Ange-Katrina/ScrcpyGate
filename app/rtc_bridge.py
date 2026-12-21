@@ -22,8 +22,10 @@ class SignalingPipe:
     """Serialize writes and demultiplex replies without blocking the ASGI event loop."""
 
     def __init__(self, command):
+        # Only the API process issues TURN credentials. Helpers never need the master key.
+        env = {k: v for k, v in os.environ.items() if k not in ("SG_TURN_KEY_ID", "SG_TURN_KEY_API_TOKEN")}
         self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.DEVNULL)
+                                     stderr=subprocess.DEVNULL, env=env)
         self.events = queue.Queue()
         self._trace = os.getenv("SG_RTC_TRACE_GAPS") == "1"
         self._lock = threading.Lock()
@@ -295,11 +297,12 @@ class RTCBridge:
         self.agent.expect("connected", 10)
         return self.video
 
-    async def answer(self, peer, sdp):
+    async def answer(self, peer, sdp, *, turn=None):
         if not isinstance(sdp, str) or not 0 < len(sdp) <= 128 * 1024 or self._stopped.is_set():
             raise ValueError("invalid offer")
         waiter = Future()
-        msg = {"type": "offer", "id": secrets.token_hex(12), "peer": peer, "sdp": sdp, **rt.rtc_addresses()}
+        route = {"turn": turn} if turn else rt.rtc_addresses()
+        msg = {"type": "offer", "id": secrets.token_hex(12), "peer": peer, "sdp": sdp, **route}
         host = self.host
         if host is None:
             raise ConnectionError("RTC stream closed")

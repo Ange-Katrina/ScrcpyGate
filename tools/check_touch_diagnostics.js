@@ -147,6 +147,16 @@ test('grid does not renew retries on handshake or late media alone',async()=>{
   }
 });
 
+test('TURN signaling stays out of the raw and regular recording, even for stale epochs',async()=>{
+  const f=fixture(), socket=await f.open();
+  let calls=0;
+  f.rtc().configure=servers=>{calls++;assert.equal(servers[0].username,'ephemeral-example');};
+  for(const epoch of [0,1,2]) socket.recv({type:'rtc_turn',rtc_epoch:epoch,
+    iceServers:[{username:'ephemeral-example',credential:'example-secret'}]});
+  assert.equal(calls,1);
+  assert.doesNotMatch(JSON.stringify([f.exportJson(),f.videoRecordRaw.entries()]),/ephemeral-example|example-secret/);
+});
+
 test('video loss uses interval counters and the selected media RTT',async()=>{
   const f=fixture();
   let sample;
