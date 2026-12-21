@@ -32,6 +32,28 @@ class SignalingChecks(unittest.IsolatedAsyncioTestCase):
     async def send(self, kind, generation=8):
         await self.state.signal({'type': kind, 'rtc_epoch': generation, 'sdp': 'offer'}, self.client, self.session)
 
+    async def test_sync_requires_answer_current_epoch_and_live_peer(self):
+        self.session.request_sync_frame = Mock()
+        await self.send('rtc_connected')
+        await self.send('rtc_offer')
+        await self.state.negotiation
+        await self.send('rtc_connected', 7)
+        self.session._current_video_generation.return_value = 9
+        await self.send('rtc_connected')
+        self.session._current_video_generation.return_value = 8
+        await self.send('rtc_refresh')
+        self.session.request_sync_frame.assert_not_called()
+        await self.send('rtc_connected')
+        await self.send('rtc_connected')
+        self.session.request_sync_frame.assert_called_once_with()
+        self.assertFalse(self.client.rtc_active)
+        await self.send('rtc_playing')
+        self.session.request_sync_frame.reset_mock()
+        await self.send('rtc_refresh')
+        await self.send('rtc_refresh')
+        self.session.request_sync_frame.assert_called_once_with(stalled=True)
+        await self.state.release_rtc(self.client)
+
     async def test_keep_mse_until_playing_then_fallback_once(self):
         await self.send('rtc_playing')
         self.assertFalse(self.client.rtc_active)

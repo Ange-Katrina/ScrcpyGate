@@ -16,7 +16,7 @@ PACKAGE = "com/genymobile/scrcpy"
 def replace(path, old, new):
     text = path.read_text(encoding="utf8")
     assert text.count(old) == 1
-    path.write_text("// Modified by ScrcpyGate: runtime video bitrate control.\n" +
+    path.write_text("// Modified by ScrcpyGate: runtime encoder controls.\n" +
                     text.replace(old, new), encoding="utf8")
 
 
@@ -57,6 +57,37 @@ def build(version, repo, platform, tools, tmp):
                 }
             }
             int outputBufferId = codec.dequeueOutputBuffer(bufferInfo, -1);""")
+    if version == "5.1":
+        # Private byte 126 carries no payload. Coalesce requests and keep all
+        # setParameters calls on the thread that owns the running codec.
+        replace(reader, "        while (type == 125) {", """        while (type == 125 || type == 126) {
+            if (type == 126) {
+                com.genymobile.scrcpy.video.SurfaceEncoder.requestSync.set(true);
+                type = dis.readUnsignedByte();
+                continue;
+            }""")
+        encoder = pkg / "video/SurfaceEncoder.java"
+        # This thread is created solely for streamCapture and exits with it.
+        replace(encoder, "            Looper.prepare();", """            Looper.prepare();
+            if ("1".equals(System.getenv("SG_DISPLAY_THREAD"))) {
+                try {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
+                } catch (SecurityException | IllegalArgumentException e) {
+                    Ln.d("Display priority unavailable");
+                }
+            }""")
+        replace(encoder, "    public static volatile int requestedRate;", """    public static volatile int requestedRate;
+    public static final java.util.concurrent.atomic.AtomicBoolean requestSync = new java.util.concurrent.atomic.AtomicBoolean();""")
+        replace(encoder, "            int rate = requestedRate;", """            if (requestSync.getAndSet(false)) {
+                android.os.Bundle sync = new android.os.Bundle();
+                sync.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+                try {
+                    codec.setParameters(sync);
+                } catch (RuntimeException e) {
+                    Ln.w("SG_SYNC unsupported");
+                }
+            }
+            int rate = requestedRate;""")
     (pkg / "BuildConfig.java").write_text(
         'package com.genymobile.scrcpy; public final class BuildConfig { public static final boolean DEBUG=false; '
         f'public static final String VERSION_NAME="{version}"; }}')
@@ -77,6 +108,8 @@ def build(version, repo, platform, tools, tmp):
     sp.run(["java", "-cp", d8 if d8.exists() else tools / "d8.jar", "com.android.tools.r8.D8",
             "--min-api", "21", "--lib", platform / "android.jar", "--output", tmp, tmp / "classes.jar"], check=True)
     with zipfile.ZipFile(ROOT / ("scrcpy-server-auto-" + version), "w") as z:
+        if version == "5.1":
+            z.comment = b"ScrcpyGate:sync-frame-v1"
         for name in ("classes.dex", "LICENSE"):
             z.writestr(zipfile.ZipInfo(name), (tmp / name).read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
 

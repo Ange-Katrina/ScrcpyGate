@@ -255,6 +255,8 @@ class _VideoStreamState:
     negotiation: asyncio.Task | None = None
     offered: bool = False
     answered: bool = False
+    connected: bool = False
+    next_refresh: float = 0.0
     epoch: int | None = None
 
     def bind_rtc(self, client, session, payload):
@@ -270,7 +272,8 @@ class _VideoStreamState:
             return False
         self.bridge = bridge
         self.epoch = generation
-        self.answered = self.offered = False
+        self.connected = self.answered = self.offered = False
+        self.next_refresh = 0.0
         payload.update(rtc=True, rtc_epoch=generation)
         return True
 
@@ -321,6 +324,17 @@ class _VideoStreamState:
         if kind == "rtc_offer" and not self.offered:
             self.offered = True
             self.negotiation = asyncio.create_task(self.negotiate(client, session, msg.get("sdp")))
+        elif kind in ("rtc_connected", "rtc_refresh") and self.answered:
+            if self.epoch != session._current_video_generation():
+                return
+            if kind == "rtc_connected" and not self.connected and not client.rtc_active:
+                self.connected = True
+                session.request_sync_frame()
+            elif kind == "rtc_refresh" and client.rtc_active:
+                now = time.monotonic()
+                if now >= self.next_refresh:
+                    self.next_refresh = now + 2.0
+                    session.request_sync_frame(stalled=True)
         elif kind == "rtc_playing" and self.answered and not client.rtc_active:
             client.rtc_active = True
             client.clear_queue()
@@ -569,7 +583,7 @@ async def _video_receiver(
                 if rate and client.id in rate.samples:
                     rate.samples[client.id].ack(msg, time.monotonic(), client.rtc_active)
                 continue
-            if msg.get("type") in ("rtc_offer", "rtc_playing", "rtc_fallback"):
+            if msg.get("type") in ("rtc_offer", "rtc_connected", "rtc_refresh", "rtc_playing", "rtc_fallback"):
                 await state.signal(msg, client, session)
             elif msg.get("type") == "viewer_activity":
                 activity.update(msg, time.monotonic(), policy)

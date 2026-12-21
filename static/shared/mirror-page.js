@@ -817,6 +817,12 @@ document.addEventListener('DOMContentLoaded',function(){
             var nextId=requestedId ? requestedId : (deviceById(previousId) ? previousId : deviceItems[0].id);
             if(shouldRender) selectDevice(nextId);
             else selectedDevice=deviceById(nextId);
+            // Warm only the first visible, permitted direct target. No media or signaling.
+            if(previousId==null && !deviceListStale && viewMode==='single' && !streamLive() &&
+               selectedDevice && selectedDevice.online && selectedDevice.permission && window.ScrcpyGateRTC &&
+               listPayload(payload).some(function(item){return item.id===nextId && item.rtcAvailable;})){
+              window.ScrcpyGateRTC.warm(nextId);
+            }
             if(requestedId){
               if(viewMode==='grid') setViewMode('single');
               requestedDeviceRef='';

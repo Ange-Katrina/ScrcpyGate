@@ -653,6 +653,8 @@ class MirrorSession:
         self._transport_cleanup_task: asyncio.Task | None = None
         self._last_video_reset_at = 0.0
         self._video_generation_lock = threading.Lock()
+        self._sync_task: asyncio.Task | None = None
+        self._next_sync = 0.0
         self._video_generation = 0
         self._protocol_invalid_logged = False
         self._protocol_payload_logged = False
@@ -662,6 +664,10 @@ class MirrorSession:
             return self._video_generation
 
     def _advance_video_generation(self) -> int:
+        if self._sync_task:
+            self._sync_task.cancel()
+            self._sync_task = None
+        self._next_sync = 0.0
         self._cancel_rate_monitor()
         self._deferred_rtc_refresh = None
         with self._video_generation_lock:
@@ -1993,6 +1999,8 @@ class MirrorSession:
                     recovered,
                 )
             reset_needed = reset_needed or (dropped and not recovered)
+        if reset_needed and self.request_sync_frame():
+            return
         if reset_needed and self.single_client_reset_allowed():
             if len(clients) == 1 and clients[0].raw_after_rtc:
                 self.schedule_video_reset("rtc_fallback", waiting_client=clients[0])
@@ -2055,6 +2063,38 @@ class MirrorSession:
                 # stream_reset precedes startup. A late diagnostic must never evict the primed frames.
                 client.push_notice({"type": "rtc_upstream_fallback", "rtc_epoch": self._current_video_generation()})
 
+    def request_sync_frame(self, *, stalled: bool = False) -> bool:
+        """One outstanding encoder hint per capture, independent of viewer count."""
+        source = self.scrcpy
+        if not self.running or getattr(source, "supports_sync_frame", False) is not True:
+            return False
+        now = time.monotonic()
+        if stalled and (self._last_published_frame_at is None or now - self._last_published_frame_at > 0.3):
+            return False
+        if self._sync_task and not self._sync_task.done():
+            return True
+        generation = self._current_video_generation()
+        # Consecutive IDRs can share one coarse monotonic clock tick.
+        previous = _raw_v2_sequence(self._latest_raw_keyframe or b"")
+
+        async def send():
+            # Only the hint is rate-limited. Video continues without waiting.
+            delay = self._next_sync - time.monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            if (not self.running or not self.clients or self.scrcpy is not source
+                    or not self._generation_is_current(generation)
+                    or previous != _raw_v2_sequence(self._latest_raw_keyframe or b"")):
+                return
+            self._next_sync = time.monotonic() + 0.5
+            try:
+                await asyncio.to_thread(self._send_control_to, source, b"\x7e")
+            except OSError:
+                log.warning("VIDEO_SYNC_UNAVAILABLE device=%s", self.device_id)
+
+        self._sync_task = self.loop.create_task(send())
+        return True
+
     def prime_client(
         self,
         client: ClientSession,
@@ -2089,7 +2129,7 @@ class MirrorSession:
                     self.device_id, client.id, "cached_gop" if resumed else "waiting_idr",
                     int((time.monotonic() - at) * 1000) if at is not None else None, reset_allowed,
                 )
-            if reset_allowed and not resumed and not client.terminated:
+            if not resumed and not client.terminated and not self.request_sync_frame() and reset_allowed:
                 self.schedule_video_reset("rtc_fallback", waiting_client=client)
             return
         # Feed a decoder-ready frame immediately when one is available.  The
@@ -2101,6 +2141,10 @@ class MirrorSession:
         elif stream_mode != "legacy" and cached_raw:
             if not client.push_access_unit(cached_raw, keyframe=True):
                 self._replay_raw_tail(client)
+        if (client.needs_keyframe and not client.terminated and stream_mode == "raw"
+                and (reason == "player_reset" or (reason == "client_join" and not client.rtc_requested))
+                and self._last_published_frame_at is not None and self.request_sync_frame()):
+            return
         # Never restart the shared encoder just to negotiate a viewer or switch playback.
         if reason == "rtc_fallback" or (reason in ("client_join", "quality_restart") and getattr(self.scrcpy, "rtc", None)):
             return
@@ -2146,7 +2190,8 @@ class MirrorSession:
             if (self.scrcpy is not ticket.source
                     or not self._video_reset_allowed_locked(ticket.generation, client, ticket)):
                 return
-            self.schedule_video_reset("rtc_fallback", waiting_client=client)
+            if not self.request_sync_frame():
+                self.schedule_video_reset("rtc_fallback", waiting_client=client)
 
     def schedule_video_reset(self, reason: str, *, waiting_client: ClientSession | None = None) -> None:
         source = self.scrcpy

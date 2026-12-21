@@ -34,6 +34,7 @@ function fixture({codec = true, disabled = false} = {}) {
     MediaStream: class {}, HTMLVideoElement: {prototype: video},
     sessionStorage: {getItem: () => disabled ? '0' : '1'},
     RTCRtpReceiver: {getCapabilities: () => ({codecs: codec ? [{mimeType:'video/H264', sdpFmtpLine:'packetization-mode=1'}] : []})},
+    requestIdleCallback: fn => schedule(fn, 1),
     setTimeout: schedule, setInterval: (fn, ms) => schedule(fn, ms, true),
     clearInterval: id => timers.delete(id), clearTimeout: id => timers.delete(id)};
   vm.runInNewContext(source, {window:root});
@@ -55,6 +56,32 @@ test('preparation has no offer, takes the same peer and presents on the decoded 
   assert.deepEqual(events,['rtc_offer','visible','rtc_playing']);
   v.close(); v.close(); assert.equal(timers.size,0); assert.equal(video.srcObject,null);
 });
+test('idle preparation can be cancelled, hidden or reused without signaling', () => {
+  for (const mode of ['cancel','hide','reuse']) {
+    const f = fixture();
+    f.api.warm('one');
+    if (mode === 'cancel') f.api.discard();
+    if (mode === 'hide') f.document.hidden = true;
+    f.fire(1); f.fire(30);
+    assert.equal(f.peers.length, mode === 'reuse' ? 1 : 0);
+    if (mode === 'reuse') {
+      const v = f.api.create(f.opts); assert.equal(v.pc, f.peers[0]); v.close();
+    }
+    assert.deepEqual(f.events, []);
+  }
+});
+
+test('same-device preparation is reused and a connecting receiver asks once', async () => {
+  const f = fixture();
+  f.api.prepare('one'); f.fire(30); f.api.prepare('one'); f.fire(30);
+  assert.equal(f.peers.length, 1);
+  const v = f.api.create(f.opts); await v.start(); v.answer('ok');
+  v.pc.connectionState = 'connected';
+  v.pc.onconnectionstatechange(); v.pc.onconnectionstatechange();
+  assert.deepEqual(f.events, ['rtc_offer', 'rtc_connected']);
+  v.close();
+});
+
 test('disabled browser and stale preparation create no session', () => {
   const off = fixture({disabled:true}); off.api.prepare('one'); off.fire(30); assert.equal(off.peers.length,0);
   const {api, fire, peers} = fixture(); api.prepare('one'); fire(30); fire(15000); assert.ok(peers[0].closed);
@@ -526,6 +553,19 @@ test('a readable retired row cannot disguise missing counters in the active rece
   assert.ok(p.rates.length>=3 && p.rates.every(v => v.id==='video-in' && !v.loss));
   assert.deepEqual(p.fallbacks, []);
   p.v.close();
+});
+
+test('one refresh per visible stall, rearmed only by decoded progress', async () => {
+  const f = await playing();
+  f.v.pc.connectionState = 'connected';
+  await f.ingress({framesDecoded:2,framesReceived:2});
+  for (let i=0;i<5;i++) await f.tick();
+  assert.equal(f.events.filter(x=>x==='rtc_refresh').length,1);
+  await f.ingress({framesDecoded:3,framesReceived:3});
+  await f.tick();
+  assert.equal(f.events.filter(x=>x==='rtc_refresh').length,2);
+  assert.deepEqual(f.fallbacks, []);
+  f.v.close();
 });
 
 test('healthy idle receiver stats never trigger backup or network fallback', async () => {

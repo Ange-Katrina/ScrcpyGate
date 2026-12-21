@@ -2386,6 +2386,7 @@
     state.rawV2SequenceSeen = false;
     state.rawV2KeyframeSeen = false;
     state.rawV2AwaitingKeyframe = true;
+    state.rawV2LastFedAt = 0;
     state.rawV2LastFedSequence = 0;
     state.rawV2LastFedSequenceSeen = false;
     state.rawV2KeyframeRequestAt = 0;
@@ -3125,7 +3126,7 @@
             var v = msg.session.video;
             // Open the local MSE source while the encoder prepares its IDR.
             // The packet handler retries creation and owns the reveal gate.
-            if (v.encoder && v.encoder.short_gop && state.rawV2Transport === 'raw-v2' && !state.jmuxer) ensurePlayer();
+            if ((msg.rtc || (v.encoder && v.encoder.short_gop)) && state.rawV2Transport === 'raw-v2' && !state.jmuxer) ensurePlayer();
             if (v && v.max_size) {
               var canvas = videoCanvas();
               if (canvas) {

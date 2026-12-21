@@ -5,6 +5,7 @@ import subprocess
 import socket
 import struct
 import time
+import zipfile
 from adb_manager import ADBManager
 from app.rtc_bridge import RTCBridge
 from app.config import env_bool as _read_env_bool
@@ -109,6 +110,16 @@ _FORWARD_SETUP_LOCK = Lock()
 _RESERVED_FORWARD_PORTS: set[int] = set()
 _ORPHAN_FORWARD_PORTS: dict[int, tuple[str, str]] = {}
 _ORPHAN_FORWARD_REAPER = Lock()
+
+
+def _supports_sync_frame(path):
+    # Pre-extension builds understand bitrate only. Never send a new opcode
+    # to those servers or to an unmodified upstream jar.
+    try:
+        with zipfile.ZipFile(path) as server:
+            return server.comment == b"ScrcpyGate:sync-frame-v1"
+    except (OSError, zipfile.BadZipFile):
+        return False
 
 
 def _control_wire(data, version):
@@ -276,6 +287,7 @@ class Scrcpy:
         self.control_thread = None
         self.android_process = None
         self.auto_rate = None
+        self.supports_sync_frame = False
         self.rtc = None
         self.rtc_fallback_reason = None
         self.server_version = SCRCPY_SERVER_VERSION
@@ -355,7 +367,9 @@ class Scrcpy:
         cmd = [self.adb_path]
         if self._adb_target:
             cmd.extend(['-s', self._adb_target])
-        server = "scrcpy-server-auto-" + self.server_version if self.auto_rate else SERVER_FILES[self.server_version]
+        extension = "scrcpy-server-auto-" + self.server_version
+        self.supports_sync_frame = bool(self.rtc and self.server_version == "5.1" and _supports_sync_frame(extension))
+        server = extension if self.auto_rate or self.supports_sync_frame else SERVER_FILES[self.server_version]
         cmd.extend(["push", server, self.rtc.jar if self.rtc else DEVICE_SERVER_PATH])
         
         try:
@@ -476,6 +490,11 @@ class Scrcpy:
         )
         if self.short_gop_active:
             codec_options = "i-frame-interval:float=0.5,frame-rate=30"
+        elif (self.low_latency and version == "5.1" and getattr(self, "rtc", None)
+              and self.stream_mode == "raw" and 1 <= self.max_fps < 60):
+            # Android encoders may use the nominal rate (upstream default 60)
+            # for both pacing and GOP length. Keep the capture ceiling intact.
+            codec_options += f",frame-rate={int(self.max_fps)}"
         if self.bitrate_mode in _BITRATE_MODES:
             codec_options += f",bitrate-mode={_BITRATE_MODES[self.bitrate_mode]}"
         if self.low_latency:
@@ -490,6 +509,8 @@ class Scrcpy:
             f"audio=false"
         )
         if getattr(self, "rtc", None):
+            if self.low_latency and getattr(self, "supports_sync_frame", False):
+                server_cmd = "SG_DISPLAY_THREAD=1 " + server_cmd
             server_cmd = server_cmd.replace(DEVICE_SERVER_PATH, self.rtc.jar, 1)
             server_cmd += f" scid={self.rtc.scid} power_on=false clipboard_autosync=false cleanup=false"
         if self.encoder_name:

@@ -29,16 +29,25 @@
         !!root.HTMLVideoElement.prototype.requestVideoFrameCallback;
     } catch (_) { return false; }
   }
-  // Chrome's first peer can synchronously start the media stack. Overlap it
-  // with the HTTP start request. No ICE, media or SDP before the authorized hello.
-  var spare = null;
+  // Chrome may initialize its media stack synchronously. Try an idle slot
+  // before the click. No ICE, media or SDP before the authorized hello.
+  var spare = null, preparations = 0;
   function discard() {
+    preparations++;
     if (!spare) return;
     root.clearTimeout(spare.timer);
     if (spare.pc) spare.pc.close();
     spare = null;
   }
+  function warm(id) {
+    if (!root.requestIdleCallback || !supported()) return;
+    var generation = preparations;
+    root.requestIdleCallback(function () {
+      if (generation === preparations && !root.document.hidden && !spare) prepare(id);
+    });
+  }
   function prepare(id) {
+    if (spare && spare.id === id && supported()) return;
     discard();
     if (!supported()) return;
     var slot = spare = {id: id, pc: null};
@@ -71,7 +80,7 @@
     var statsTrack = freshStatsTrack(), statsHealth = null, statsPending = false, finishIce = null;
     var receiverProbe = null, receiverRetry = 0, receiverProbePolls = 0, receiverProbeDeltas = 0;
     var pendingStatsReads = new Set(), cancelStatsRead = null;
-    var latestInbound = null, sourceEpoch = 0;
+    var latestInbound = null, sourceEpoch = 0, refreshSent = false;
     var stallAt = null, lastIngressAt = null, ingressSamples = 0, visibilityChanged = false;
     var sparseAt = null, lastFrameAt = null, sparseSamples = 0;
     var timer = root.setTimeout(function () { fallback('startup_timeout'); }, 6000);
@@ -135,6 +144,7 @@
       sparseSamples = 0;
     }
     function resetEpoch() {
+      refreshSent = false;
       latestInbound = null;
       sourceEpoch++;
       resetStall();
@@ -355,6 +365,14 @@
         if (!valid()) return;
         var lost = Math.max(0, b.r.packetsLost - b.last.packetsLost);
         var received = Math.max(0, b.r.packetsReceived - b.last.packetsReceived);
+        // A lost reference can stop the gateway's per-viewer mailbox before
+        // Chrome sees a packet gap. The gateway checks for live source frames.
+        if (b.frames > 0) refreshSent = false;
+        if (checkStall && b.continuous && !refreshSent && pc.connectionState === 'connected' &&
+            !b.frames && (b.r.pliCount > b.last.pliCount || b.bytes === 0)) {
+          refreshSent = true;
+          opts.send({type:'rtc_refresh'});
+        }
         opts.rate(b.bytes * 8 / (b.elapsed * 1000), b.frames * 1000 / b.elapsed, b.r,
           lost >= 3 && lost > (lost + received) * 0.025,
           {previous:b.last, intervalMs:b.elapsed, rttSeconds:selectedRttSeconds(result.report, b.r)});
@@ -364,9 +382,14 @@
         resetEpoch();
       } finally { statsPending = false; }
     }
+    var notified = false;
     pc.onconnectionstatechange = function () {
       if (!valid()) return;
       root.clearTimeout(disconnected);
+      if (pc.connectionState === 'connected' && !active && !notified) {
+        notified = true;
+        opts.send({type:'rtc_connected'});
+      }
       if (pc.connectionState === 'failed' || pc.connectionState === 'closed') fallback('connection_failed');
       else if (pc.connectionState === 'disconnected') {
         disconnected = root.setTimeout(function () { fallback('disconnected'); }, 1800);
@@ -418,5 +441,5 @@
         pc.setRemoteDescription({type: 'answer', sdp: sdp}).catch(function () { fallback('answer_failed'); });
       } };
   }
-  root.ScrcpyGateRTC = {supported: supported, prepare: prepare, discard: discard, create: create};
+  root.ScrcpyGateRTC = {supported: supported, warm: warm, prepare: prepare, discard: discard, create: create};
 })(typeof window === 'undefined' ? globalThis : window);

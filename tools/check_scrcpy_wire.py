@@ -39,6 +39,20 @@ class WireTests(unittest.TestCase):
         touch = bytes([2]) + bytes(31)
         self.assertEqual(scrcpy._control_wire(touch, '5.1'), touch)
 
+    def test_sync_marker_and_rtc_nominal_rate(self):
+        root = Path(__file__).resolve().parents[1]
+        self.assertTrue(scrcpy._supports_sync_frame(root / "scrcpy-server-auto-5.1"))
+        for name in ("scrcpy-server-v5.1", "scrcpy-server-auto-3.1", "missing.jar"):
+            self.assertFalse(scrcpy._supports_sync_frame(root / name))
+        opts = SimpleNamespace(server_version='5.1', frame_interval=1, bitrate_mode='', low_latency=True,
+                               server_log_level='INFO', video_bit_rate=6500000, encoder_name='', stream_mode='raw',
+                               max_size=1280, max_fps=24, rtc=SimpleNamespace(scid='00112233', jar='/tmp/test.jar'))
+        cmd = scrcpy.Scrcpy._build_server_command(opts)
+        self.assertIn('frame-rate=24', cmd)
+        self.assertIn('max_fps=24', cmd)
+        opts.low_latency = False
+        self.assertNotIn('frame-rate=', scrcpy.Scrcpy._build_server_command(opts))
+
     def test_scoped_gop(self):
         opts = dict(frame_interval=1, bitrate_mode='', low_latency=True, server_log_level='INFO',
                     video_bit_rate=6500000, encoder_name='OMX.rk.video_encoder.avc', stream_mode='raw',

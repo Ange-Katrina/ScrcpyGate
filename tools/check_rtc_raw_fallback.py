@@ -82,6 +82,41 @@ class RawFallbackChecks(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.client.needs_keyframe)
         self.assertEqual(self.client.queue.get_nowait(), b"idr")
 
+    async def test_shared_refresh_coalesces_and_expires_on_key_or_generation(self):
+        s = self.session
+        self.assertFalse(s.request_sync_frame())
+        s.scrcpy.supports_sync_frame = True
+        self.assertFalse(s.request_sync_frame(stalled=True))
+        tick = time.monotonic()
+        self.publish(key=True, now=tick)
+        self.assertTrue(s.request_sync_frame(stalled=True))
+        self.assertTrue(s.request_sync_frame())
+        await asyncio.wait_for(s._sync_task, 1)
+        self.send_control.assert_called_once_with(bytes([126]))
+        self.send_control.reset_mock()
+        s._next_sync = time.monotonic() + 0.02
+        s.request_sync_frame()
+        self.publish(key=True, now=tick)
+        await asyncio.wait_for(s._sync_task, 1)
+        s.request_sync_frame()
+        task = s._sync_task
+        s._advance_video_generation()
+        await asyncio.gather(task, return_exceptions=True)
+        self.assertTrue(task.cancelled())
+        self.send_control.assert_not_called()
+
+    async def test_sync_instead_of_restart_when_fallback_has_no_complete_chain(self):
+        self.session.scrcpy.supports_sync_frame = True
+        self.expire_tail()
+        await self.signal("rtc_fallback")
+        await asyncio.wait_for(self.session._sync_task, 1)
+        self.send_control.assert_called_once_with(bytes([126]))
+        self.assertIsNone(self.session._video_reset_task)
+        self.publish()
+        self.assertEqual(await self.sequences(), [])
+        self.publish(key=True)
+        self.assertEqual(await self.sequences(), [20])
+
     async def test_count_eviction_does_not_replay_stale_idr(self):
         self.expire_tail()
         await self.signal("rtc_fallback")
