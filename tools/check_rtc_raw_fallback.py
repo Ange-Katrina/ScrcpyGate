@@ -71,6 +71,17 @@ class RawFallbackChecks(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(reset, "no bounded keyframe request for the sole stalled fallback viewer")
         await asyncio.wait_for(asyncio.shield(reset), 2)
 
+    async def test_upstream_diagnostic_does_not_evict_primed_frames(self):
+        self.session.scrcpy = SimpleNamespace(rtc=None, rtc_fallback_reason="upstream_ice_timeout")
+        self.client.rtc_active = False
+        self.client.queue = asyncio.Queue(maxsize=1)
+        with patch.object(self.session, "prime_client") as prime:
+            prime.side_effect = lambda client, **kw: client.push_access_unit(b"idr", keyframe=True)
+            self.session._reprime_clients_after_restart(True)
+        self.assertEqual(self.client.queue_bytes, 3)
+        self.assertFalse(self.client.needs_keyframe)
+        self.assertEqual(self.client.queue.get_nowait(), b"idr")
+
     async def test_count_eviction_does_not_replay_stale_idr(self):
         self.expire_tail()
         await self.signal("rtc_fallback")

@@ -18,6 +18,7 @@ TAG = "SCRCPYGATE_COMPOSE_AUTO_UPLINK_MBPS"
 NORMAL = (
     ("compose.yaml",),
     ("compose.host.yaml",),
+    ("compose.ws.yaml",),
     ("compose.build.yaml",),
     ("compose.build.yaml", "compose.rtc.yaml"),
 )
@@ -53,10 +54,11 @@ class ComposeBudgetTests(unittest.TestCase):
         self.yaml = self.directory / "config.yaml"
         self.yaml.write_text(f"encoder:\n  {BUDGET}: 9\n", encoding="utf-8")
 
-    def render(self, variant, *, env_file=None, shell=None):
+    def service(self, variant, *, env_file=None, shell=None):
         flags = [arg for name in variant for arg in ("-f", name)]
         if env_file is not None:
-            flags[:0] = ["--env-file", env_file]
+            files = env_file if isinstance(env_file, tuple) else (env_file,)
+            flags[:0] = [arg for file in files for arg in ("--env-file", file)]
         env = {**self.host, "SG_RTC_LAB_TARGET": "192.0.2.11:5555", "SG_RTC_LAB_LAN_IP": "192.0.2.10"}
         if shell is not None:
             env[BUDGET] = shell
@@ -64,7 +66,117 @@ class ComposeBudgetTests(unittest.TestCase):
             [*self.command, *flags, "config", "--format", "json"], env=env, cwd=self.directory,
             capture_output=True, text=True, timeout=15, check=True,
         )
-        return json.loads(result.stdout)["services"]["scrcpygate"]["environment"]
+        return json.loads(result.stdout)["services"]["scrcpygate"]
+
+    def render(self, variant, **kwargs):
+        return self.service(variant, **kwargs)["environment"]
+
+    def test_port_file_preserves_rtc_policy_and_addresses(self):
+        from app.rtc_bridge import RTCBridge
+
+        project = dict(SG_RTC_ENABLED="false", SG_RTC_TARGET="192.0.2.21:5555", SCRCPY_SERVER_VERSION="5.1",
+                       SG_RTC_LAN_IP="192.0.2.22", SG_RTC_PUBLIC_HOST="rtc.example.org", SG_RTC_PUBLIC_PORT="55001")
+        (self.directory / ".env").write_text("".join(f"{k}={v}\n" for k, v in project.items()), encoding="utf-8")
+        (self.directory / EMPTY).write_text("WEB_SCRCPY_PORT=5100\n", encoding="utf-8")
+        for variant in NORMAL:
+            env = {k: v for k, v in self.render(variant, env_file=EMPTY).items() if v is not None}
+            with (self.subTest(variant=variant), patch.dict(os.environ, env, clear=True),
+                  patch.multiple(rt, _inherited={}, _sources={}, _live={}, shadowed=[])):
+                deployment._environment()
+                rt.load_defaults()
+                self.assertEqual({k: rt.environment_value(k) for k in project}, project)
+                self.assertFalse(RTCBridge.allowed(project["SG_RTC_TARGET"], True))
+                self.assertTrue(RTCBridge.device_enabled(project["SG_RTC_TARGET"]))
+                self.assertFalse(RTCBridge.device_enabled("other", True))
+                self.assertEqual(rt.rtc_addresses()["public_port"], 55001)
+
+    def test_explicit_rtc_overrides_and_lab_isolation(self):
+        (self.directory / ".env").write_text("SG_RTC_ENABLED=true\nSG_RTC_PUBLIC_HOST=old.example.org\n", encoding="utf-8")
+        (self.directory / CUSTOM).write_text(
+            "SG_RTC_ENABLED=false\nSCRCPY_SERVER_VERSION=3.1\nSG_RTC_TARGET=other\nSG_RTC_PUBLIC_HOST=\n",
+            encoding="utf-8")
+        for variant in VARIANTS:
+            env = {k: v for k, v in self.render(variant, env_file=CUSTOM).items() if v is not None}
+            with self.subTest(variant=variant), patch.dict(os.environ, env, clear=True):
+                self.assertEqual(rt.environment_value("SG_RTC_ENABLED"), "false")
+                self.assertEqual(rt.environment_value("SG_RTC_PUBLIC_HOST"), "")
+                self.assertEqual(rt.environment_value("SG_RTC_TARGET"), "192.0.2.11:5555" if variant == LAB else "other")
+                self.assertEqual(rt.environment_value("SCRCPY_SERVER_VERSION"), "5.1" if variant == LAB else "3.1")
+
+    @unittest.skipIf(os.name == "nt", "POSIX shell deployment")
+    def test_deploy_compose_loads_project_first(self):
+        shutil.copyfile(ROOT / "deploy.sh", self.directory / "deploy.sh")
+        stub = self.directory / "docker"
+        stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n', encoding="utf-8")
+        stub.chmod(0o700)
+        env = dict(self.host, PATH=str(self.directory) + os.pathsep + os.defpath)
+        cmd = ["sh", "deploy.sh", "--compose", "--env-file", "ports.env", "config"]
+        self.assertNotEqual(subprocess.run(cmd, cwd=self.directory, env=env, capture_output=True).returncode, 0)
+        root = self.directory.resolve()
+        for mode, file in (("bridge", "compose.yaml"), ("ws", "compose.ws.yaml"), ("host", "compose.host.yaml")):
+            (root / ".env").write_text(f"SCRCPYGATE_NETWORK_MODE={mode}\n", encoding="utf-8")
+            args = subprocess.check_output(cmd, cwd=root, env=env, text=True).splitlines()
+            self.assertEqual(args, ["compose", "--env-file", str(root / ".env"), "--file",
+                                    str(root / file), "--env-file", "ports.env", "config"])
+
+    def test_layered_port_file_keeps_deployment(self):
+        project = dict(SCRCPYGATE_IMAGE="local/audit:pinned", WEB_SCRCPY_DATA_HOST="./persistent",
+                       SG_RTC_UDP_PORT="5101", SG_RTC_UDP_BIND="192.0.2.5", SG_RTC_IPS="192.0.2.5",
+                       SESSION_COOKIE_SECURE="true", TRUST_PROXY="true", ALLOWED_HOSTS="example.org",
+                       ALAS_TOKEN_ENCRYPTION_KEY="fixture-only", ADB_SERVER_SOCKET="localfilesystem:/tmp/test.sock")
+        (self.directory / ".env").write_text("".join(f"{k}={v}\n" for k, v in project.items()), encoding="utf-8")
+        (self.directory / EMPTY).write_text("WEB_SCRCPY_PORT=6100\n", encoding="utf-8")
+        for variant in NORMAL:
+            with self.subTest(variant=variant):
+                svc = self.service(variant, env_file=(".env", EMPTY))
+                self.assertEqual(svc["image"], project["SCRCPYGATE_IMAGE"])
+                data, = (v for v in svc["volumes"] if v["target"] == "/app/data")
+                self.assertEqual(Path(data["source"]).name, "persistent")
+                for k in project.keys() - {"WEB_SCRCPY_DATA_HOST", "SG_RTC_UDP_BIND"}:
+                    self.assertEqual(svc["environment"][k], project[k])
+                if variant == ("compose.host.yaml",):
+                    self.assertEqual(svc["environment"]["WEB_SCRCPY_INTERNAL_BIND"], "127.0.0.1")
+                    self.assertEqual(svc["environment"]["WEB_SCRCPY_INTERNAL_PORT"], "6100")
+                    continue
+                ports = {(p["protocol"], p["host_ip"], str(p["published"])) for p in svc["ports"]}
+                expected = {("tcp", "127.0.0.1", "6100")}
+                if variant != ("compose.ws.yaml",):
+                    expected.add(("udp", "192.0.2.5", "5101"))
+                self.assertEqual(ports, expected)
+
+    def test_lab_drops_inherited_credentials(self):
+        keys = ("INITIAL_ADMIN_PASSWORD", "INITIAL_ADMIN_PASSWORD_FILE", "ALAS_TOKEN_ENCRYPTION_KEY",
+                "ALAS_TOKEN_ENCRYPTION_KEY_PREVIOUS", "GEO_LICENSE_KEY", "GEO_LICENSE_KEY_PREVIOUS",
+                "GEO_LICENSE_KEY_FILE", "SCRCPYGATE_CONFIG_FILE", "PIP_INDEX_URL")
+        with patch.dict(self.host, dict.fromkeys(keys, "synthetic-only")):
+            self.assertNotIn("synthetic-only", json.dumps(self.service(LAB, env_file=EMPTY)))
+
+    def test_gateway_udp_port_and_private_http(self):
+        for variant in NORMAL:
+            with self.subTest(variant=variant):
+                service = self.service(variant)
+                self.assertEqual(service['environment']['SG_RTC_UDP_PORT'], '5001')
+                if variant == ('compose.host.yaml',):
+                    self.assertFalse(service.get('ports'))
+                    continue
+                self.assertEqual(service["environment"]["WEB_SCRCPY_INTERNAL_PORT"], "5000")
+                self.assertNotIn("%!s(", json.dumps(service))
+                ports = {(item['protocol'], item['target'], str(item['published']), item['host_ip'])
+                         for item in service['ports']}
+                if variant == ('compose.ws.yaml',):
+                    self.assertEqual(ports, {('tcp', 5000, '5000', '127.0.0.1')})
+                    with (patch.dict(os.environ, SCRCPYGATE_WS_ONLY=service['environment']['SCRCPYGATE_WS_ONLY']),
+                          patch.object(rt, '_live', {'SG_RTC_ENABLED': True})):
+                        self.assertFalse(rt.webrtc_enabled())
+                    continue
+                self.assertEqual(ports, {('tcp', 5000, '5000', '127.0.0.1'), ('udp', 5001, '5001', '0.0.0.0')})
+        (self.directory / '.env').write_text('SG_RTC_UDP_BIND=192.168.1.25\nSG_RTC_UDP_PORT=5100\n'
+                                              'SG_RTC_PUBLIC_PORT=55001\n', encoding='utf-8')
+        service = self.service(NORMAL[0])
+        udp, = (p for p in service['ports'] if p['protocol'] == 'udp')
+        self.assertEqual((udp['host_ip'], udp['target'], str(udp['published'])), ('192.168.1.25', 5100, '5100'))
+        self.assertEqual(service['environment']['SG_RTC_UDP_PORT'], '5100')
+        self.assertEqual(service['environment']['SG_RTC_PUBLIC_PORT'], '55001')
 
     def assert_budget(self, rendered, expected, *, service=None, tag="", yaml=False, source="default"):
         self.assertEqual(rendered.get(BUDGET), service)

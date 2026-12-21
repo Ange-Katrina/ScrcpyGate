@@ -25,7 +25,7 @@ require (
 )
 
 require (
-	github.com/pion/ice/v4 v4.4.10 // indirect
+	github.com/pion/ice/v4 v4.4.10
 	github.com/pion/rtcp v1.2.21
 	github.com/pion/rtp v1.10.6
 	golang.org/x/sys v0.41.0 // indirect

@@ -14,13 +14,43 @@
 
 ## 使用已发布的 WebRTC 镜像
 
-在原部署目录运行 `sh ./deploy.sh --update --image ghcr.io/ange-katrina/scrcpygate:dev-WebRTC`。镜像自带 /app/bin/sg-bridge 和 /app/bin/sg-android，无需安装 Go 或挂载本地助手。更新会重建服务，请选择空闲时段。旧的自定义助手路径优先于内置路径。
+使用包含共享端口功能的镜像和配套的 `compose.yaml`。老版本只拉镜像不会更新部署目录里的文件。先备份数据和原配置，合并下文的 UDP 映射，保留自己的 HTTP 绑定、数据目录和 WAF 配置。确认镜像已发布后，维护时段在原目录执行 `sh ./deploy.sh --update --image ghcr.io/ange-katrina/scrcpygate:dev-WebRTC`。重建容器会中断观看。镜像自带 /app/bin/sg-bridge 和 /app/bin/sg-android。若使用了自定义助手，需同步更新或切回内置程序。
 
-打开管理后台的「画质与传输 → 运行设置」，在「配置范围」选中测试设备，开启「WebRTC 视频（5.1 · raw）」并保存。使用 raw 模式，等原投屏会话结束后重新打开单设备投屏。若 UDP 连接失败，页面可回退到 MSE。更新沿用原有 Docker 网络和端口。
+打开管理后台的「画质与传输 → 运行设置」，在「配置范围」选中测试设备，开启「WebRTC 视频（5.1 · raw）」并保存。使用 raw 模式，等原投屏会话结束后重新打开单设备投屏。若 UDP 连接失败，页面可回退到 MSE。
 
 在「画质与传输 → 传输链路」点击「WebRTC 与 scrcpy 设置」可直接打开全局开关和普通投屏的版本选择。全局开关默认开启，允许按设备启用 WebRTC。关闭后新投屏走普通 ADB，已有 WebRTC 观看端继续播放，新加入的观看端使用 WebSocket。重新开启后保留单台设备的选择。普通投屏可选 3.1 或 5.1，保存后下次启动投屏时生效。
 
 可选环境变量 SG_RTC_TARGET 将 WebRTC 限定到一个完整的 ADB 地址。环境变量 SCRCPY_SERVER_VERSION=5.1 的旧部署继续默认启用该目标，后台可对它选择关闭或继承。目标留空时由管理员逐台开启。网页调整普通投屏的版本不会改变这个规则。
+
+## WAF 与共享 UDP 端口
+
+| 用途 | 默认路径 |
+| --- | --- |
+| 网页、登录、控制、信令、WebSocket 视频 | 现有 HTTPS/WSS 入口 → WAF → 应用 TCP 5000 |
+| 设备 WebRTC 上行 | Android → Docker 宿主机内网 IPv4 的 UDP 5001 → 容器 UDP 5001 |
+| 公网 WebRTC 观看 | 浏览器 ↔ 公网 UDP 5001 ↔ Docker 宿主机内网 IPv4 的 UDP 5001 ↔ 容器 UDP 5001 |
+
+1. 使用默认 bridge 网络时，在原有网页端口旁保留新版 `compose.yaml` 的 UDP 映射。默认等价于 `5001:5001/udp`。可用 `SG_RTC_UDP_BIND` 限定发布到的宿主 IPv4，默认发布到全部 IPv4 接口。修改监听端口 `SG_RTC_UDP_PORT` 后需同步修改转发并重建容器。用 `docker compose port --protocol udp scrcpygate 5001` 确认发布结果。宿主网络模式没有 Docker 端口映射。
+2. 在「画质与传输 → 运行设置 → 全局设置 → 传输与连接」填写「网关内网 IPv4」。桥接模式填设备可达的 Docker 宿主地址，例如 PVE 内运行 Docker 的虚拟机地址。不要填 Android 地址。原生网卡地址已经可达时可留空。允许设备到网关的 UDP 及返回流量。
+3. 仅内网观看可留空「WebRTC 公网地址」。公网观看时，在路由器上将一个外部 UDP 端口转发到宿主机的 UDP 5001，检查各层防火墙。网页填对应的公网 IPv4 或直达该入口的域名及外部端口。域名可使用 DDNS 的 A 记录，不带协议、端口或路径。仅指向 HTTP 代理的域名不能代替 UDP 转发。未指定公网端口时，默认跟随网关监听端口。只有外部端口不同才需要另填，例如公网 UDP 55001 映射到宿主 UDP 5001 时网页填 55001。CGNAT 下需先具备可入站的 UDP 路径。
+4. 保存后新观看端使用最新的候选地址，设备上行在下次起流时读取内网地址。网页不会修改路由器、容器或防火墙。内网和公网应分别用单画面验证。原生 ICE 候选保留，域名解析失败时仍可走可达的内网路径。
+
+对应的环境变量为 `SG_RTC_LAN_IP`、`SG_RTC_PUBLIC_HOST`、`SG_RTC_PUBLIC_PORT`。默认部署使用一个应用进程。该进程中的所有设备和观看端共用一个网关 UDP 端口，最后一路采集停止后释放监听。多实例请为各实例安排独立的绑定地址或端口。客户端源端口由系统分配。另配 STUN/TURN 服务时还需允许相应出站流量。保持 ADB 和后端 TCP 5000 在受信任网络内。
+
+## Docker 下已开启却显示 WebSocket
+
+单画面先用 WebSocket 出图，浏览器解码到 WebRTC 首帧后才切换。如果运行日志先出现 `RTC_ICE_RETRY`，接着出现 `RTC_UPSTREAM_FALLBACK stage=upstream_ice reason=TimeoutError`，设备到网关的连接没有建立。此时继续走 ADB 和 WebSocket。新版在状态栏标出「WebSocket · 已回退」，悬停画质可看原因。正常未启用、宫格以及浏览器端回退是不同情况。
+
+先用 `docker inspect -f '{{.HostConfig.NetworkMode}}' scrcpygate` 确认模式。查看启动采集时是否出现 `RTC_GATEWAY_READY udp_port=5001`。监听成功只说明网关已绑定端口。上行超时优先检查宿主内网地址、容器映射和设备到宿主的 UDP 路径。上行成功但外网浏览器回退时，检查公网地址、外部端口及转发。WAF 的 HTTP 反代只负责网页和 WebSocket。
+
+### Linux 预构建镜像可选宿主网络
+
+仅适用于网关宿主和 Android 可通过局域网 UDP 通信的部署。宿主指运行 Docker 的 Linux 实例，可能是 PVE 内的虚拟机或 LXC。此方法取消容器网络隔离，需先评估宿主端口冲突、WAF 到应用的访问、可信代理和防火墙。外网浏览器仍需单独可用的 UDP 路径或 ICE 中继。网页访问成功不能证明该路径可用。
+
+1. 部署目录使用配套新版 `deploy.sh` 和 `compose.host.yaml`。只拉镜像不会更新这些文件。备份 `.env` 和数据，保留原先的镜像引用与网页监听地址。若 WAF 在本机，优先保持网页监听 `127.0.0.1`。若在其他主机，保留原先能被它访问的内网地址。只信任实际代理来源。
+2. 在该目录 `.env` 设置 `SCRCPYGATE_NETWORK_MODE=host`，设 `SG_RTC_IPS` 为 Linux 上 `ip -4 route get <设备的局域网地址>` 返回的本机 `src` 地址。它筛选本机接口，不能把容器地址转换成宿主地址。仅使用网络 ADB 且希望与宿主 ADB 分离时，设置 `ADB_SERVER_SOCKET=localfilesystem:/tmp/scrcpygate-adb.sock`。若原本有专用 ADB 服务，保留原设置。
+3. 在无人观看的维护时段执行 `sh ./deploy.sh --restart`。这会重建容器、中断现有会话。检查 `docker inspect -f '{{.HostConfig.NetworkMode}}' scrcpygate` 显示 `host`，并检查网页、设备状态与新开的单画面投屏。已存在的旧采集不会在观看中无缝切换协议。
+4. 此后可继续执行 `sh ./deploy.sh --update --image ghcr.io/ange-katrina/scrcpygate:dev-WebRTC`。脚本读取部署目录的 `.env`。需要切回时显式写入 `SCRCPYGATE_NETWORK_MODE=bridge`，恢复原来的 ADB 和 SG_RTC_IPS 配置，再在维护时段执行 `sh ./deploy.sh --restart`。CLI 不接管自定义 Compose 叠加文件或独立试验容器。
 
 ## 构建和测试
 
@@ -53,7 +83,7 @@ rtc_lab up -d --build --wait
 rtc_lab exec -T scrcpygate python -m app.cli initial-password
 ~~~
 
-预检读取 Compose 的实际配置，并检查宿主网卡、希望使用的 HTTP 端口和两个 helper 的 ELF 架构；它不会验证 ADB 授权或 UDP。若提示地址不在网卡上，用 `ip -br -4 addr show up` 找 AM60 的内网地址，不填手机或 Docker 网桥 IP；若端口已占用，改 `SG_RTC_LAB_HTTP_PORT` 后重新预检。
+预检读取 Compose 的实际配置，检查宿主网卡、HTTP 和 UDP 端口占用及两个 helper 的 ELF 架构。ADB 授权和 UDP 连通性需另外实测。用 `ip -br -4 addr show up` 找宿主内网地址。试跑环境的 HTTP 与 UDP 可同为 5001，协议相互独立。若有冲突，分别调整 `SG_RTC_LAB_HTTP_PORT` 和 `SG_RTC_UDP_PORT` 后重新预检。
 
 试跑容器使用自身文件系统内的 ADB socket，不占用或复用宿主机的 TCP 5037。已有的宿主机 ADB 授权不会自动复用。若手机使用「无线调试」配对，在容器启动后运行 `rtc_lab exec scrcpygate adb pair <设备IPv4:配对端口>` 并在提示时输入手机显示的配对码；添加设备仍使用手机显示的**连接端口**，不是配对端口。普通已开启 TCP 调试的测试机按设备提示授权。查看容器内状态用 `rtc_lab exec -T scrcpygate adb devices -l`；不要重启宿主机的 ADB 来修复试跑实例。
 

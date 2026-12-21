@@ -12,17 +12,23 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pion/ice/v4"
 	"github.com/pion/webrtc/v4"
 )
 
 type message struct {
-	Type  string `json:"type"`
-	ID    string `json:"id,omitempty"`
-	Peer  string `json:"peer,omitempty"`
-	SDP   string `json:"sdp,omitempty"`
-	Error string `json:"error,omitempty"`
-	Port  int    `json:"port,omitempty"`
-	Trace bool   `json:"trace,omitempty"`
+	Stream     string `json:"stream,omitempty"`
+	Token      string `json:"token,omitempty"`
+	LAN        string `json:"lan,omitempty"`
+	Public     string `json:"public,omitempty"`
+	PublicPort int    `json:"public_port,omitempty"`
+	Type       string `json:"type"`
+	ID         string `json:"id,omitempty"`
+	Peer       string `json:"peer,omitempty"`
+	SDP        string `json:"sdp,omitempty"`
+	Error      string `json:"error,omitempty"`
+	Port       int    `json:"port,omitempty"`
+	Trace      bool   `json:"trace,omitempty"`
 }
 
 var outputMu sync.Mutex
@@ -39,10 +45,10 @@ func main() {
 	var err error
 	if len(os.Args) == 3 && os.Args[1] == "device" {
 		err = runDevice(ctx, cancel, os.Args[2])
-	} else if len(os.Args) == 2 && os.Args[1] == "bridge" {
-		err = runBridge(ctx, cancel)
+	} else if len(os.Args) == 2 && os.Args[1] == "gateway" {
+		err = runGateway(ctx)
 	} else {
-		err = errors.New("expected bridge or device SCID")
+		err = errors.New("expected gateway or device SCID")
 	}
 	if err != nil && !errors.Is(err, context.Canceled) {
 		emit(message{Type: "fatal", Error: err.Error()})
@@ -72,8 +78,11 @@ func messages(ctx context.Context) <-chan message {
 	return ch
 }
 
-func peer(upstream bool) (*webrtc.PeerConnection, error) {
+func peer(upstream bool, mux ice.UDPMux) (*webrtc.PeerConnection, error) {
 	var se webrtc.SettingEngine
+	if mux != nil {
+		se.SetICEUDPMux(mux)
+	}
 	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
 	se.SetIncludeLoopbackCandidate(os.Getenv("SG_RTC_LOOPBACK") == "1")
 	se.SetICETimeouts(5*time.Second, 12*time.Second, time.Second)

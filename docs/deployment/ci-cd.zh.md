@@ -177,7 +177,9 @@ sh tools/deploy_release.sh \
 
 脚本先确认目标镜像，再更新配置。已发布的可变标签会重新拉取，已有 digest 可直接复用。它同时核对实际容器的镜像 ID、Docker 健康状态（如已配置）及 HTTP 200。失败时用指向**原镜像 ID** 的本地标签回滚，即使原发布标签已移动也不会回到新镜像。退出码 2 表示已验证回滚镜像及健康状态；3 表示无法确认，需要检查服务，必要时恢复配套数据备份。`--dry-run` 只显示计划，不访问 Docker，也不验证镜像可用性。
 
-宿主网络模式需要在
+Linux 上使用标准预构建镜像时，可按 [WebRTC 网络说明](../../rtc/README.md) 在部署目录的 `.env` 中显式选择 `SCRCPYGATE_NETWORK_MODE=host`。首次切换需在维护时段执行 `sh ./deploy.sh --restart`。此后 `deploy.sh --update` 沿用宿主网络。要切回时显式设置 `SCRCPYGATE_NETWORK_MODE=bridge`，恢复之前的 ADB 和 ICE 接口设置，再执行 `--restart`。
+
+手工管理宿主网络模式时，需要在
 服务器 `.env` 中设置 `SCRCPYGATE_IMAGE`，再显式选择配置文件：
 
 ```sh

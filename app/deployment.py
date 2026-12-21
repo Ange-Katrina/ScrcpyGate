@@ -16,6 +16,7 @@ BOOLEAN_KEYS = {k for k, v in DEFAULTS.items() if type(v) is bool} | {
 
 
 def _environment():
+    rt.rtc_udp_port()
     for key in sorted(BOOLEAN_KEYS | (rt.FIELDS.keys() & DEFAULTS.keys())):
         raw = rt.environment_value(key)
         if not raw:
@@ -25,7 +26,9 @@ def _environment():
                 parse_bool_strict(raw)
                 continue
             rule = rt.FIELDS[key][3]
-            if isinstance(rule, list):
+            if isinstance(rule, int):
+                rt.validate({key: raw})
+            elif isinstance(rule, list):
                 if raw.lower() not in {v.lower() for v in rule}:
                     raise ValueError
             else:

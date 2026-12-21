@@ -18,10 +18,6 @@ import threading
 # 历史设置键名 `alas_visibility_rules` 已不再读取（隐藏范围写死）；同名的旧值可以留着不管。
 
 
-class VisibilityRulesFixed(ValueError):
-    """写死的隐藏清单不接受修改（旧的后台保存接口用它给出明确提示）。"""
-
-
 # 普通用户看不到的 ALAS 入口 —— 现在**写死在这里**，只改这一处。
 # 仍然硬编码、且不属于本文件的边界：其它配置入口（会看到别人的配置与设备地址）
 # 与管理路径 403（proxy_decision 里的固定检查）。
@@ -320,8 +316,3 @@ def visibility_snapshot() -> dict:
             for entry in VISIBILITY_ENTRY_CATALOG
         ],
     }
-
-
-def save_visibility_rules(payload: object) -> dict:
-    """隐藏清单已写死，不再接受修改。"""
-    raise VisibilityRulesFixed("hidden ALAS entries are fixed in code")

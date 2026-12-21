@@ -244,9 +244,6 @@ HIDDEN_ALAS_TASKS: tuple[str, ...] = (
 )
 
 
-class FeatureSwitchesFixed(ValueError):
-    """写死的游戏任务隐藏清单不接受修改（旧的后台保存接口用它给出明确提示）。"""
-
 # (分组 id, 分组名, ((选项 id, 选项文字, ALAS 任务 key), ...))
 # 选项文字用于显示与文字回退匹配（按空白压缩后比较）；ALAS 任务 key 对应页面上
 # div[style*="--menu-<key>--"] 标记，用来精确定位某一行，避免同名/前缀文字互相误伤。
@@ -391,11 +388,6 @@ def feature_switches() -> list[dict]:
         group["enabled"] = group["enabled_count"] == group["total"]
         group["partial"] = 0 < group["enabled_count"] < group["total"]
     return groups
-
-
-def save_feature_switches(items: object) -> list[dict]:
-    """游戏任务隐藏清单已写死，不再接受修改。"""
-    raise FeatureSwitchesFixed("hidden ALAS tasks are fixed in code")
 
 
 def hidden_feature_targets() -> list[dict]:

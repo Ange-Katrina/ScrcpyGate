@@ -187,12 +187,18 @@ document.addEventListener('DOMContentLoaded',function(){
         return route.textContent;
       }
       function renderQualityMeta(){
+        var network=document.getElementById('mirror-network');
         var el=document.getElementById('mirror-quality-meta');
         var fps=document.getElementById('mirror-fps');
         var pill=document.getElementById('pill-quality');
         var state=window.ScrcpyGateV2&&window.ScrcpyGateV2.state;
         var route=renderVideoRoute(state);
         var live=streamLive();
+        if(network&&(!live||!route)){
+          network.hidden=true;
+          network.textContent='';
+          network.removeAttribute('title');
+        }
         var budgetDetail=renderUplinkBudget(live);
         if(!el||!fps) return;
         fps.hidden=!live;
@@ -207,6 +213,12 @@ document.addEventListener('DOMContentLoaded',function(){
         var current=state&&(state.rtcActive?'webrtc':state.rawV2Transport);
         var stats=videoStats&&videoStats.transport===current?videoStats:null;
         var m=stats&&stats.sample||{};
+        var loss=current==='webrtc'&&Number.isFinite(m.lossPercent)
+          ? (m.lossPercent===0?'0':rateText(m.lossPercent))+'%' : '—';
+        if(network&&route){
+          network.textContent=tr('延迟')+' '+metric(m.rttMs,'ms')+' · '+tr('丢包率')+' '+loss;
+          network.hidden=false;
+        }
         var video=state&&state.videoFrameReady&&state.videoEl;
         var decoded=video&&video.readyState>=2&&video.videoWidth&&video.videoHeight
           ?video.videoWidth+'×'+video.videoHeight:'';
@@ -236,10 +248,19 @@ document.addEventListener('DOMContentLoaded',function(){
           tr('接收帧率')+' · '+metric(m.receivedFps,'fps',1),
           tr('解码帧率')+' · '+metric(m.decodedFps,'fps',1),
           tr('显示帧率')+' · '+metric(m.presentedFps,'fps',1),
-          tr('媒体往返时延')+' (RTT) · '+metric(m.rttMs,'ms'),
+          tr(current==='webrtc'?'媒体往返时延':'WebSocket 往返时延')+' (RTT) · '+metric(m.rttMs,'ms'),
+          tr('浏览器与网关之间的往返时间，不含触控和解码耗时'),
+          current==='webrtc'?tr('本次采样的 RTP 丢包率')+' · '+loss:tr('WebSocket 无法统计网络丢包率'),
           tr('浏览器丢帧')+' · '+metric(m.browserDropped)
         ];
         if(route) detail.unshift(route+(current&&current!=='webrtc'?' ('+current+')':''));
+        if(state&&state.rtcFallback&&!state.rtcActive){
+          var reason=state.rtcFallbackReason;
+          if(reason==='upstream_ice_timeout') detail.splice(1,0,tr('设备到网关的 WebRTC 连接超时，请检查两端的 UDP 连通性。'));
+          else if(reason==='upstream_ice') detail.splice(1,0,tr('设备到网关的 WebRTC 连接失败。'));
+          else if(reason==='upstream_video') detail.splice(1,0,tr('设备已连通，但未接通 scrcpy 视频。'));
+          else if(reason==='upstream_prepare') detail.splice(1,0,tr('设备端 WebRTC 启动失败，请检查运行日志。'));
+        }
         if(current==='webrtc'){
           detail.push(tr('WebRTC 丢帧')+' · '+metric(m.rtcDropped));
           detail.push(tr('RTP 丢包')+' · '+metric(m.rtpPacketsLost));
@@ -250,6 +271,7 @@ document.addEventListener('DOMContentLoaded',function(){
           m.average.fps.toFixed(1)+' fps · '+rateText(m.average.mbps)+' Mbps');
         if(budgetDetail) detail.push(budgetDetail);
         el.title=detail.join('\n')+encoderText;
+        if(network&&route) network.title=el.title;
         fps.title=tr(showDecoded?'实测解码帧率；静止画面会自动降低帧率，不代表卡顿':
           '实测接收帧率；静止画面会自动降低帧率，不代表卡顿')+'\n'+el.title;
         if(pill) pill.title=el.title;
@@ -3574,7 +3596,7 @@ document.addEventListener('DOMContentLoaded',function(){
         status_viewers:['mirror-viewers-label','mirror-viewers-block'],
         status_control:['mirror-control-label','ctrl-state'],
         status_alas:['mirror-alas-label','mirror-alas-dot','mirror-alas-status'],
-        status_quality:['mirror-quality-label','mirror-quality-name','mirror-fps','mirror-quality-meta','mirror-video-route','mirror-uplink-warning'],
+        status_quality:['mirror-quality-label','mirror-quality-name','mirror-fps','mirror-quality-meta','mirror-video-route','mirror-network','mirror-uplink-warning'],
         notifications:['notify-btn','notify-pop']
       };
       // 画面上的「开始观看」不属于控制栏，仍随 watch 开关一起隐藏。

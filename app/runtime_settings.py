@@ -1,13 +1,15 @@
 """Admin-managed runtime overrides. Only allowlisted fields enter the live snapshot."""
 import hashlib
+import ipaddress
 import json
 import logging
 import os
+import re
 from pathlib import Path
 
 from .config import env_bool, env_int, env_float
 
-from .config_defaults import DEFAULTS
+from .config_defaults import DEFAULTS, RTC_DEFAULT_UDP_PORT
 
 KEY = "runtime_options_v1"
 # Each admin page edits its own part of the existing runtime snapshot.
@@ -46,6 +48,9 @@ FIELDS = {
     "ADB_ROTATION_RESTART_FALLBACK": ("adb", "转屏重启兼容模式", "Rotation restart fallback", None),
     "ADB_ROTATION_POLL_INTERVAL": ("adb", "转屏轮询 (秒，0 关闭)", "Rotation poll (s, 0 disables)", (0, 60)),
     "SG_RTC_ENABLED": ("transport", "WebRTC 全局开关", "WebRTC master switch", None),
+    "SG_RTC_LAN_IP": ("transport", "网关内网 IPv4", "Gateway LAN IPv4", 15),
+    "SG_RTC_PUBLIC_HOST": ("transport", "WebRTC 公网地址", "WebRTC public address", 253),
+    "SG_RTC_PUBLIC_PORT": ("transport", "公网 UDP 端口", "Public UDP port", (1, 65535)),
     "SCRCPY_SERVER_VERSION": ("transport", "普通投屏的 scrcpy 版本", "scrcpy version for standard streams", ["3.1", "5.1"]),
     "VIDEO_QUEUE_MAXSIZE": ("transport", "队列容量 (项)", "Queue capacity", (8, 256)),
     "VIDEO_QUEUE_SOFT_LIMIT": ("transport", "软限制 (项，0 跟随容量)", "Soft limit (0 uses capacity)", (0, 255)),
@@ -72,8 +77,10 @@ _live = {}
 
 def environment_value(name):
     """Resolve the scoped Compose override without erasing a service env_file value."""
-    if name == "SG_AUTO_UPLINK_MBPS":
-        tagged = os.getenv("SCRCPYGATE_COMPOSE_AUTO_UPLINK_MBPS", "")
+    if name in ("SG_AUTO_UPLINK_MBPS", "SG_RTC_ENABLED", "SG_RTC_TARGET", "SCRCPY_SERVER_VERSION",
+                "SG_RTC_LAN_IP", "SG_RTC_PUBLIC_HOST", "SG_RTC_PUBLIC_PORT"):
+        key = "AUTO_UPLINK_MBPS" if name == "SG_AUTO_UPLINK_MBPS" else name
+        tagged = os.getenv("SCRCPYGATE_COMPOSE_" + key, "")
         if tagged.startswith("set:"):
             return tagged[4:].strip()
     return os.getenv(name, "").strip()
@@ -148,7 +155,37 @@ def get(name, fallback):
 
 
 def webrtc_enabled():
-    return get("SG_RTC_ENABLED", _fallback("SG_RTC_ENABLED"))
+    return not env_bool("SCRCPYGATE_WS_ONLY", False) and get("SG_RTC_ENABLED", _fallback("SG_RTC_ENABLED"))
+
+
+def rtc_udp_port():
+    # The listener must agree with the Docker mapping. Unlike DNAT, changing
+    # it requires a deployment change, never an in-flight admin form edit.
+    raw = os.getenv("SG_RTC_UDP_PORT", "").strip()
+    if not raw:
+        return RTC_DEFAULT_UDP_PORT
+    if not re.fullmatch(r"[0-9]{1,5}", raw) or not 1 <= int(raw) <= 65535:
+        raise ValueError("SG_RTC_UDP_PORT")
+    return int(raw)
+
+
+def rtc_addresses():
+    current = _live
+    return {key: current[name] if name in current else _fallback(name) for key, name in (
+        ("lan", "SG_RTC_LAN_IP"), ("public", "SG_RTC_PUBLIC_HOST"), ("public_port", "SG_RTC_PUBLIC_PORT"),
+    )}
+
+
+def _valid_rtc_address(value, *, allow_dns):
+    if not value:
+        return True
+    try:
+        ip = ipaddress.IPv4Address(value)
+    except ipaddress.AddressValueError:
+        labels = value.split(".")
+        return (allow_dns and len(labels) >= 2 and not labels[-1].isdigit()
+                and all(re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", s) for s in labels))
+    return not (ip.is_multicast or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.packed[0] == 0)
 
 
 def _fallback(name, inherited=None):
@@ -158,10 +195,12 @@ def _fallback(name, inherited=None):
     default = BASE[name]
     raw = environment_value(name) if name in DEFAULTS else ""
     if not raw:
-        return default
+        return rtc_udp_port() if name == "SG_RTC_PUBLIC_PORT" else default
     if isinstance(default, bool):
         return env_bool(name, default, environ={name: raw})
     if isinstance(default, str):
+        if isinstance(FIELDS[name][3], int):
+            return raw
         # Enum values retain their declared casing (vbr, controller_first, INFO).
         return next((v for v in FIELDS[name][3] if v.casefold() == raw.casefold()), default)
     read = env_float if isinstance(default, float) else env_int
@@ -187,6 +226,8 @@ def validate(values, device=False, *, inherited=None):
             valid = type(value) is bool
         elif isinstance(rule, int):
             valid = isinstance(value, str) and len(value) <= rule and (name != "site_title" or bool(value.strip()))
+            if valid and name in ("SG_RTC_LAN_IP", "SG_RTC_PUBLIC_HOST"):
+                valid = _valid_rtc_address(value, allow_dns=name == "SG_RTC_PUBLIC_HOST")
         elif isinstance(rule, list):
             valid = value in rule
         else:
@@ -261,7 +302,7 @@ def describe(raw, device_id, address=None, *, area=""):
         fields.append(dict(name="webrtc", group="encoder", kind="bool", rule=None,
                            zh="WebRTC 视频（5.1 · raw）", en="WebRTC video (5.1 · raw)",
                            default=RTCBridge.device_enabled(target), global_enabled=webrtc_enabled(),
-                           source="env" if os.getenv("SG_RTC_TARGET") else "default"))
+                           source="env" if environment_value("SG_RTC_TARGET") else "default"))
     for name, (group, zh, en, rule) in FIELDS.items():
         if area and name not in names:
             continue
@@ -282,6 +323,8 @@ def describe(raw, device_id, address=None, *, area=""):
                   diagnostics=diagnostics() if not device_id and area in ("", "site") else [])
     if not device_id and area == "quality":
         result["rtc_helpers_available"] = RTCBridge.helpers_available()
+        result["ws_only"] = env_bool("SCRCPYGATE_WS_ONLY", False)
+        result["rtc_udp_port"] = rtc_udp_port()
     if area:
         result["area"] = area
     return result

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pion/ice/v4"
 	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 )
@@ -23,6 +24,7 @@ type viewer struct {
 	live   bool // guarded by hub.mu
 }
 type hub struct {
+	mux       ice.UDPMux
 	mu        sync.Mutex
 	viewers   map[string]*viewer
 	config    configState
@@ -83,7 +85,7 @@ func (h *hub) offer(ctx context.Context, m message) {
 		return
 	}
 	h.close(m.Peer)
-	pc, err := peer(false)
+	pc, err := peer(false, h.mux)
 	if err != nil {
 		emit(message{Type: "error", ID: m.ID, Error: "could not create peer"})
 		return
@@ -127,17 +129,6 @@ func (h *hub) answer(vctx context.Context, m message, v *viewer, capability webr
 			}()
 		}
 	}
-	if err == nil {
-		err = pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: m.SDP})
-	}
-	var sdp string
-	if err == nil {
-		sdp, err = description(vctx, pc, false)
-	}
-	if err != nil {
-		emit(message{Type: "error", ID: m.ID, Error: "WebRTC negotiation failed"})
-		return
-	}
 	connected := make(chan struct{}, 1)
 	pc.OnConnectionStateChange(func(s webrtc.PeerConnectionState) {
 		if s == webrtc.PeerConnectionStateConnected {
@@ -150,6 +141,18 @@ func (h *hub) answer(vctx context.Context, m message, v *viewer, capability webr
 			cancel()
 		}
 	})
+	if err == nil {
+		err = pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: m.SDP})
+	}
+	var sdp string
+	if err == nil {
+		sdp, err = description(vctx, pc, false)
+	}
+	if err != nil {
+		emit(message{Type: "error", ID: m.ID, Error: "WebRTC negotiation failed"})
+		return
+	}
+	sdp = advertise(vctx, sdp, m, h.mux)
 	go func() {
 		defer h.release(m.Peer, v)
 		select {
@@ -223,17 +226,13 @@ func mirrorStream(ctx context.Context, ln net.Listener, token string, box *mailb
 	}
 }
 
-func runBridge(ctx context.Context, cancel context.CancelFunc) error {
-	token := os.Getenv("SG_RTC_TOKEN")
-	if len(token) < 32 {
-		return errors.New("missing local stream token")
-	}
+func runBridge(ctx context.Context, cancel context.CancelFunc, mux ice.UDPMux, start message, in <-chan message) error {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return err
 	}
-	h := &hub{viewers: map[string]*viewer{}, mirror: newMailbox()}
-	go func() { mirrorStream(ctx, ln, token, h.mirror); cancel() }()
+	h := &hub{viewers: map[string]*viewer{}, mirror: newMailbox(), mux: mux}
+	go func() { mirrorStream(ctx, ln, start.Token, h.mirror); cancel() }()
 	defer func() {
 		_ = ln.Close()
 		h.mu.Lock()
@@ -246,14 +245,13 @@ func runBridge(ctx context.Context, cancel context.CancelFunc) error {
 			h.close(id)
 		}
 	}()
-	pc, err := peer(true)
+	pc, err := peer(true, mux)
 	if err != nil {
 		return err
 	}
 	defer pc.Close()
 	pc.OnTrack(func(tr *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
 		if !strings.EqualFold(tr.Codec().MimeType, webrtc.MimeTypeH264) {
-			emit(message{Type: "fatal", Error: "upstream is not H264"})
 			cancel()
 			return
 		}
@@ -280,7 +278,6 @@ func runBridge(ctx context.Context, cancel context.CancelFunc) error {
 	})
 	pc.OnConnectionStateChange(func(s webrtc.PeerConnectionState) {
 		if s == webrtc.PeerConnectionStateFailed {
-			emit(message{Type: "fatal", Error: "device UDP connection failed"})
 			cancel()
 		}
 	})
@@ -291,13 +288,13 @@ func runBridge(ctx context.Context, cancel context.CancelFunc) error {
 	if err != nil {
 		return err
 	}
-	emit(message{Type: "ready", SDP: sdp, Port: ln.Addr().(*net.TCPAddr).Port})
-	in := messages(ctx)
+	// The device uses the LAN route even when public viewers reach us via DNAT.
+	sdp = advertise(ctx, sdp, message{LAN: start.LAN}, mux)
+	emit(message{Type: "ready", ID: start.ID, SDP: sdp, Port: ln.Addr().(*net.TCPAddr).Port})
 	for {
 		select {
 		case m, ok := <-in:
 			if !ok {
-				cancel()
 				return nil
 			}
 			switch m.Type {
@@ -312,9 +309,6 @@ func runBridge(ctx context.Context, cancel context.CancelFunc) error {
 				h.offer(ctx, m)
 			case "close":
 				h.close(m.Peer)
-			case "stop":
-				cancel()
-				return nil
 			}
 		case <-ctx.Done():
 			return ctx.Err()

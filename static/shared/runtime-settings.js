@@ -144,6 +144,11 @@
       source.textContent = (custom ? text('已覆盖 · ', 'Override · ') : '') + sources[f.source] + ' ' + fallback +
         (numeric ? '  (' + f.rule.join('–') + ')' : '');
       if (isMaster) {
+        if (config.ws_only) {
+          state.textContent = text('仅 WebSocket', 'WebSocket only');
+          source.textContent = text('部署模式已禁用 WebRTC，保留下次切换模式时使用的设置。', 'WebRTC is disabled by deployment. Your saved preference is retained.');
+          return;
+        }
         state.textContent = display(input.checked);
         source.textContent += ' · ' + (input.checked
           ? text('按设备设置启用，仅支持 Raw v2。', 'Follows device settings in Raw v2 only.')
@@ -151,6 +156,15 @@
         if (input.checked && config.rtc_helpers_available === false) {
           source.textContent += text(' 缺少 WebRTC 组件，将使用普通投屏。', ' WebRTC helpers are missing. Standard streaming will be used.');
         }
+      } else if (f.name === 'SG_RTC_LAN_IP') {
+        input.placeholder = '192.168.1.10';
+        source.textContent += ' · ' + text('Docker 桥接时填宿主机内网地址，直连可留空。', 'For Docker bridge, enter the host LAN address. Optional on a direct connection.');
+      } else if (f.name === 'SG_RTC_PUBLIC_HOST') {
+        input.placeholder = 'rtc.example.com';
+        source.textContent += ' · ' + text('填直达网关的 IPv4 或域名，不带协议和端口。仅内网使用可留空。', 'Direct IPv4 or DNS name without scheme or port. Leave blank for LAN only.');
+      } else if (f.name === 'SG_RTC_PUBLIC_PORT') {
+        source.textContent += ' · ' + text('公网端口映射到网关 UDP ', 'Forward this external port to gateway UDP ') + config.rtc_udp_port +
+          text('。默认跟随网关监听端口。保存后新连接生效，不修改路由器。', '. Defaults to the gateway port. Applies to new connections. Router settings are unchanged.');
       } else if (f.name === 'SCRCPY_SERVER_VERSION') {
         source.textContent += ' · ' + text('下次启动投屏时生效。WebRTC 固定使用 5.1。', 'Applies to the next capture. WebRTC always uses 5.1.');
       } else if (f.name === 'webrtc' && f.global_enabled === false) {
@@ -174,6 +188,10 @@
     }
     setValue(saved);
     mark(has);
+    if (isMaster && config.ws_only) {
+      input.disabled = reset.disabled = true;
+      input.hidden = true;
+    }
     input.oninput = function () { mark(has || !equals(f.default)); changed(); };
     reset.type = 'button';
     reset.onclick = function () { setValue(f.default); mark(false); changed(); input.focus(); };
@@ -318,6 +336,26 @@
       }
     });
     if (video && !scope) {
+      var lan = $('SG_RTC_LAN_IP'), address = $('SG_RTC_PUBLIC_HOST');
+      function validIPv4(value) {
+        var bytes = value.split('.');
+        return bytes.length === 4 && bytes.every(function (part) { return /^(0|[1-9][0-9]{0,2})$/.test(part) && Number(part) < 256; }) &&
+          Number(bytes[0]) > 0 && Number(bytes[0]) < 224 && bytes[0] !== '127' && !(bytes[0] === '169' && bytes[1] === '254');
+      }
+      if (lan && lan.value && !validIPv4(lan.value)) {
+        message.textContent = text('请填写有效的网关内网 IPv4 地址。', 'Enter a valid gateway LAN IPv4 address.');
+        reveal(lan);
+        return;
+      }
+      if (address && address.value && !validIPv4(address.value)) {
+        var parts = address.value.split('.');
+        if (parts.length < 2 || /^[0-9]+$/.test(parts[parts.length - 1]) ||
+            !parts.every(function (s) { return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(s); })) {
+          message.textContent = text('请填写 IPv4 或域名，去掉协议、端口和路径。', 'Enter an IPv4 address or DNS name without a scheme, port or path.');
+          reveal(address);
+          return;
+        }
+      }
       var soft = $('VIDEO_QUEUE_SOFT_LIMIT'), capacity = $('VIDEO_QUEUE_MAXSIZE');
       if (Number(soft.value) >= Number(capacity.value)) {
         message.textContent = text('队列软限制必须小于容量', 'Soft limit must be less than capacity');

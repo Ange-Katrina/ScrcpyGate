@@ -2068,6 +2068,7 @@
       state.videoFrameRevealTimer = null;
     }
     state.videoFrameReady = true;
+    if (state.videoSocket) state.videoSocket.sgPlayableAt = performance.now();
     if (state.jmuxer && state.jmuxer.sgFirstIdrAt) {
       videoRecord('startup_ready', 'info', '首帧已就绪', {
         keyframe_to_ready_ms: Math.round(performance.now() - state.jmuxer.sgFirstIdrAt)
@@ -2399,6 +2400,7 @@
       state.videoOrientation = '';
       state.rawV2Transport = '';
       state.videoUpstream = null;
+      state.rtcFallback = false;
       state.rtcFallbackReason = null;
       state.rawV2PacketUnit = '';
       state.rawV2ProtocolVersion = null;
@@ -2758,6 +2760,7 @@
   }
 
   function resetVideoRateMeter(status) {
+    if (state.videoSocket) state.videoSocket.sgProbe = null;
     state.videoRateStartedAt = 0;
     state.videoRateFirstAt = 0;
     state.videoRateHistory = [];
@@ -2771,6 +2774,24 @@
     state.videoFps = 0;
     playbackSample = null;
     emitVideoStats(null, status);
+  }
+
+  // Only probe the active video socket. The rate controller's probes are
+  // server-timed and are absent for fixed bitrate sessions.
+  function socketRtt(ws, now) {
+    if (document.hidden || ws.readyState !== 1) {
+      ws.sgProbe = null;
+      return null;
+    }
+    var probe = ws.sgProbe;
+    var rtt = probe && now - probe.sent < 6000 ? probe.rtt : null;
+    if ((!probe || now - probe.sent >= 3000) && !ws.bufferedAmount) {
+      ws.sgProbeId = (ws.sgProbeId || 0) % 2147483647 + 1;
+      ws.sgProbe = {token:ws.sgProbeId, sent:now, rtt:null};
+      try { ws.send(JSON.stringify({type:'video_ping', token:ws.sgProbeId})); }
+      catch (_) { ws.sgProbe = null; }
+    }
+    return rtt;
   }
 
   function flushVideoRate() {
@@ -2804,7 +2825,7 @@
       seconds: durationMs / 1000, receivedMbps: liveMbps, receivedFps: receivedFps,
       decodedFps: playback ? playback.elementDecodedFps : null,
       presentedFps: playback ? playback.presentedFps : null, browserDropped: playback ? playback.browserDropped : null,
-      rttMs: null, rtcDropped: null, rtpPacketsLost: null,
+      rttMs: socketRtt(state.videoSocket, end), rtcDropped: null, rtpPacketsLost: null, lossPercent: null,
       average: span > 0 ? { seconds: span / 1000, fps: frames * 1000 / span, mbps: bytes * 8 / (span * 1000) } : null
     });
     // 记录里不要每秒一条码率：至少间隔 60s，或变化 ≥1 Mbps 且已过 15s 才记（帧率一并带上）。
@@ -2860,6 +2881,16 @@
     }
   }
 
+  function applyUpstreamFallback(msg) {
+    var code = msg.rtc_fallback_reason;
+    if (state.rtcActive || state.rtcViewer || msg.rtc || state.rawV2Transport !== 'raw-v2' ||
+        ['upstream_ice_timeout','upstream_ice','upstream_prepare','upstream_video'].indexOf(code) < 0) return;
+    state.videoUpstream = 'adb-forward';
+    state.rtcFallback = true;
+    state.rtcFallbackReason = code;
+    emitVideoLifecycle('scrcpygate:videoroute');
+  }
+
   function startRTC(ws, epoch) {
     if (!window.ScrcpyGateRTC || state.rtcViewer) return;
     function current() { return state.watchActive && state.videoSocket === ws && ws.readyState === 1; }
@@ -2908,6 +2939,8 @@
           var previous = windowStats && windowStats.previous;
           var span = windowStats && windowStats.intervalMs / 1000;
           var received = previous ? mediaDelta(report.framesReceived, previous.framesReceived) : null;
+          var packets = previous ? mediaDelta(report.packetsReceived, previous.packetsReceived) : null;
+          var lost = previous ? mediaDelta(report.packetsLost, previous.packetsLost) : null;
           var playback = playbackVideoStats(now);
           emitVideoStats({
             seconds: span > 0 ? span : null,
@@ -2918,7 +2951,9 @@
             rttMs: windowStats && Number.isFinite(windowStats.rttSeconds) && windowStats.rttSeconds >= 0
               ? windowStats.rttSeconds * 1000 : null,
             rtcDropped: previous ? mediaDelta(report.framesDropped, previous.framesDropped) : null,
-            rtpPacketsLost: previous ? mediaDelta(report.packetsLost, previous.packetsLost) : null,
+            rtpPacketsLost: lost,
+            lossPercent: packets !== null && lost !== null && packets + lost > 0
+              ? 100 * lost / (packets + lost) : null,
             average: null
           });
         },
@@ -2949,7 +2984,9 @@
       viewer.start();
     } catch (_) {
       stopRTC();
+      state.rtcFallback = true;
       state.rtcFallbackReason = 'setup_failed';
+      emitVideoLifecycle('scrcpygate:videoroute');
       recordMediaRoute('rtc_fallback');
       send({type:'rtc_fallback'});
     }
@@ -2995,7 +3032,6 @@
     ws.binaryType = 'arraybuffer';
     ws.onopen = function () {
       if (state.videoSocket !== ws) return;
-      ws._openedAt = Date.now();
       window.ViewerPolicy.sync();
       if (state.videoSocket !== ws) return;
       state.rtcFallback = false;
@@ -3012,13 +3048,27 @@
         }
         // 原始层：控制面消息原文（派生事件只保留结论，原文才能看到被摘要掉的字段）。
         // SDP contains ephemeral ICE credentials. Keep it out of diagnostic exports.
+        if (msg.type === 'video_pong') {
+          var probe = ws.sgProbe;
+          if (probe && !state.rtcActive && !document.hidden && probe.token === msg.token && probe.rtt === null) {
+            probe.rtt = performance.now() - probe.sent;
+          }
+          return;
+        }
         if (msg.type === 'rate_probe') {
           if (ws.readyState === 1) ws.send(JSON.stringify({type:'rate_ack', token:msg.token,
             loss: !!(state.rtcActive && ws.sgLossAt && performance.now() - ws.sgLossAt < 1250)}));
           return;
         }
+        if (msg.type === 'rtc_upstream_fallback') {
+          applyUpstreamFallback(msg);
+          recordMediaRoute('rtc_upstream_fallback');
+          return;
+        }
         if (msg.type === 'rtc_ready') {
           if (msg.rtc === true && state.rawV2Transport === 'raw-v2') {
+            state.rtcFallback = false;
+            state.rtcFallbackReason = null;
             state.videoUpstream = 'webrtc-helper';
             recordMediaRoute('rtc_ready');
             startRTC(ws, msg.rtc_epoch);
@@ -3059,6 +3109,7 @@
           state.rawV2ProtocolVersion = Number.isInteger(msg.video_protocol_version) && msg.video_protocol_version >= 0
             ? msg.video_protocol_version : null;
           state.videoUpstream = videoSourceFromHello(msg);
+          if (state.videoUpstream === 'adb-forward') applyUpstreamFallback(msg);
           recordMediaRoute('video_hello');
           emitVideoLifecycle('scrcpygate:videohello');
           if (msg.rtc && state.rawV2Transport === 'raw-v2') startRTC(ws, msg.rtc_epoch);
@@ -3097,6 +3148,7 @@
             emitViewerUpdate(state.session, deviceId);
           }
           state.videoUpstream = null;
+          state.rtcFallback = false;
           state.rtcFallbackReason = null;
           resetRawV2State(false);
           destroyPlayer();
@@ -3254,6 +3306,8 @@
       // installed. Its event must not reset the new stream or schedule a
       // second reconnect.
       if (state.videoSocket !== ws) return;
+      var stablePlayback = state.videoFrameReady && Number.isFinite(ws.sgPlayableAt) &&
+        performance.now() - ws.sgPlayableAt >= VIDEO_STABLE_MS;
       stopRecordAttachAttempts();
       stopRTC();
       clearFirstFrameWatchdog();
@@ -3301,9 +3355,8 @@
         emitViewerUpdate(state.session, deviceId);
         return;
       }
-      if (ws._openedAt && Date.now() - ws._openedAt >= VIDEO_STABLE_MS) {
-        state.videoRetryCount = 0;
-      }
+      // A successful handshake alone must never replenish the retry budget.
+      if (stablePlayback) state.videoRetryCount = 0;
       emitVideoLifecycle('scrcpygate:videodrop');
       attemptVideoReconnect(true);
     };

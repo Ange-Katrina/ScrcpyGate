@@ -16,7 +16,7 @@ from app import runtime_settings as rt
 
 log = logging.getLogger("webscrcpy.scrcpy")
 
-SCRCPY_SERVER_VERSION = _read_env_str("SCRCPY_SERVER_VERSION", DEFAULTS["SCRCPY_SERVER_VERSION"], empty_is_default=True)
+SCRCPY_SERVER_VERSION = rt.environment_value("SCRCPY_SERVER_VERSION") or DEFAULTS["SCRCPY_SERVER_VERSION"]
 if SCRCPY_SERVER_VERSION not in ("3.1", "5.1"):
     raise ValueError("Unsupported SCRCPY_SERVER_VERSION")
 SERVER_FILES = {"3.1": "scrcpy-server", "5.1": "scrcpy-server-v5.1"}
@@ -277,6 +277,7 @@ class Scrcpy:
         self.android_process = None
         self.auto_rate = None
         self.rtc = None
+        self.rtc_fallback_reason = None
         self.server_version = SCRCPY_SERVER_VERSION
         self.webrtc_override = None
         
@@ -643,6 +644,7 @@ class Scrcpy:
             return False
         log.info("SCRCPY_DEVICE_READY target=%s state=%s", self._adb_target, state)
 
+        self.rtc_fallback_reason = None
         self.rtc = RTCBridge.select(self.adb_path, self._adb_target, self.server_version, self.stream_mode,
                                     override=self.webrtc_override)
         if self.rtc:
@@ -652,6 +654,13 @@ class Scrcpy:
             except Exception as exc:
                 log.warning("RTC_UPSTREAM_FALLBACK stage=%s reason=%s",
                             getattr(exc, "stage", "prepare"), type(exc.__cause__ or exc).__name__)
+                # Only stable reason codes cross the viewer boundary. Never send
+                # a subprocess error, an ICE candidate or SDP to the browser.
+                self.rtc_fallback_reason = "upstream_prepare"
+                if getattr(exc, "stage", None) == "upstream_ice":
+                    self.rtc_fallback_reason = (
+                        "upstream_ice_timeout" if isinstance(exc.__cause__, TimeoutError) else "upstream_ice"
+                    )
                 self.rtc.stop()
                 self.rtc = None
             finally:
@@ -662,6 +671,7 @@ class Scrcpy:
         except _RTCVideoUnavailable as exc:
             log.warning("RTC_UPSTREAM_FALLBACK stage=video_handshake reason=%s", type(exc.__cause__).__name__)
             self.last_error = str(exc)
+            self.rtc_fallback_reason = "upstream_video"
             # No frame has been published: the video receiver starts only
             # after the ordered video/control socket handshake. Fully retire
             # this server/agent before reusing the instance for standard ADB.

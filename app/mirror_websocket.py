@@ -328,6 +328,18 @@ class _VideoStreamState:
             await self.release_rtc(client, resume_session=session)
 
 
+def _upstream_fallback(session, client: ClientSession) -> str | None:
+    source = getattr(session, "scrcpy", None)
+    if (not client.rtc_requested or not rt.webrtc_enabled() or not getattr(session, "running", False)
+            or getattr(session, "effective_stream_mode", None) == "legacy"
+            or getattr(source, "video_socket", None) is None or getattr(source, "rtc", None) is not None):
+        return None
+    reason = getattr(source, "rtc_fallback_reason", None)
+    if reason in ("upstream_ice_timeout", "upstream_ice", "upstream_prepare", "upstream_video"):
+        return reason
+    return None
+
+
 def _video_hello_payload(session, client: ClientSession, public_id: str) -> dict:
     legacy = session.effective_stream_mode == "legacy"
     scrcpy = getattr(session, "scrcpy", None)
@@ -336,8 +348,10 @@ def _video_hello_payload(session, client: ClientSession, public_id: str) -> dict
     upstream = None
     if getattr(session, "running", False) and getattr(scrcpy, "video_socket", None) is not None:
         upstream = "webrtc-helper" if isinstance(getattr(scrcpy, "rtc", None), RTCBridge) else "adb-forward"
+    fallback = _upstream_fallback(session, client)
     return {
         "type": "hello",
+        **({"rtc_fallback_reason": fallback} if fallback else {}),
         "client_id": client.id,
         "device_id": public_id,
         "video_transport": "legacy-annexb" if legacy else "raw-v2",
@@ -376,6 +390,14 @@ async def _video_sender(
                 continue
             if isinstance(frame, StreamNotice):
                 kind = frame.payload.get("type")
+                if kind == "rtc_upstream_fallback":
+                    # A queued notice may outlive the capture it describes.
+                    if session is None or frame.payload.get("rtc_epoch") != session._current_video_generation():
+                        continue
+                    reason = _upstream_fallback(session, client)
+                    if not reason:
+                        continue
+                    frame.payload["rtc_fallback_reason"] = reason
                 if kind == "rtc_ready" and not state.bind_rtc(client, session, frame.payload):
                     continue
                 timeout = rt.get("VIDEO_SEND_TIMEOUT_SECONDS", VIDEO_SEND_TIMEOUT_SECONDS)
@@ -456,6 +478,7 @@ async def _video_receiver(
     state: _VideoStreamState,
 ) -> None:
     activity = ViewerActivity()
+    next_video_ping = 0.0
     policy = client.watch_policy or await connection_policy(websocket)
     client.watch_policy = policy
     next_policy = time.monotonic() + 5
@@ -531,6 +554,15 @@ async def _video_receiver(
                 continue
             # Evaluate the old state before accepting a late focus or activity message.
             if activity.expired(policy, client.grid_view, time.monotonic()):
+                continue
+            if msg.get("type") == "video_ping":
+                # Best effort only. Never displace a frame or refresh viewer activity.
+                token = msg.get("token")
+                now = time.monotonic()
+                if (type(token) is int and 0 < token <= 0x7FFFFFFF and now >= next_video_ping
+                        and not client.rtc_active and client.queue.empty()):
+                    next_video_ping = now + 1
+                    client.push_notice({"type": "video_pong", "token": token})
                 continue
             if msg.get("type") == "rate_ack":
                 rate = getattr(session.scrcpy, "auto_rate", None)

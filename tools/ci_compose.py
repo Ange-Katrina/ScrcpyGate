@@ -61,6 +61,7 @@ def check(root, image, mode, port):
     env = {
         "PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
         "WEB_SCRCPY_BIND": "127.0.0.1", "WEB_SCRCPY_PORT": str(port),
+        "SG_RTC_UDP_BIND": "127.0.0.1", "SG_RTC_UDP_PORT": str(port),
         "PUBLIC_BASE_URL": base, "SESSION_COOKIE_SECURE": "false",
         "WEB_SCRCPY_DATA_HOST": str(data),
         "SCRCPYGATE_IMAGE": project + ":local" if source else image,

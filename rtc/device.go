@@ -27,7 +27,7 @@ func runDevice(ctx context.Context, cancel context.CancelFunc, scid string) erro
 	if offer.Type != "offer" || len(offer.SDP) > 128*1024 {
 		return errors.New("invalid device offer")
 	}
-	pc, err := peer(true)
+	pc, err := peer(true, nil)
 	if err != nil {
 		return err
 	}

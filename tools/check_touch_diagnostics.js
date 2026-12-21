@@ -8,7 +8,7 @@ const origin = 1700000000000;
 const noop = () => {};
 
 function fixture({admin = true, frameApi = true, request} = {}) {
-  let ms = 10000, number = 0, rtc, input, drops = 4;
+  let ms = 10000, number = 0, rtc, input, drops = 4, flushRate;
   const timers = new Map(), intervals = new Set(), sockets = [];
   const surface = Object.assign(new EventTarget(), {
     insertBefore(el) { el.parentNode = this; }, removeChild(el) { el.parentNode = null; }
@@ -49,7 +49,7 @@ function fixture({admin = true, frameApi = true, request} = {}) {
     ScrcpyGateApi:{request:request || (async path=>path.endsWith('/start')?{ok:true,viewer_token:'local'}:{})},
     ViewerPolicy:{limit:noop,join:noop,leave:noop,update:noop,sync:noop,control:noop},
     ScrcpyInput:Input, WebSocket:Socket, setTimeout(fn, wait){timers.set(++number,{fn,at:ms+wait});return number},
-    clearTimeout(id){timers.delete(id);}, setInterval(){intervals.add(++number);return number},
+    clearTimeout(id){timers.delete(id);}, setInterval(fn){if(fn.name==='flushVideoRate') flushRate=fn;intervals.add(++number);return number},
     clearInterval(id){intervals.delete(id);},
     JMuxer:class { constructor() { this.frameDuration=33; } feed() {} destroy() {} },
     ScrcpyGateRTC:{supported:()=>true,discard:noop,create(opts) {
@@ -66,17 +66,18 @@ function fixture({admin = true, frameApi = true, request} = {}) {
       return rtc;
     }}
   };
-  const context = {window,document,performance:window.performance,CustomEvent,Date,ArrayBuffer,Uint8Array,console};
+  class ClockDate extends Date { static now(){return origin+ms;} }
+  const context = {window,document,performance:window.performance,CustomEvent,Date:ClockDate,ArrayBuffer,Uint8Array,console};
   vm.runInNewContext(src,context);
   const {videoRecord, state, videoRecordRaw, mirrorRecord} = window.ScrcpyGateV2;
   const call = (name,opts) => window.ScrcpyGateApi.configured(name,opts);
   const flush = () => new Promise(done=>setImmediate(done));
-  async function open({supportsRTC = true, protocol = 'raw-v2', upstream = null, clientId = 'client-a', deviceId = 'A'} = {}) {
+  async function open({supportsRTC = true, protocol = 'raw-v2', upstream = null, fallbackReason, clientId = 'client-a', deviceId = 'A'} = {}) {
     await call('sessions.create',{body:{deviceId}});
     const v = sockets.at(-1); v.open();
     v.recv({type:'hello',video_transport:protocol,video_packet_unit:protocol==='raw-v2'?'access_unit':'nal',
       video_protocol_version:protocol==='raw-v2'?1:0,video_upstream:upstream,
-      rtc:supportsRTC,rtc_epoch:1,session:{running:true},client_id:clientId});
+      rtc_fallback_reason:fallbackReason,rtc:supportsRTC,rtc_epoch:1,session:{running:true},client_id:clientId});
     return v;
   }
   function raw(v,seq,key=false) {
@@ -109,8 +110,108 @@ function fixture({admin = true, frameApi = true, request} = {}) {
   const entries = () => exportJson().entries;
   return {window,document,open,control,raw,state,videoRecord,videoRecordRaw,mirrorRecord,createVideo,advance,touch,exportJson,entries,
     rtc:()=>rtc, display(){const el=createVideo(); rtc.opts.mount(el); rtc.opts.present(el); return el},
-    dropped:n=>drops+=n, now:()=>ms};
+    dropped:n=>drops+=n, now:()=>ms, flushRate:()=>flushRate()};
 }
+
+test('a long-lived socket without a playable frame cannot replenish retries',async()=>{
+  for(const mode of ['empty','late','stable']){
+    const f=fixture();
+    const v=await f.open({supportsRTC:false});
+    const {stableMs,retryDelays}=f.window.ScrcpyGateV2.videoReconnect;
+    f.state.videoRetryCount=retryDelays.length;
+    const display=()=>{f.raw(v,1,true);f.state.videoEl.fire();};
+    if(mode==='stable') display();
+    f.advance(stableMs+100);
+    if(mode==='late') display();
+    v.onclose({code:1006});
+    assert.equal(f.state.watchActive,mode==='stable',mode);
+    assert.equal(!!f.state.videoRetryAttempt,mode==='stable',mode);
+  }
+});
+
+test('grid does not renew retries on handshake or late media alone',async()=>{
+  const grid=fs.readFileSync(require.resolve('../static/shared/mirror-grid.js'),'utf8');
+  const start=grid.indexOf('function openSocket(tile)');
+  const end=grid.indexOf('function mount(',start);
+  assert.ok(start>0&&end>start);
+  for(const [firstFrameAt,readyState,remaining] of [[null,0,3],[5900,2,3],[100,0,3],[100,2,0]]){
+    const tile={retryIndex:3,video:{readyState},firstFrameAt};
+    let retry;
+    const context={tile,global:{WebSocket:class {},ViewerPolicy:{sync:noop}},wsBase:()=>'ws://local',
+      performance:{now:()=>6000},RECONNECT_STABLE_MS:5000,setState:(t,s)=>t.state=s,
+      resetStreamState:noop,scheduleRetry:t=>retry=t.retryIndex};
+    vm.runInNewContext(grid.slice(start,end)+';openSocket(tile)',context);
+    tile.ws.onopen();
+    await tile.ws.onclose({code:1006});
+    assert.equal(retry,remaining);
+  }
+});
+
+test('video loss uses interval counters and the selected media RTT',async()=>{
+  const f=fixture();
+  let sample;
+  f.document.addEventListener('scrcpygate:videostats',e=>sample=e.detail.sample);
+  await f.open(); f.display();
+  const rate=(packetsReceived,packetsLost)=>f.rtc().opts.rate(1,30,{packetsReceived,packetsLost},false,
+    {previous:{packetsReceived:500,packetsLost:30},intervalMs:1000,rttSeconds:.037});
+  rate(599,31);
+  assert.equal(sample.lossPercent,1);
+  assert.equal(sample.rttMs,37);
+  rate(599,30); assert.equal(sample.lossPercent,0);
+  for(const counters of [[500,30],[499,31],[510,29],[undefined,30],[530,undefined]]){
+    rate(...counters); assert.equal(sample.lossPercent,null);
+  }
+  f.rtc().opts.statsHealth('unavailable'); assert.equal(sample,null);
+});
+
+test('WebSocket RTT matches one echo, expires and never reports RTP loss',async()=>{
+  const f=fixture();
+  let sample;
+  f.document.addEventListener('scrcpygate:videostats',e=>sample=e.detail.sample);
+  const v=await f.open({supportsRTC:false});
+  f.raw(v,1,true); f.state.videoEl.fire();
+  const tick=()=>{ f.advance(1000); f.flushRate(); };
+  tick();
+  const ping=JSON.parse(v.out.at(-1));
+  assert.equal(ping.type,'video_ping');
+  assert.equal(sample.rttMs,null);
+  v.recv({type:'video_pong',token:ping.token+1});
+  f.advance(43);
+  v.recv({type:'video_pong',token:ping.token});
+  f.advance(9);
+  v.recv({type:'video_pong',token:ping.token});
+  tick();
+  assert.equal(sample.rttMs,43); assert.equal(sample.lossPercent,null);
+  tick(); tick(); tick(); assert.equal(sample.rttMs,null);
+});
+
+test('upstream ICE timeout is visible without initiating browser RTC or abandoning Raw v2',async()=>{
+  const f=fixture();
+  const v=await f.open({supportsRTC:false,upstream:'adb-forward',fallbackReason:'upstream_ice_timeout'});
+  f.raw(v,1,true); f.state.videoEl.fire();
+  assert.equal(f.state.rtcFallback,true);
+  assert.equal(f.exportJson().media_route.rtc_fallback_reason,'upstream_ice_timeout');
+  assert.equal(f.exportJson().transport,'raw-v2');
+  assert.equal(f.rtc(),undefined);
+  v.recv({type:'stream_reset',generation:2});
+  assert.equal(f.state.rtcFallback,false);
+  assert.equal(f.state.rtcFallbackReason,null);
+  v.recv({type:'rtc_upstream_fallback',rtc_epoch:2,rtc_fallback_reason:'upstream_video'});
+  assert.equal(f.state.rtcFallbackReason,'upstream_video');
+  v.recv({type:'stream_reset',generation:3});
+  v.recv({type:'rtc_ready',rtc:true,rtc_epoch:3}); f.display();
+  assert.equal(f.state.rtcFallback,false);
+  assert.equal(f.exportJson().media_route.rtc_fallback_reason,null);
+  assert.equal(f.exportJson().transport,'webrtc');
+});
+
+test('normal WebSocket playback and unrecognized reasons are not RTC failures',async()=>{
+  for(const fallbackReason of [undefined,'unknown']){
+    const f=fixture(); await f.open({supportsRTC:false,upstream:'adb-forward',fallbackReason});
+    assert.equal(f.state.rtcFallback,false);
+    assert.equal(f.state.rtcFallbackReason,null);
+  }
+});
 
 test('active RTC touch reports bounded same-source inbound deltas and native frame callback, not Raw zeros', async () => {
   const f=fixture(), v=await f.open(), el=f.display(), c=await f.control();

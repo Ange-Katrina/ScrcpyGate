@@ -3,6 +3,9 @@ set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$SCRIPT_DIR"
+# Managed operations always use this project's .env, even in a shell left
+# configured for another Compose project.
+unset COMPOSE_ENV_FILES COMPOSE_DISABLE_ENV_FILE
 
 # Keep deployment metadata and transient files private by default.  The
 # setting only affects this process and does not change the application's
@@ -338,6 +341,8 @@ SCRCPYGATE_UPDATE_IMAGE，避免更新通道被猜测。源码安装必须显式
 
 服务管理:
   ./deploy.sh --start | --stop | --restart
+  预构建镜像支持 SCRCPYGATE_NETWORK_MODE=bridge、ws（仅 TCP）或 host，切换需 --restart
+  --compose --env-file ports.env config  在项目 .env 上叠加端口文件后运行 Compose
   ./deploy.sh --status | --logs [行数] | --reset-admin
   ./deploy.sh --uninstall [--purge]   卸载服务；默认保留数据和配置
   ./deploy.sh --uninstall --purge      卸载服务并删除镜像、数据和配置（不可恢复）
@@ -434,6 +439,7 @@ PORT_OCCUPANCY_PIDS=""
 PORT_OCCUPANCY_CONTAINERS=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --compose) ACTION=compose; shift; break ;;
     --menu) ACTION=menu ;;
     --configure) ACTION=configure ;;
     --install) ACTION=install ;;
@@ -579,7 +585,7 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
-[ "$#" -eq 0 ] || die "多余参数 / unexpected argument: $1"
+[ "$#" -eq 0 ] || [ "$ACTION" = compose ] || die "多余参数 / unexpected argument: $1"
 if [ "$skip_build" = true ] && [ "$pull_images" = true ]; then
   die "--pull and --skip-build cannot be used together"
 fi
@@ -1724,8 +1730,31 @@ ensure_runtime_dependencies() {
   fi
 }
 
+# Persist the choice on the deployment host. An image tag or a browser
+# preference must never change a container's network namespace.
+deployment_network_mode() {
+  deployment_mode=$(dotenv_value SCRCPYGATE_NETWORK_MODE)
+  case "$deployment_mode" in
+    ''|bridge) printf '%s\n' bridge ;;
+    host|ws) printf '%s\n' "$deployment_mode" ;;
+    *) return 1 ;;
+  esac
+}
+
 set_compose_file_for_mode() {
   [ -f "$SCRIPT_DIR/compose.yaml" ] || die "compose.yaml is missing"
+  DEPLOY_NETWORK_MODE=$(deployment_network_mode) || die "SCRCPYGATE_NETWORK_MODE must be bridge, ws or host"
+  if [ "$DEPLOY_NETWORK_MODE" != bridge ]; then
+    [ "${1:-image}" = image ] || die "host 和 ws 模式仅支持预构建镜像"
+    COMPOSE_FILE="$SCRIPT_DIR/compose.$DEPLOY_NETWORK_MODE.yaml"
+    [ -f "$COMPOSE_FILE" ] || die "$COMPOSE_FILE is missing"
+    if [ "$DEPLOY_NETWORK_MODE" = ws ]; then
+      [ -f "$SCRIPT_DIR/compose.unpublished.yaml" ] || die "compose.unpublished.yaml is missing"
+    fi
+    DEPLOY_COMPOSE_MODE=image
+    export COMPOSE_FILE
+    return 0
+  fi
   case "${1:-image}" in
     source)
       [ -f "$SCRIPT_DIR/compose.build.yaml" ] || die "compose.build.yaml is missing"
@@ -1929,6 +1958,16 @@ show_existing_scrcpygate() {
 }
 
 compose_config_is_supported() {
+  # Docker lists all Compose files in one comma-separated label.
+  case "$1" in *,*) return 1 ;; esac
+  # Only manage our own single-file host/ws deployment with a persistent opt-in.
+  # A lab stack or an operator's custom Compose overlays are never adopted.
+  if [ "$1" = "$SCRIPT_DIR/compose.host.yaml" ] || [ "$1" = "$SCRIPT_DIR/compose.ws.yaml" ]; then
+    case "$(dotenv_value SCRCPYGATE_NETWORK_MODE)" in
+      host|bridge|ws) return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
   case "$(basename -- "$1")" in
     compose.yaml|compose.build.yaml) return 0 ;;
     *) return 1 ;;
@@ -3283,6 +3322,9 @@ default_update_image() {
     return 0
   fi
   configured_image=$(dotenv_value SCRCPYGATE_IMAGE)
+  # Existing deployments may have been started with a shell-only image tag.
+  # Never silently jump from that tag to the default development channel.
+  configured_image=${configured_image:-${EXISTING_SCRCPYGATE_IMAGE:-}}
   if [ -n "$configured_image" ] && image_reference_is_digest "$configured_image"; then
     die "当前运行镜像只有 digest，未配置 SCRCPYGATE_UPDATE_IMAGE；拒绝猜测更新通道"
   fi
@@ -3445,7 +3487,7 @@ select_update_image() {
         warn_msg "下列为常用通道，尚未验证是否存在；不会自动改用其他源或版本"
         menu_unverified_images=true
         menu_published_images=$(printf '%s\n' "$menu_registry/ange-katrina/scrcpygate:dev" \
-          "$menu_registry/ange-katrina/scrcpygate:edge" "$menu_registry/ange-katrina/scrcpygate:dev")
+          "$menu_registry/ange-katrina/scrcpygate:edge")
       fi
       menu_reload_images=false
     fi
@@ -3532,7 +3574,17 @@ update_service() {
   compose_command_available || die "镜像更新需要 Docker Compose plugin >=2.24.0（可选 env_file）"
   detect_scrcpygate_instance
   [ "${EXISTING_SCRCPYGATE_STATE:-}" = running ] || die "更新需要已运行的服务；首次部署请使用安装流程"
-  existing_instance_can_be_managed || die "当前容器不属于此 bridge 部署；请按对应部署文档更新"
+  existing_instance_can_be_managed || die "当前容器不属于此部署，请按对应部署文档更新"
+  # Rollback must use the original network too. Leave network changes to an
+  # explicit restart, including when the requested image is already running.
+  case "$DEPLOY_NETWORK_MODE:$EXISTING_SCRCPYGATE_CONFIG_FILES" in
+    "host:$SCRIPT_DIR/compose.host.yaml"|"ws:$SCRIPT_DIR/compose.ws.yaml") ;;
+    host:*|ws:*|"bridge:$SCRIPT_DIR/compose.host.yaml"|"bridge:$SCRIPT_DIR/compose.ws.yaml")
+      die "网络模式已更改，请在维护时段先执行 sh ./deploy.sh --restart，再更新镜像" ;;
+  esac
+  # Use the verified live mount even if the invoking shell exports a different path.
+  WEB_SCRCPY_DATA_HOST=${EXISTING_SCRCPYGATE_DATA_SOURCE:?missing verified data mount}
+  export WEB_SCRCPY_DATA_HOST
   prepare_data_directory
   up_current_ref=$EXISTING_SCRCPYGATE_IMAGE
   up_current_id=$(docker inspect --format '{{.Image}}' scrcpygate) || die "无法读取当前镜像 ID"
@@ -4678,6 +4730,8 @@ compose_down_owned_project() (
   export COMPOSE_REMOVE_ORPHANS
   down_config="$SCRIPT_DIR/compose.yaml"
   case "${EXISTING_SCRCPYGATE_CONFIG_FILES:-}" in
+    "$SCRIPT_DIR/compose.host.yaml") down_config="$SCRIPT_DIR/compose.host.yaml" ;;
+    "$SCRIPT_DIR/compose.ws.yaml") down_config="$SCRIPT_DIR/compose.ws.yaml" ;;
     *.compose.build.yaml|*compose.build.yaml) down_config="$SCRIPT_DIR/compose.build.yaml" ;;
   esac
   compose --project-name scrcpygate --file "$down_config" down
@@ -5028,6 +5082,12 @@ show_menu() {
     esac
   done
 }
+
+if [ "$ACTION" = compose ]; then
+  [ -f .env ] || die "缺少项目 .env，拒绝只加载覆盖文件"
+  set_compose_file_for_mode image
+  exec docker compose --env-file "$SCRIPT_DIR/.env" --file "$COMPOSE_FILE" "$@"
+fi
 
 if [ "$ACTION" = auto ]; then
   if is_interactive; then ACTION=menu; else ACTION=install; fi

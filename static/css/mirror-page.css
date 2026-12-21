@@ -2047,5 +2047,8 @@
 #offline-retry[hidden], #offline-manage[hidden], #mirror-video-route[hidden], #mirror-uplink-warning[hidden] { display:none; }
 #mirror-uplink-warning { color:var(--c-danger); font-weight:600; white-space:nowrap; }
 #mirror-video-route { font-size:11px; white-space:nowrap; color:inherit; opacity:.85; }
+.app .status-pill #mirror-network { order:6; white-space:nowrap; font-variant-numeric:tabular-nums; color:var(--c-text-strong); }
+@media(max-width:767px) { .app .status-pill #mirror-network { order:-1; } }
+#mirror-network[hidden] { display:none; }
 .conn-actions :is(#offline-manage,#offline-pick) { min-height:38px; text-decoration:none; }
 @media(max-width:767px) { .conn-actions :is(#offline-manage,#offline-pick) { min-height:44px; } }

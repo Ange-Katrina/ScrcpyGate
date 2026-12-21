@@ -419,7 +419,7 @@
         keyframeSeen: false,
         retryIndex: 0,
         retryTimer: null,
-        frameSeen: false
+        firstFrameAt: null
       };
       tile.buttons.start.addEventListener('click', function () { startTile(tile); });
       tile.buttons.stop.addEventListener('click', function () { stopTile(tile); });
@@ -436,6 +436,9 @@
       tiles[device.id] = tile;
       // 屏幕区按真实画面比例自适应：竖屏手机不再被塞进 16:9 的黑框里。
       tile.video.addEventListener('loadedmetadata', function () { syncStageAspect(tile, true); });
+      tile.video.addEventListener('loadeddata', function () {
+        if (tile.ws && tile.jmuxer && tile.video.readyState >= 2) tile.firstFrameAt = performance.now();
+      });
       tile.video.addEventListener('resize', function () { syncStageAspect(tile, true); });
       syncTileWidth(tile);
       applyStageAspect(tile);
@@ -618,7 +621,7 @@
         try { tile.jmuxer.destroy(); } catch (error) {}
         tile.jmuxer = null;
       }
-      tile.frameSeen = false;
+      tile.firstFrameAt = null;
     }
 
     function ensurePlayer(tile) {
@@ -771,9 +774,7 @@
     }
 
     function markFrame(tile) {
-      if (tile.frameSeen) return;
-      tile.frameSeen = true;
-      setState(tile, 'playing');
+      if (tile.state !== 'playing') setState(tile, 'playing');
     }
 
     /* ---------------- 连接生命周期 ---------------- */
@@ -888,12 +889,11 @@
         setState(tile, 'error', tr('无法建立视频连接'));
         return;
       }
-      var epoch = tile.requestEpoch, openedAt = null;
+      var epoch = tile.requestEpoch;
       socket.binaryType = 'arraybuffer';
       tile.ws = socket;
       socket.onopen = function () {
         if (tile.ws !== socket) return;
-        openedAt = performance.now();
         global.ViewerPolicy.sync();
       };
       socket.onmessage = function (event) {
@@ -935,7 +935,8 @@
         if (tile.ws !== socket) return;
         tile.ws = null;
         if (tile.state === 'idle') return;
-        if (openedAt !== null && tile.frameSeen && performance.now() - openedAt >= RECONNECT_STABLE_MS) tile.retryIndex = 0;
+        if (tile.firstFrameAt !== null && tile.video.readyState >= 2 &&
+            performance.now() - tile.firstFrameAt >= RECONNECT_STABLE_MS) tile.retryIndex = 0;
         if (tile.viewerToken && !tile.clientId) {
           // A close before hello may leave an unconsumed start reservation.
           apiCall('sessions.viewer.stop', { deviceId: tile.deviceId, viewerToken: tile.viewerToken }).catch(function () {});

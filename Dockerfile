@@ -65,7 +65,7 @@ RUN mkdir -p /app/data /tmp && \
 USER app
 # Scope opt-in dangling-image cleanup to this product. Keep rollback tags intact.
 LABEL io.scrcpygate.managed="true"
-EXPOSE 5000
+EXPOSE 5000/tcp 5001/udp
 # 端口跟随 WEB_SCRCPY_PORT（宿主网络模式下容器直接绑宿主端口，默认 5000 不变）。
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD python -m app.container_health || exit 1

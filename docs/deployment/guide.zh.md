@@ -137,6 +137,10 @@ sudo cat ./data/initial_admin_password.txt
 
 直接使用 Compose 可以省略 `.env`。自定义参数见[配置说明](configuration.zh.md)。不使用 Compose 时，请参考 [Docker 独立部署指南](docker-run.zh.md)。
 
+### WebRTC 和现有反向代理
+
+新版 Compose 默认发布 TCP 5000（网页）和 UDP 5001（WebRTC）。旧部署需同步更新 Compose 映射。保留原有 WAF 的 HTTPS 和 WebSocket 转发。公网观看还需将单个 UDP 端口转发到网关，并在后台设置内网与公网地址。详见 [WebRTC 部署说明](../../rtc/README.md)。
+
 ### Host 网络与 USB
 
 在 Linux 上，[compose.host.yaml](../../compose.host.yaml) 可以让容器复用宿主机的 ADB 服务。先在宿主机执行 `adb devices`，确认设备状态为 `device`。按上节第一条命令准备数据目录，**启动前**在 `.env` 中设置以下参数。
@@ -154,7 +158,13 @@ docker compose -f compose.host.yaml up -d --pull always --wait
 ```
 
 > [!WARNING]
-> Host 模式直接使用宿主机网络。未指定监听地址时，Host 版本默认绑定 `0.0.0.0`，可能允许其他主机访问。请限制 ADB 的访问范围，并在后续管理该实例的 Compose 命令中继续指定 `-f compose.host.yaml`。
+> Host 模式的 HTTP 默认绑定 `127.0.0.1`。异机反代需要显式指定可达的监听地址并限制来源。请限制 ADB 的访问范围，并在后续管理该实例的 Compose 命令中继续指定 `-f compose.host.yaml`。
+
+### 端口覆盖和纯 WebSocket 部署
+
+持久设置请写入项目 `.env`。如需叠加临时文件，使用 `sh ./deploy.sh --compose --env-file ports.env config --quiet` 检查，脚本会先读项目 `.env`。直接调用 Compose 时使用 `docker compose --env-file .env --env-file ports.env -f compose.yaml config --quiet`。只传第二个文件会让镜像、数据目录、端口和部分运行配置回到默认值。不要公开完整 config 输出。临时覆盖只用于这次命令，后续更新不会自动加载。
+
+预构建镜像支持在 `.env` 设置 `SCRCPYGATE_NETWORK_MODE=ws`，只发布 `WEB_SCRCPY_PORT` 对应的 TCP 端口，禁止 WebRTC 并保留网页偏好。需使用新版镜像、脚本、`compose.yaml`、`compose.unpublished.yaml` 和 `compose.ws.yaml`。手动管理时使用 `-f compose.ws.yaml`。恢复双协议时设为 `bridge`。切换需在维护窗口执行 `sh ./deploy.sh --restart`，会断开观看。普通模式仅关闭网页 WebRTC 开关会保留 UDP 发布，便于重新启用。
 
 ## 配置
 

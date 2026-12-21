@@ -2050,6 +2050,10 @@ class MirrorSession:
             self.prime_client(client, reason="quality_restart", keep_boundary=True)
             if client.rtc_requested and getattr(self.scrcpy, "rtc", None):
                 client.push_notice({"type": "rtc_ready", "rtc_epoch": self._current_video_generation()})
+            elif (client.rtc_requested and getattr(self.scrcpy, "rtc_fallback_reason", None)
+                  and not client.queue.full()):
+                # stream_reset precedes startup. A late diagnostic must never evict the primed frames.
+                client.push_notice({"type": "rtc_upstream_fallback", "rtc_epoch": self._current_video_generation()})
 
     def prime_client(
         self,

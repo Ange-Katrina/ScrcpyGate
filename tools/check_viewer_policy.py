@@ -166,6 +166,24 @@ class ConnectionChecks(unittest.IsolatedAsyncioTestCase):
         ws._renew_control_viewer(session, lease, "other", "ctrl", time.monotonic())
         self.assertIsNone(viewer.renewed_at)
 
+    async def test_video_ping_is_bounded_and_never_displaces_frames(self):
+        for busy in (False, True):
+            socket = AsyncMock()
+            client = ClientSession("a", "user", socket)
+            client.watch_policy = storage.viewer_stop_settings(storage.DEFAULT_SETTINGS)
+            if busy:
+                client.queue.put_nowait(b"video")
+            socket.receive_text.side_effect = [
+                json.dumps({"type": "video_ping", "token": token}) for token in (True, "bad", 1, 2)
+            ] + [json.dumps({"type": "viewer_end", "mode": "hidden"})]
+            await ws._video_receiver(socket, client, Mock(), "d", "user", None, ws._VideoStreamState())
+            frame = client.queue.get_nowait()
+            if busy:
+                self.assertEqual(frame, b"video")
+            else:
+                self.assertEqual(frame.payload, {"type": "video_pong", "token": 1})
+            self.assertTrue(client.queue.empty())
+
     async def test_focus_supersedes_limit_and_stops_away_viewer(self):
         socket = AsyncMock()
         client = ClientSession("a", "user", socket)

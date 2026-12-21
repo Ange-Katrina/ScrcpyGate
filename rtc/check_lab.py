@@ -88,6 +88,11 @@ def preflight(env_file):
     model = compose_model(env_file)
     service = model["services"]["scrcpygate"]
     env = service["environment"]
+    if any(env.get(k) for k in ("INITIAL_ADMIN_PASSWORD", "INITIAL_ADMIN_PASSWORD_FILE",
+                                "ALAS_TOKEN_ENCRYPTION_KEY", "ALAS_TOKEN_ENCRYPTION_KEY_PREVIOUS",
+                                "GEO_LICENSE_KEY", "GEO_LICENSE_KEY_PREVIOUS", "GEO_LICENSE_KEY_FILE",
+                                "SCRCPYGATE_CONFIG_FILE")) or service.get("build", {}).get("args", {}).get("PIP_INDEX_URL"):
+        raise PreflightError("The LAN preset must not inherit deployment credentials or runtime files.")
     volumes = {volume["target"]: volume for volume in service["volumes"]}
     data = volumes.get("/app/data", {})
     helpers = volumes.get("/opt/scrcpygate-rtc", {})
@@ -117,6 +122,10 @@ def preflight(env_file):
     if command(["ss", "-H", "-ltn", f"sport = :{http_port}"],
                "Cannot inspect local TCP listeners. Install iproute2 on the Docker host.").strip():
         raise PreflightError("The lab HTTP port already has a listener. Choose a free SG_RTC_LAB_HTTP_PORT.")
+    udp_port = port_number(env.get("SG_RTC_UDP_PORT", "5001"), "SG_RTC_UDP_PORT")
+    if command(["ss", "-H", "-lun", f"sport = :{udp_port}"],
+               "Cannot inspect local UDP listeners. Install iproute2 on the Docker host.").strip():
+        raise PreflightError("The gateway UDP port already has a listener. Choose a free SG_RTC_UDP_PORT.")
     helper_dir = ROOT / "build" / "rtc"
     verify_helper(helper_dir / "sg-bridge", machine, execute=True)
     verify_helper(helper_dir / "sg-android", 183, execute=False)

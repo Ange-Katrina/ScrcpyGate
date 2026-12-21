@@ -372,6 +372,8 @@ docker compose -f compose.host.yaml up -d --no-build
 docker compose -f compose.host.yaml ps
 ```
 
+For the standard Linux image deployment, set `SCRCPYGATE_NETWORK_MODE=host` in the deployment directory's `.env` to opt in to the existing host template. Review the [network prerequisites](../../rtc/README.md) first. Apply the change with `sh ./deploy.sh --restart` during maintenance. Subsequent `deploy.sh --update` commands preserve that mode. To return to bridge, explicitly set `SCRCPYGATE_NETWORK_MODE=bridge`, restore the previous ADB and ICE interface settings and use `--restart` again.
+
 Keep the previous image digest for manual rollback in host-network mode.
 First-time installation, data-directory ownership, password initialization,
 and `docker run` commands are covered by [the README](../../README.md) and

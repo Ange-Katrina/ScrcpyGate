@@ -36,6 +36,9 @@ elif name == 'ip' and args == ['-j', '-4', 'addr', 'show', 'up']:
 elif name == 'ss' and args[:3] == ['-H', '-ltn', 'sport = :5001']:
     if (p / 'busy').exists():
         print('LISTEN')
+elif name == 'ss' and args[:3] == ['-H', '-lun', 'sport = :5001']:
+    if (p / 'udp-busy').exists():
+        print('UNCONN')
 else:
     print('unapproved test command', file=sys.stderr)
     sys.exit(1)
@@ -93,7 +96,11 @@ class RtcLanPreflightChecks(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("No device contacted", result.stdout)
         calls = [json.loads(line) for line in (self.root / "calls").read_text().splitlines()]
-        self.assertEqual([call[0] for call in calls], ["docker", "docker", "ip", "ss"])
+        self.assertEqual([call[0] for call in calls], ["docker", "docker", "ip", "ss", "ss"])
+
+    def test_rejects_production_credentials(self):
+        self.environment["ALAS_TOKEN_ENCRYPTION_KEY"] = "synthetic-only"
+        self.assertRejected("deployment credentials")
 
     def test_wrong_local_address_and_device_address_are_distinguished(self):
         self.environment["SG_RTC_IPS"] = "192.168.1.44"
@@ -107,6 +114,9 @@ class RtcLanPreflightChecks(unittest.TestCase):
         (self.root / "busy").touch()
         self.assertRejected("already has a listener")
         (self.root / "busy").unlink()
+        (self.root / "udp-busy").touch()
+        self.assertRejected("gateway UDP port already has a listener")
+        (self.root / "udp-busy").unlink()
         (self.helpers / "sg-android").write_bytes(fake_elf(62))
         self.assertRejected("Wrong ELF architecture for sg-android")
 

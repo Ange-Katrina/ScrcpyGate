@@ -162,6 +162,10 @@ Compose accepts a missing `.env` file. See the [configuration guide](configurati
 for overrides or the [standalone Docker guide](docker-run.md) for
 deployments without Compose.
 
+### WebRTC behind a reverse proxy
+
+The default Compose file publishes TCP 5000 for the web application and UDP 5001 for WebRTC. Update the port mapping when upgrading an older installation. Keep HTTPS and WebSocket traffic on the existing reverse proxy. For external viewers, forward one UDP port to the gateway and set its LAN address, public IPv4 or DNS name, and external UDP port in the global transport settings. See the [WebRTC deployment guide](../../rtc/README.md).
+
 ### Host network and USB
 
 On Linux, use [compose.host.yaml](../../compose.host.yaml) to reach an ADB server on the
@@ -181,8 +185,24 @@ docker compose -f compose.host.yaml up -d --pull always --wait
 
 > [!WARNING]
 > Host networking uses the host's interfaces directly. Without an explicit bind
-> address, the host variant defaults to `0.0.0.0`. Keep ADB private and use
+> address, the host variant defaults to `127.0.0.1`. Keep ADB private and use
 > `-f compose.host.yaml` for subsequent Compose commands on this instance.
+
+### Port overrides and WebSocket-only deployments
+
+Keep persistent values in the project `.env`. To layer a temporary port file, run
+`sh ./deploy.sh --compose --env-file ports.env config --quiet`. The equivalent
+bridge command is `docker compose --env-file .env --env-file ports.env -f compose.yaml config --quiet`.
+Passing only the second file can reset the image, mounts, ports and runtime options.
+Keep full configuration output private. Temporary files apply to that invocation only.
+
+For prebuilt images, set `SCRCPYGATE_NETWORK_MODE=ws` in `.env` to publish only
+the HTTP TCP port and disable WebRTC while retaining saved preferences. This requires
+the updated image, deployment script, `compose.yaml`, `compose.unpublished.yaml`
+and `compose.ws.yaml`. Use `-f compose.ws.yaml` for manual management.
+Change back to `bridge` to restore UDP. Switching requires a maintenance window for
+`sh ./deploy.sh --restart`, which disconnects viewers. The dashboard WebRTC
+switch alone keeps the UDP publication available for later use.
 
 ## Configuration
 

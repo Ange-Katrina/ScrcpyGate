@@ -11,6 +11,8 @@ from types import MappingProxyType
 from typing import Final
 
 
+RTC_DEFAULT_UDP_PORT: Final = 5001
+
 DEFAULTS: Final = MappingProxyType(
     {
         # Network ADB and device monitoring.
@@ -48,6 +50,9 @@ DEFAULTS: Final = MappingProxyType(
         "SCRCPY_STREAM_MODE": "raw",
         "SCRCPY_SERVER_VERSION": "3.1",
         "SG_RTC_ENABLED": True,  # Permit existing device opt-ins, never opt in all devices.
+        "SG_RTC_LAN_IP": "",
+        "SG_RTC_PUBLIC_HOST": "",
+        "SG_RTC_PUBLIC_PORT": RTC_DEFAULT_UDP_PORT,
         "SCRCPY_STREAM_HEALTH_TIMEOUT": 5.0,
         "SCRCPY_STREAM_START_RESPONSE_TIMEOUT": 0.5,
         "SCRCPY_I_FRAME_INTERVAL": 1,

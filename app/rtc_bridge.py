@@ -14,7 +14,6 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 from . import runtime_settings as rt
-from .config import env_str
 
 log = logging.getLogger("webscrcpy.rtc")
 
@@ -22,13 +21,14 @@ log = logging.getLogger("webscrcpy.rtc")
 class SignalingPipe:
     """Serialize writes and demultiplex replies without blocking the ASGI event loop."""
 
-    def __init__(self, command, *, env=None):
+    def __init__(self, command):
         self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.DEVNULL, env=env)
+                                     stderr=subprocess.DEVNULL)
         self.events = queue.Queue()
         self._trace = os.getenv("SG_RTC_TRACE_GAPS") == "1"
         self._lock = threading.Lock()
         self._pending: dict[str, Future] = {}
+        self.users = 0
         self._closed = False
         self._reader = threading.Thread(target=self._drain, name="rtc-signaling", daemon=True)
         self._reader.start()
@@ -112,6 +112,71 @@ class SignalingPipe:
         self.proc.stdout.close()
 
 
+class GatewayStream:
+    """One capture lease on the process-wide gateway, with independent signaling and media."""
+
+    _lock = threading.Lock()
+    _current = None
+
+    def __init__(self, path, token):
+        self.stream = secrets.token_hex(16)
+        self.request = secrets.token_hex(12)
+        self.ready = Future()
+        self._released = False
+        with self._lock:
+            gateway = type(self)._current
+            if gateway is None or gateway.proc.poll() is not None:
+                gateway = SignalingPipe([str(path), "gateway"])
+                try:
+                    listening = gateway.expect("listening", 5)
+                    if listening.get("port") != rt.rtc_udp_port():
+                        raise ConnectionError("unexpected gateway UDP port")
+                except BaseException:
+                    gateway.stop()
+                    raise
+                type(self)._current = gateway
+                log.info("RTC_GATEWAY_READY udp_port=%s", listening["port"])
+            gateway.users += 1
+            self.gateway = gateway
+        try:
+            self.send({"type": "start", "id": self.request, "token": token,
+                       "lan": rt.rtc_addresses()["lan"]}, self.ready)
+        except BaseException:
+            self.stop()
+            raise
+
+    def expect(self, kind, timeout):
+        reply = self.ready.result(timeout=timeout)
+        if reply.get("type") != kind:
+            raise ConnectionError("RTC stream unavailable")
+        return reply
+
+    def send(self, message, waiter=None):
+        if self._released:
+            raise ConnectionError("RTC stream closed")
+        self.gateway.send({**message, "stream": self.stream}, waiter)
+
+    def discard(self, request_id):
+        self.gateway.discard(request_id)
+
+    def stop(self):
+        with self._lock:
+            if self._released:
+                return
+            self._released = True
+            self.discard(self.request)
+            try:
+                self.gateway.send({"type": "stop", "stream": self.stream})
+            except (OSError, ValueError):
+                pass
+            self.gateway.users -= 1
+            if self.gateway.users == 0:
+                if type(self)._current is self.gateway:
+                    type(self)._current = None
+                # Wait for port release before a new capture can launch its gateway.
+                self.gateway.stop()
+
+
 class RTCSetupError(ConnectionError):
     def __init__(self, stage):
         self.stage = stage
@@ -123,12 +188,12 @@ class RTCBridge:
     def device_enabled(target, override=None):
         # Preserve the device preference while the master switch is off. Only
         # the original deployment opt-in can enable a target by inheritance.
-        allow = os.environ.get("SG_RTC_TARGET", "").strip()
+        allow = rt.environment_value("SG_RTC_TARGET")
         if not target or target == "*" or (allow and target != allow):
             return False
         if override is not None:
             return override is True
-        return bool(allow and env_str("SCRCPY_SERVER_VERSION", "3.1") == "5.1")
+        return bool(allow and rt.environment_value("SCRCPY_SERVER_VERSION") == "5.1")
 
     @classmethod
     def allowed(cls, target, override=None):
@@ -162,7 +227,7 @@ class RTCBridge:
         self.scid = f"{1 + secrets.randbelow(0x7ffffffe):08x}"
         self.remote = "/data/local/tmp/sg-rtc-" + self.scid
         self.jar = self.remote + ".jar"
-        self.host: SignalingPipe | None = None
+        self.host: GatewayStream | None = None
         self.agent: SignalingPipe | None = None
         self.video = None
         self._stopped = threading.Event()
@@ -197,8 +262,8 @@ class RTCBridge:
                 if (not direct or exc.stage != "upstream_ice" or
                         not isinstance(exc.__cause__, TimeoutError) or self._stopped.is_set()):
                     raise
-                # Reuse the uploaded helper but start with fresh UDP sockets
-                # and ICE credentials. Both waits together still total 4 s.
+                # Reuse the uploaded helper and create fresh peers and ICE
+                # credentials on the same port. Both waits still total 4 s.
                 log.warning("RTC_ICE_RETRY stage=upstream_ice")
                 self._close_peers()
                 if self._stopped.is_set():
@@ -207,8 +272,7 @@ class RTCBridge:
 
     def _negotiate(self, install, ice_timeout):
         token = secrets.token_hex(24)
-        self.host = self._stage("bridge_launch", SignalingPipe, [str(self.host_path), "bridge"],
-                                env=dict(os.environ, SG_RTC_TOKEN=token))
+        self.host = self._stage("bridge_launch", GatewayStream, self.host_path, token)
         ready = self._stage("bridge_offer", self.host.expect, "ready", 10)
         sdp = ready.get("sdp")
         if type(ready.get("port")) is not int or not 0 < ready["port"] <= 65535 or not isinstance(sdp, str) or not sdp:
@@ -235,23 +299,27 @@ class RTCBridge:
         if not isinstance(sdp, str) or not 0 < len(sdp) <= 128 * 1024 or self._stopped.is_set():
             raise ValueError("invalid offer")
         waiter = Future()
-        msg = {"type": "offer", "id": secrets.token_hex(12), "peer": peer, "sdp": sdp}
+        msg = {"type": "offer", "id": secrets.token_hex(12), "peer": peer, "sdp": sdp, **rt.rtc_addresses()}
+        host = self.host
+        if host is None:
+            raise ConnectionError("RTC stream closed")
         try:
-            await asyncio.to_thread(self.host.send, msg, waiter)
+            await asyncio.to_thread(host.send, msg, waiter)
             reply = await asyncio.wait_for(asyncio.wrap_future(waiter), timeout=9)
         finally:
             if not waiter.done() or waiter.cancelled():
                 waiter.cancel()
-                await asyncio.to_thread(self.host.discard, msg["id"])
+                await asyncio.to_thread(host.discard, msg["id"])
         answer = reply.get("sdp")
         if reply.get("type") != "answer" or reply.get("peer") != peer or not isinstance(answer, str) or not answer:
             raise ConnectionError("RTC offer rejected")
         return answer
 
     async def detach(self, peer):
-        if self.host is not None and not self._stopped.is_set():
+        host = self.host
+        if host is not None and not self._stopped.is_set():
             try:
-                await asyncio.to_thread(self.host.send, {"type": "close", "peer": peer})
+                await asyncio.to_thread(host.send, {"type": "close", "peer": peer})
             except (ValueError, OSError):
                 pass
 

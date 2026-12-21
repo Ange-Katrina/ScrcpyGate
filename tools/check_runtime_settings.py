@@ -104,6 +104,52 @@ class RuntimeSettingsTests(unittest.TestCase):
             self.assertIsNone(rt.encoder_options("other")["webrtc"])
             self.assertEqual(rt.encoder_options("phone")["max_mbps"], 3)
 
+    def test_gateway_defaults_and_global_overrides(self):
+        from app import deployment
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True), \
+                patch.multiple(rt, _live={}, _sources={}, _inherited={}, shadowed=[]):
+            self.assertEqual(rt.rtc_addresses(), {'lan': '', 'public': '', 'public_port': 5001})
+            self.assertEqual(rt.describe('{}', '', area='quality')['rtc_udp_port'], 5001)
+            with patch.dict(os.environ, SG_RTC_UDP_PORT='5123'):
+                self.assertEqual(rt.rtc_addresses()['public_port'], 5123)
+                fields = rt.describe('{}', '', area='quality')['fields']
+                self.assertEqual(next(f['default'] for f in fields if f['name'] == 'SG_RTC_PUBLIC_PORT'), 5123)
+                with patch.dict(os.environ, SG_RTC_PUBLIC_PORT='55001'):
+                    self.assertEqual(rt.rtc_addresses()['public_port'], 55001)
+            path = Path(directory) / 'test.yaml'
+            path.write_text('transport: {SG_RTC_PUBLIC_HOST: rtc.example.com, SG_RTC_PUBLIC_PORT: 55001}',
+                            encoding='utf-8')
+            os.environ.update(SCRCPYGATE_CONFIG_FILE=str(path), SG_RTC_LAN_IP='192.168.1.2', SG_RTC_UDP_PORT='5123')
+            deployment._environment()
+            rt.load_defaults()
+            self.assertEqual(rt.rtc_addresses(), {'lan': '192.168.1.2', 'public': 'rtc.example.com', 'public_port': 55001})
+            overrides = {'SG_RTC_PUBLIC_HOST': '203.0.113.2', 'SG_RTC_PUBLIC_PORT': 5001, 'SG_RTC_LAN_IP': ''}
+            rt.install_saved(json.dumps(overrides))
+            self.assertEqual(rt.rtc_addresses(), {'lan': '', 'public': '203.0.113.2', 'public_port': 5001})
+            self.assertEqual(rt.describe('{}', '', area='quality')['rtc_udp_port'], 5123)
+            for name, value in overrides.items():
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    rt.validate({name: value}, device=True)
+
+    def test_gateway_address_and_port_validation(self):
+        from app import deployment
+
+        for name, invalid in {
+            'SG_RTC_LAN_IP': ['rtc.example.com', '127.0.0.1', '169.254.0.1', '10.2.3.256'],
+            'SG_RTC_PUBLIC_HOST': ['https://rtc.example.com', 'not.a:5001', 'bad..host', 'a/b.com', '::1',
+                                   '256.0.0.1', '0.0.0.0', '224.0.0.2', '0.2.3.4', '-bad.example'],
+            'SG_RTC_PUBLIC_PORT': [0, 65536, '5001', True],
+            'SG_RTC_UDP_PORT': [5001],  # Deployment only.
+        }.items():
+            for value in invalid:
+                with self.subTest(name=name, value=value), self.assertRaises(ValueError):
+                    rt.validate({name: value})
+        for name, value in [('SG_RTC_UDP_PORT', '0'), ('SG_RTC_UDP_PORT', '5001/udp'),
+                            ('SG_RTC_PUBLIC_PORT', '65536'), ('SG_RTC_PUBLIC_HOST', 'bad/example')]:
+            with patch.dict(os.environ, {name: value}, clear=True), self.assertRaisesRegex(ValueError, name):
+                deployment._environment()
+
     def test_global_transport_fields_are_typed_and_inherit_deployment_defaults(self):
         valid = {"SG_RTC_ENABLED": False, "SCRCPY_SERVER_VERSION": "5.1"}
         self.assertEqual(rt.validate(valid), valid)

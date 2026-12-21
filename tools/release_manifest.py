@@ -22,6 +22,8 @@ ROOT_FILES = (
     "VERSION",
     "adb_manager.py",
     "compose.host.yaml",
+    "compose.unpublished.yaml",
+    "compose.ws.yaml",
     "compose.rtc.lan.yaml",
     "compose.rtc.yaml",
     "compose.build.yaml",
@@ -44,6 +46,7 @@ ROOT_FILES = (
     "rtc/main.go",
     "rtc/device.go",
     "rtc/bridge.go",
+    "rtc/gateway.go",
     "rtc/media.go",
     "scrcpy.py",
 )

@@ -1,0 +1,11 @@
+# Intermediate for Compose 2.24.0, which cannot replace a port list with !override.
+name: scrcpygate
+services:
+  scrcpygate:
+    extends: {file: compose.yaml, service: scrcpygate}
+    ports: !reset []
+    environment:
+      SCRCPYGATE_WS_ONLY: "true"
+networks:
+  scrcpygate-net:
+    driver: bridge

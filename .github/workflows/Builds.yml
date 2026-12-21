@@ -61,6 +61,7 @@ jobs:
           docker compose --env-file .env.example config --quiet
           docker compose --env-file .env.example -f compose.build.yaml config --quiet
           docker compose --env-file .env.example -f compose.host.yaml config --quiet
+          docker compose --env-file .env.example -f compose.ws.yaml config --quiet
       - name: Audit runtime dependencies
         run: pip-audit -r requirements.txt --progress-spinner off
       - name: Install verified workflow and secret scanners
@@ -126,12 +127,21 @@ jobs:
           cache-to: type=gha,mode=max,scope=verified-${{ matrix.arch }}
       - name: Verify bundled RTC helpers
         run: |
-          docker run --rm --entrypoint sh scrcpygate-ci:${{ matrix.arch }} -ec '
+          docker run --rm -i --entrypoint sh scrcpygate-ci:${{ matrix.arch }} -ec '
             test -x /app/bin/sg-bridge
             test -x /app/bin/sg-android
             test -s /app/licenses/rtc/Go
-            SG_RTC_TOKEN=$(python -c "import secrets; print(secrets.token_hex(32))") timeout 15 /app/bin/sg-bridge bridge </dev/null
-          '
+            timeout 20 python -
+          ' <<'PY'
+          import secrets
+          from app.rtc_bridge import GatewayStream
+          stream = GatewayStream("/app/bin/sg-bridge", secrets.token_hex(24))
+          try:
+              if not stream.expect("ready", 10)["sdp"]:
+                  raise RuntimeError("Missing gateway offer")
+          finally:
+              stream.stop()
+          PY
       - name: Check bridge and host-network startup
         env:
           IMAGE: scrcpygate-ci:${{ matrix.arch }}

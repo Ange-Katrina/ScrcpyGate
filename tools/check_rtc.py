@@ -11,8 +11,8 @@ from unittest.mock import AsyncMock, Mock, patch
 from app import runtime_settings as rt
 from app.devices import device_payload
 from app.mirror_runtime import ClientSession, StreamNotice, StreamReset
-from app.mirror_websocket import _VideoStreamState
-from app.rtc_bridge import RTCBridge, RTCSetupError, SignalingPipe
+from app.mirror_websocket import _VideoStreamState, _video_sender
+from app.rtc_bridge import GatewayStream, RTCBridge, RTCSetupError, SignalingPipe
 from scrcpy import Scrcpy
 
 
@@ -148,6 +148,17 @@ class SignalingChecks(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ConnectionError):
             await bridge.answer('one', 'offer')
 
+    async def test_upstream_fallback_notice_uses_only_current_generation(self):
+        self.session.scrcpy = SimpleNamespace(video_socket=object(), rtc=None,
+                                              rtc_fallback_reason="upstream_ice_timeout")
+        for epoch in (7, 8):
+            self.client.push_notice({"type": "rtc_upstream_fallback", "rtc_epoch": epoch})
+        self.client.queue.put_nowait(None)
+        ws = AsyncMock()
+        await _video_sender(ws, self.client, "fixture", {"username": "user"}, self.state, self.session)
+        ws.send_json.assert_awaited_once_with({"type": "rtc_upstream_fallback", "rtc_epoch": 8,
+                                              "rtc_fallback_reason": "upstream_ice_timeout"})
+
     def test_reset_survives_frame_clear_and_is_superseded(self):
         self.client.push_stream_reset(8)
         self.client.push_access_unit(b'key', keyframe=True)
@@ -235,6 +246,76 @@ class SignalingChecks(unittest.IsolatedAsyncioTestCase):
         bridge.host.discard.assert_called_once()
 
 
+class GatewayChecks(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(GatewayStream, '_current', None))
+        self.enterContext(patch.dict(os.environ, SG_RTC_UDP_PORT='5001'))
+        self.launch = self.enterContext(patch('app.rtc_bridge.SignalingPipe'))
+        self.gateway = self.launch.return_value
+        self.gateway.users = 0
+        self.gateway.proc.poll.return_value = None
+        self.gateway.expect.return_value = {'port': 5001}
+
+    def test_shared_port_and_isolated_streams(self):
+        a = GatewayStream('bridge', 'a' * 32)
+        b = GatewayStream('bridge', 'b' * 32)
+        self.launch.assert_called_once_with(['bridge', 'gateway'])
+        self.assertNotEqual(a.stream, b.stream)
+        self.assertNotEqual(a.request, b.request)
+        self.assertIs(a.gateway, b.gateway)
+        calls = self.gateway.send.call_args_list
+        self.assertEqual([c.args[0]['stream'] for c in calls], [a.stream, b.stream])
+        self.assertEqual([c.args[0]['token'] for c in calls], ['a' * 32, 'b' * 32])
+        calls[1].args[1].set_result({'type': 'ready', 'port': 1234})
+        with self.assertRaises(TimeoutError):
+            a.expect('ready', 0)
+        a.stop()
+        a.stop()
+        self.gateway.stop.assert_not_called()
+        with self.assertRaises(ConnectionError):
+            a.send({'type': 'offer'})
+        self.assertEqual(b.expect('ready', 0)['port'], 1234)
+        b.send({'type': 'close', 'peer': 'client'})
+        self.gateway.send.assert_called_with({'type': 'close', 'peer': 'client', 'stream': b.stream}, None)
+        b.stop()
+        self.gateway.stop.assert_called_once_with()
+        self.assertIsNone(GatewayStream._current)
+
+    def test_wrong_port_and_failed_stream_start_release_gateway(self):
+        self.gateway.expect.return_value = {'port': 5002}
+        with self.assertRaises(ConnectionError):
+            GatewayStream('bridge', 'a' * 32)
+        self.gateway.stop.assert_called_once_with()
+        self.assertIsNone(GatewayStream._current)
+        self.gateway.expect.return_value = {'port': 5001}
+        self.gateway.send.side_effect = BrokenPipeError()
+        with self.assertRaises(BrokenPipeError):
+            GatewayStream('bridge', 'b' * 32)
+        self.assertIsNone(GatewayStream._current)
+        self.assertEqual(self.gateway.users, 0)
+
+    def test_public_mapping_is_per_viewer_and_lan_is_used_upstream(self):
+        def answer(message, waiter=None):
+            if message['type'] == 'offer':
+                waiter.set_result({'type': 'answer', 'peer': message['peer'], 'sdp': 'ok'})
+
+        self.gateway.send.side_effect = answer
+        with patch.object(rt, '_live', {'SG_RTC_LAN_IP': '192.168.1.2', 'SG_RTC_PUBLIC_HOST': 'rtc.example.com',
+                                       'SG_RTC_PUBLIC_PORT': 55001}):
+            bridge = RTCBridge([], None, None)
+            bridge.host = GatewayStream('bridge', 'a' * 32)
+            initial = self.gateway.send.call_args.args[0]
+            self.assertEqual(initial['lan'], '192.168.1.2')
+            self.assertNotIn('public', initial)
+            for port in (55001, 5001):
+                rt.install({**rt._live, 'SG_RTC_PUBLIC_PORT': port})
+                self.assertEqual(asyncio.run(bridge.answer(str(port), 'offer')), 'ok')
+                offer = self.gateway.send.call_args.args[0]
+                self.assertEqual((offer['public'], offer['public_port']), ('rtc.example.com', port))
+            bridge.host.stop()
+            self.launch.assert_called_once()
+
+
 class StartupChecks(unittest.TestCase):
     def test_local_ice_offer_overlaps_device_install(self):
         bridge = RTCBridge(["adb", "-s", "test"], "host", "agent")
@@ -254,15 +335,14 @@ class StartupChecks(unittest.TestCase):
                 self.assertEqual(args[3:6], ["shell", "chmod", "700"])
                 installed.set()
 
-        def worker(*args, **_):
-            if args[0][0] == "host":
-                return host
+        def worker(*_args, **_):
             self.assertTrue(installed.is_set(), "agent launched before its executable was ready")
             return agent
 
         host.expect.side_effect = local_offer
         module = "app.rtc_bridge."
         with patch(module+"subprocess.run", side_effect=adb_run), \
+                patch(module+"GatewayStream", return_value=host), \
                 patch(module+"SignalingPipe", side_effect=worker), \
                 patch(module+"socket.create_connection", return_value=mirror) as connect:
             bridge.prepare()
@@ -282,7 +362,8 @@ class StartupChecks(unittest.TestCase):
             first, second = Mock(), Mock()
             with (patch.dict(os.environ, SG_RTC_ICE_JSON="[{}]" if external else "[]"),
                   patch.object(bridge, "_install_agent") as install,
-                  patch("app.rtc_bridge.SignalingPipe", side_effect=[h1, a1, h2, a2]) as launch,
+                  patch("app.rtc_bridge.GatewayStream", side_effect=[h1, h2]) as launch,
+                  patch("app.rtc_bridge.SignalingPipe", side_effect=[a1, a2]) as agents,
                   patch("app.rtc_bridge.socket.create_connection", side_effect=[first, second])):
                 if fail_again or external:
                     with self.assertRaisesRegex(RTCSetupError, "upstream_ice"):
@@ -291,7 +372,8 @@ class StartupChecks(unittest.TestCase):
                     bridge.prepare()
                     self.assertIs(bridge.video, second)
                 install.assert_called_once()
-                self.assertEqual(launch.call_count, 2 if external else 4)
+                self.assertEqual(launch.call_count, 1 if external else 2)
+                self.assertEqual(agents.call_count, launch.call_count)
                 if not external:
                     first.close.assert_called_once()
                     h1.stop.assert_called_once()
@@ -303,7 +385,7 @@ class StartupChecks(unittest.TestCase):
     def test_preparation_error_is_staged_without_sdp(self):
         bridge = RTCBridge([], "host", "agent")
         with patch.object(bridge, "_install_agent"), \
-                patch("app.rtc_bridge.SignalingPipe", side_effect=TimeoutError("untrusted text")):
+                patch("app.rtc_bridge.GatewayStream", side_effect=TimeoutError("untrusted text")):
             with self.assertRaisesRegex(RTCSetupError, r"^RTC setup failed at bridge_launch$") as failure:
                 bridge.prepare()
         self.assertEqual(failure.exception.stage, "bridge_launch")
@@ -317,7 +399,9 @@ class StartupChecks(unittest.TestCase):
         rtc_started = threading.Event()
         direct_started = threading.Event()
         if prepare_failure:
-            bridge.prepare.side_effect = RTCSetupError("upstream_ice")
+            failure = RTCSetupError("upstream_ice")
+            failure.__cause__ = TimeoutError("private signaling detail")
+            bridge.prepare.side_effect = failure
 
         def android():
             via_rtc = server.rtc is bridge
@@ -367,6 +451,8 @@ class StartupChecks(unittest.TestCase):
                                      timing_callback=lambda stage, _: stages.append(stage))
             select.assert_called_once()
             self.assertEqual(bridge.connect_video.call_count, 0 if prepare_failure else 1)
+            expected = "upstream_ice_timeout" if prepare_failure else "upstream_video" if rtc_failure else None
+            self.assertEqual(server.rtc_fallback_reason, expected)
             self.assertEqual(bridge.stop.call_count, int(rtc_failure or prepare_failure))
             if ok:
                 server.video_thread.join(1)
