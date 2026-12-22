@@ -4168,12 +4168,12 @@
     if (document.hidden) backgroundRecordFlush();
   });
 
-  function recordRequest(action, body, query) {
-    var device = mirrorRecordDeviceId();
+  function recordRequest(action, body, query, selected) {
+    var device = selected || mirrorRecordDeviceId();
     if (!device) return Promise.reject(new Error('请先选择设备'));
     return Api.request(recordEndpoint(action,device),{method:body?'POST':'GET',body:body,query:query,
       cache:false,force:true,coalesce:false}).then(function (result) {
-      if (mirrorRecordDeviceId() !== device) throw new Error('设备已切换');
+      if (!selected && mirrorRecordDeviceId() !== device) throw new Error('设备已切换');
       return unwrapRecordPayload(result);
     });
   }
@@ -4182,7 +4182,7 @@
     var device = mirrorRecordDeviceId(), session = scopedRecordSession(device);
     if (!session || session.stopped || session.session !== selection.session) return Promise.reject(new Error('记录已结束'));
     return recordRequest('invite',{session:session.session,client_id:currentRecordClientId(),
-      targets:selection.targets,accounts:selection.accounts}).then(function (result) {
+      targets:selection.targets,accounts:selection.accounts,terminals:selection.terminals}).then(function (result) {
       if (matchingRecordCapture(device,session.session)) {
         selectRecordSession(device,result.session,'initiator');
         emitRecordEvent('scrcpygate:record-participants',result.session);
@@ -7995,10 +7995,10 @@
     // 多端投屏记录：发起/响应/停止 + 本端与参与端的完整记录汇总。
     mirrorRecord: {
       start: startMirrorRecord,
-      online: function () { return recordRequest('online'); },
+      online: function (device) { return recordRequest('online',null,null,device); },
       invite: inviteViewers,
-      history: function (session,offset) { return recordRequest('history',null,{session:session||'',offset:offset||0}); },
-      removeHistory: function (session) { return recordRequest('delete',{session:session}); },
+      history: function (session,offset,device) { return recordRequest('history',null,{session:session||'',offset:offset||0},device); },
+      removeHistory: function (session,device) { return recordRequest('delete',{session:session},null,device); },
       stop: stopMirrorRecord,
       respond: respondMirrorRecord,
       upload: uploadMirrorRecord,

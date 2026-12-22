@@ -134,6 +134,7 @@ class RecordSession:
     receive_token: str = field(repr=False)
     initiator_resume_waiter: RecordResumeWaiter | None = field(default=None, repr=False)
     selective: bool = False
+    pending_terminals: set[tuple[str, bytes]] = field(default_factory=set, repr=False)
     pending_users: set[str] = field(default_factory=set, repr=False)
     pending_bytes: int = 0
     participants: dict[str, RecordParticipant] = field(default_factory=dict)
@@ -233,7 +234,7 @@ class MirrorRecordRegistry:
     @classmethod
     def _room_for_invite_locked(cls, record: RecordSession, clients: dict[str, Any]) -> tuple[bool, list[str]]:
         """Free leftover abandoned invitations on admission pressure."""
-        occupied = len(record.pending_users) + sum(
+        occupied = len(record.pending_users) + len(record.pending_terminals) + sum(
             p.state in (STATE_INVITED, STATE_ACCEPTED) or (p.upload is not None and p.upload.snapshot is not None)
             for p in record.participants.values()
         )
@@ -306,6 +307,13 @@ class MirrorRecordRegistry:
     @staticmethod
     def _browser_id(client: Any) -> str:
         return str(getattr(client, "browser_id", "") or "")[:64]
+
+    @classmethod
+    def terminal_key(cls, client):
+        from .security import session_cookie_name
+
+        cookie = getattr(client.websocket, "cookies", {}).get(session_cookie_name(), "")
+        return client.username, cls._actor_scope(cookie)
 
     @classmethod
     def _login_scope(cls, client: Any, actor_session: str) -> bytes:
@@ -389,7 +397,12 @@ class MirrorRecordRegistry:
         return [c for c in list(self._clients_locked(device_id).values())
                 if not getattr(c, "grid_view", False) and not getattr(c, "terminated", False)]
 
-    def invite(self, device_id, sid, owner, username, actor_session, targets, accounts):
+    def pending_terminals(self, device_id):
+        with self._lock:
+            record = self._find_for_device_locked(device_id, time.time())
+            return set(record.pending_terminals) if record else set()
+
+    def invite(self, device_id, sid, owner, username, actor_session, targets, accounts, terminals=()):
         with self._lock:
             now = time.time()
             record = self._find_for_device_locked(device_id, now)
@@ -419,7 +432,20 @@ class MirrorRecordRegistry:
                 record.participants[cid] = participant
                 delivered.append(cid)
                 self._update_initiator_roster_locked(record, clients, participant.public(), removed)
-            occupied = sum(p.state in (STATE_ACCEPTED, STATE_INVITED) for p in record.participants.values())
+            reserved = []
+            for terminal in dict.fromkeys(terminals):
+                if terminal in record.pending_terminals or not terminal[1]:
+                    continue
+                room, removed = self._room_for_invite_locked(record, clients)
+                if removed:
+                    self._update_initiator_roster_locked(record, clients, None, removed)
+                if not room:
+                    break
+                record.pending_terminals.add(terminal)
+                reserved.append(terminal)
+            occupied = len(record.pending_terminals) + sum(
+                p.state in (STATE_ACCEPTED, STATE_INVITED) for p in record.participants.values()
+            )
             pending = []
             for account in dict.fromkeys(accounts):
                 if occupied + len(record.pending_users) >= RECORD_MAX_PARTICIPANTS:
@@ -427,13 +453,15 @@ class MirrorRecordRegistry:
                 if account not in record.pending_users and account not in {c.username for c in live.values()}:
                     record.pending_users.add(account)
                     pending.append(account)
-            return {"session": record.public(), "delivered": len(delivered), "pending": pending}
+            return {"session": record.public(), "delivered": len(delivered), "pending": pending,
+                    "reserved": reserved}
 
-    def release_pending(self, sid, accounts):
+    def release_pending(self, sid, accounts, terminals=()):
         with self._lock:
             record = self._sessions.get(sid)
             if record:
                 record.pending_users.difference_update(accounts)
+                record.pending_terminals.difference_update(terminals)
 
     def checkpoint(self, device_id, sid, cid, username, actor_session):
         with self._lock:
@@ -909,9 +937,12 @@ class MirrorRecordRegistry:
                 }
             elif record is not None:
                 participant = record.participants.get(normalized)
-                if (participant is None and (not record.selective or username in record.pending_users)
+                terminal = self.terminal_key(target)
+                if (participant is None and (not record.selective or username in record.pending_users
+                                              or terminal in record.pending_terminals)
                         and getattr(target, "declined_record_session", "") != record.id):
                     record.pending_users.discard(username)
+                    record.pending_terminals.discard(terminal)
                     has_room, removed = self._room_for_invite_locked(record, clients)
                     if has_room:
                         participant = RecordParticipant(

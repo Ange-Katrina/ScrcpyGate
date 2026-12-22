@@ -1012,6 +1012,8 @@ document.addEventListener('DOMContentLoaded',function(){
         // 原始层：状态切换逐次留痕（「到底是哪一步卡住」靠它对齐）。
         if(watchState!==s) rawState('watch_state',{from:String(watchState||''),to:String(s||'')});
         watchState=s;
+        if(!watchingNow()&&serverDialog&&serverDialog.open&&serverDialog.querySelector('.rec-picker')) serverDialog.close();
+        if(tlModeDialog&&tlModeDialog.classList.contains('open')) renderRecordModeDialog();
         if(s==='idle') renderIdleWatchState();
         var overlayState=(s==='websocket'||s==='hello')?'waiting':s;
         overlays.forEach(function(o){ o.classList.toggle('show',o.getAttribute('data-cstate')===overlayState); });
@@ -4437,17 +4439,13 @@ document.addEventListener('DOMContentLoaded',function(){
         var session=recordSession();
         return !!(session&&!session.stopped);
       }
-      // 已经选过记录方式（哪怕会话已停止）时，再点「投屏记录」应当直接回到面板，
-      // 而不是又弹一次「选择记录方式」。
-      // 注意：**记录已经结束**（停止/上传完）之后要重新问一次记录方式 —— 用户反馈
-      // 「结束后关闭窗口再点还是上一次的模式」。
-      function recordModeChosen(){ return recordInProgress(); }
       /* 侧栏「投屏记录」高亮 + 红点：只反映「现在是否真的在记录」，
          与面板有没有打开无关（用户反馈：打开过就一直蓝着）。 */
       function renderRecordItemState(){
         var item=document.getElementById('record-item');
         if(!item) return;
         var active=recordInProgress();
+        item.setAttribute('aria-controls',active?'tl-panel':'tl-mode-dialog');
         item.classList.toggle('active',active);
         if(active) item.setAttribute('aria-current','page'); else item.removeAttribute('aria-current');
         var dot=document.getElementById('record-dot');
@@ -4609,6 +4607,9 @@ document.addEventListener('DOMContentLoaded',function(){
         b.type='button'; b.addEventListener('click',fn);
         return b;
       }
+      function recDevice(){
+        return String(selectedDevice&&selectedDevice.id||'');
+      }
       function recScreen(title,note){
         var gen=++serverView;
         var head=recNode('div',null,'rec-row'), body=recNode('div',null,'rec-body'), foot=recNode('div',null,'rec-row');
@@ -4618,21 +4619,36 @@ document.addEventListener('DOMContentLoaded',function(){
         if(!serverDialog.open) serverDialog.showModal();
         body.textContent='加载中…';
         return {body:body,foot:foot,info:info,active:function(){return gen===serverView&&serverDialog.open;},
-          fail:function(e){if(gen===serverView) info.textContent=apiErrorText(e)||'请求失败，请重试';}};
+          fail:function(e){
+            if(gen!==serverView||!serverDialog.open) return;
+            if(body.textContent==='加载中…') body.replaceChildren();
+            info.textContent=apiErrorText(e)||'请求失败，请重试';
+          }};
       }
-      function recPicker(existing){
-        var api=recordApi(), current=recordState(), selectedDeviceId=current.device_id;
-        var view=recScreen(existing?'继续邀请':'多端投屏记录','勾选在线用户。正在观看的用户可直接响应，其他用户需先打开这台设备的单画面。');
+      function recPicker(existing,checked){
+        if(!watchingNow()){showToast(recordWatchPrompt());return;}
+        var api=recordApi(), selectedDeviceId=recDevice(), boxes=[];
+        checked=checked||new Set();
+        var view=recScreen(existing?'继续邀请':'多端投屏记录','可同时选择同一账号的多个终端。每个终端需单独确认，未观看的终端会收到打开设备的提示。');
         var list=view.body;
-        var refresh=recButton('刷新列表',function(){recPicker(existing);});
+        list.classList.add('rec-picker');
+        var refresh=recButton('刷新列表',function(){
+          recPicker(existing,new Set(boxes.filter(function(x){return x.box.checked;}).map(function(x){return x.type+':'+x.value;})));
+        });
         view.foot.append(refresh);
-        api.online().then(function(result){
+        if(!selectedDeviceId){list.textContent='请先选择设备';return;}
+        api.online(selectedDeviceId).then(function(result){
           if(!view.active()) return;
-          var boxes=[], participants=(existing&&existing.participants)||[];
+          if(selectedDeviceId!==recDevice()){serverDialog.close();return;}
+          var current=recordState()||{}, participants=(existing&&existing.participants)||[];
+          function terminal(c){
+            var kind={phone:'手机端',desktop:'电脑端',tablet:'平板端'}[c.kind]||'浏览器';
+            return c.username+' · '+kind;
+          }
           list.replaceChildren();
           function row(name,detail,type,value,reason){
             var label=recNode('label',null,'rec-option'), box=recNode('input');
-            box.type='checkbox'; box.disabled=!!reason;
+            box.type='checkbox'; box.disabled=!!reason; box.checked=!reason&&checked.has(type+':'+value);
             var text=recNode('span');
             text.append(recNode('b',name),recNode('small',detail));
             label.append(box,text,recNode('small',reason||'可邀请'));
@@ -4643,18 +4659,28 @@ document.addEventListener('DOMContentLoaded',function(){
           result.viewers.forEach(function(c){
             if(c.id===current.client_id) return;
             var member=participants.find(function(p){return p.client_id===c.id;});
-            row(c.username,'观看中 · '+c.ip+' · '+c.id.slice(-6),'targets',c.id,
+            row(terminal(c),'观看中 · '+c.ip+' · '+c.id.slice(-6),'targets',c.id,
               member&&(member.away?'暂离':RECORD_STATE_LABEL[member.state]||'已邀请'));
           });
-          result.accounts.forEach(function(name){row(name,'在线 · 尚未观看','accounts',name);});
-          if(!list.children.length) list.textContent='暂无其他在线用户，可先开始记录，稍后补邀。';
+          if(Array.isArray(result.terminals)){
+            result.terminals.forEach(function(c){
+              row(terminal(c),'在线 · 尚未观看 · '+c.ip+' · '+c.id.slice(-6),'terminals',c.id,c.pending?'已邀请':'');
+            });
+          }else result.accounts.forEach(function(name){row(name,'在线 · 尚未观看','accounts',name);});
+          if(!list.children.length) list.textContent='暂无其他在线终端，可在记录开始后继续邀请。';
           var all=recButton('全选',function(){
             var check=boxes.filter(function(x){return x.box.checked;}).length<Math.min(boxes.length,result.limit);
             boxes.forEach(function(x,i){x.box.checked=check&&i<result.limit;}); update();
           });
           var go=recButton('',async function(){
-            if(selectedDeviceId!==recordState().device_id){serverDialog.close();return;}
-            var selection={targets:[],accounts:[]};
+            if(!view.active()) return;
+            if(!watchingNow()||selectedDeviceId!==recDevice()){serverDialog.close();return;}
+            var state=recordState();
+            if(!state||selectedDeviceId!==state.device_id||!state.client_id){
+              view.info.textContent=tr('投屏连接尚未就绪，请稍后刷新列表。');
+              return;
+            }
+            var selection={targets:[],accounts:[],terminals:[]};
             boxes.forEach(function(x){if(x.box.checked) selection[x.type].push(x.value);});
             go.disabled=refresh.disabled=all.disabled=true;
             boxes.forEach(function(x){x.box.disabled=true;});
@@ -4665,7 +4691,7 @@ document.addEventListener('DOMContentLoaded',function(){
                 recordMode='multi';recordStartedAt=Date.now();
                 closeRecordModeDialog();tlOpen();
               }
-              var count=selection.targets.length+selection.accounts.length;
+              var count=selection.targets.length+selection.accounts.length+selection.terminals.length;
               if(count){
                 selection.session=session.session;
                 var sent=await api.invite(selection);
@@ -4698,7 +4724,7 @@ document.addEventListener('DOMContentLoaded',function(){
       function recHistory(){
         var v=recScreen('服务端历史','当前设备 · 最多 7 天或全站最近 100 场。仅保留诊断摘要，完整记录和原始数据请查看本机归档。');
         v.foot.append(recButton('刷新',recHistory));
-        recordApi().history().then(function(data){
+        recordApi().history(null,0,recDevice()).then(function(data){
           if(!v.active()) return;
           v.body.replaceChildren();
           data.sessions.forEach(function(s){
@@ -4713,7 +4739,8 @@ document.addEventListener('DOMContentLoaded',function(){
       function recDetail(id,offset){
         var v=recScreen('记录详情','读取中…'), api=recordApi();
         v.foot.append(recButton('返回列表',recHistory));
-        api.history(id,offset).then(function(data){
+        var device=recDevice();
+        api.history(id,offset,device).then(function(data){
           if(!v.active())return;
           var s=data.sessions[0];
           if(!s){recHistory();return;}
@@ -4750,7 +4777,7 @@ document.addEventListener('DOMContentLoaded',function(){
             try{
               var entries=[];
               for(var page=0;page<40000;page+=300){
-                var response=await api.history(id,page);
+                var response=await api.history(id,page,device);
                 if(!v.active()||!response.sessions.length)return;
                 entries.push.apply(entries,response.events);
                 if(!response.more)break;
@@ -4761,17 +4788,32 @@ document.addEventListener('DOMContentLoaded',function(){
             }catch(e){v.fail(e);}finally{this.disabled=false;}
           }));
           if(s.stopped||s.expires*1000<Date.now()) v.foot.append(recButton('删除',function(){
-            if(window.confirm('删除本场所有服务端记录？本机归档不受影响。')) api.removeHistory(id).then(recHistory).catch(v.fail);
+            if(window.confirm('删除本场所有服务端记录？本机归档不受影响。')) api.removeHistory(id,device).then(recHistory).catch(v.fail);
           }));
         }).catch(v.fail);
       }
+      function recordWatchPrompt(){
+        return tr(streamLive()?'正在等待画面':'请先开始投屏');
+      }
+      function renderRecordModeDialog(){
+        var ready=watchingNow(), actions=document.getElementById('tl-mode-actions');
+        var cancel=document.getElementById('tl-mode-cancel');
+        document.getElementById('tl-mode-title').textContent=ready?tr('投屏记录方式'):recordWatchPrompt();
+        document.getElementById('tl-mode-note').textContent=tr(ready
+          ?'可只记录本机，也可选择同一账号的手机、电脑等多个在线终端。每端确认后才会参与。'
+          :'画面出现后即可选择记录方式。你仍可查看历史记录。');
+        cancel.textContent=tr(ready?'取消':'关闭');
+        if(!ready&&actions.contains(document.activeElement)) cancel.focus();
+        actions.hidden=!ready;
+      }
       function openRecordModeDialog(){
         if(!mirrorIsAdmin()) return;
+        renderRecordModeDialog();
         // 打开时刷新历史记录（和面板里的旧记录同一份数据）。
         tlArchiveRender();
         document.querySelectorAll('[data-record-history]').forEach(function(b){b.hidden=false;});
         dialogOpen(tlModeDialog,tlModeBackdrop);
-        var first=document.getElementById('tl-mode-local');
+        var first=document.getElementById(watchingNow()?'tl-mode-local':'tl-mode-cancel');
         if(first) first.focus();
       }
       function closeRecordModeDialog(){ dialogClose(tlModeDialog,tlModeBackdrop); }
@@ -5048,10 +5090,9 @@ document.addEventListener('DOMContentLoaded',function(){
           e.preventDefault();
           if(!mirrorIsAdmin()) return;
           if(document.body.classList.contains('sg-mobile-nav')) toggle.click();
-          // 管理员先选记录方式；已经选过（或正在记录、或正在参与）时直接回到面板，
-          // 而不是每次都重新弹「选择记录方式」。参与中的普通用户直接看自己那份记录。
-          if(mirrorIsAdmin()&&!recordParticipantActive()&&!recordModeChosen()) openRecordModeDialog();
-          else tlOpen();
+          // 断流时仍可回到正在进行的记录，查看或停止记录。
+          if(recordInProgress()) tlOpen();
+          else openRecordModeDialog();
         });
         var closeBtn=document.getElementById('tl-close');
         if(closeBtn) closeBtn.addEventListener('click',tlClose);
@@ -5071,6 +5112,7 @@ document.addEventListener('DOMContentLoaded',function(){
         // 记录方式选择
         var localBtn=document.getElementById('tl-mode-local');
         if(localBtn) localBtn.addEventListener('click',function(){
+          if(!watchingNow()){renderRecordModeDialog();return;}
           closeRecordModeDialog();
           if(!startLocalRecord()) return;
           tlOpen();
@@ -5092,6 +5134,7 @@ document.addEventListener('DOMContentLoaded',function(){
         // 面板里的「重新选择记录方式」：只在本端记录（或没有会话）时出现。
         var restartBtn=document.getElementById('tl-restart');
         if(restartBtn) restartBtn.addEventListener('click',function(){
+          if(!watchingNow()){showToast(recordWatchPrompt());return;}
           stopLocalRecord();
           recordMode=null;
           tlRenderSession();

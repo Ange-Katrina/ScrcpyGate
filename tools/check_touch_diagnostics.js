@@ -763,3 +763,22 @@ test('a current visible RTC statistics interval is acknowledged at most once', a
   rate(); f.document.hidden = true; assert.equal(probe(), null);
   f.document.hidden = false; assert.equal(probe(), null);
 });
+
+test('record picker uses the sidebar before playback and preserves each selected terminal', async () => {
+  const session={session:'multi',initiator:'tester',initiator_client_id:'client-a',
+    participants:[],selective:true,remaining_seconds:600};
+  let invited;
+  const f=fixture({request:async (path,{body}={})=>{
+    if(path.endsWith('/record/online')) return {path};
+    if(path.endsWith('/record/start')) return {ok:true,session,resume_token:'x'.repeat(43)};
+    if(path.endsWith('/record/invite')) {invited=body;return {session,delivered:0,notified:2};}
+    if(path.endsWith('/record/stop')) return {ok:true,session:{...session,stopped:true}};
+    return path.endsWith('/start')?{ok:true,viewer_token:'local'}:{ok:true};
+  }});
+  assert.equal((await f.mirrorRecord.online('sidebar-id')).path,'/api/devices/sidebar-id/mirror/record/online');
+  await f.open({supportsRTC:false});
+  await f.mirrorRecord.start(true);
+  await f.mirrorRecord.invite({session:'multi',targets:[],accounts:[],terminals:['phone','desktop']});
+  assert.deepEqual(Array.from(invited.terminals),['phone','desktop']);
+  await f.mirrorRecord.stop();
+});

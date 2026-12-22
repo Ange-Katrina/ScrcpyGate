@@ -85,6 +85,48 @@ class RecordingReconnectTests(TestCase):
         self.viewer("other", "other")
         self.assertNotEqual(self.attach("other", name="other")["role"], "invited")
 
+    def test_terminal_invites_do_not_cross_logins_or_merge_seats(self):
+        self.stop()
+        registry = self.registry
+        owner = ("init", "admin", "login-fixture")
+        sid = registry.start("device-A", *owner[:2], actor_session=owner[2], selective=True)["session"]["session"]
+        key = ("device-A", sid)
+        terminals = []
+        for login in ("phone", "desktop"):
+            client = self.viewer(login, browser=login, login=login)
+            terminals.append(registry.terminal_key(client))
+            self.clients.pop(login)
+        result = registry.invite(*key, *owner, [], [], terminals + terminals)
+        self.assertEqual(result["reserved"], terminals)
+        self.assertNotIn("pending_terminals", result["session"])
+        self.assertEqual(registry.invite(*key, *owner, [], [], terminals)["reserved"], [])
+        self.assertEqual(registry.attach_client("device-A", "old", "viewer")["role"], "none")
+        for login in ("phone", "desktop"):
+            self.viewer(login, browser=login, login=login)
+            self.assertEqual(registry.attach_client("device-A", login, "viewer")["role"], "invited")
+            self.assertIsNone(registry.checkpoint(*key, login, "viewer", login))
+            self.assertTrue(registry.respond(sid, login, "viewer", True, device_id=key[0], actor_session=login)["ok"])
+        phone = registry.checkpoint(*key, "phone", "viewer", "phone")
+        desktop = registry.checkpoint(*key, "desktop", "viewer", "desktop")
+        self.assertNotEqual(phone["seat"], desktop["seat"])
+        registry.respond(sid, "phone", "viewer", False, device_id=key[0], actor_session="phone")
+        self.assertIsNone(registry.checkpoint(*key, "phone", "viewer", "phone"))
+        self.assertEqual(registry.checkpoint(*key, "desktop", "viewer", "desktop"), desktop)
+
+    def test_presence_deduplicates_tabs_but_keeps_other_logins(self):
+        from app.routers.mirror_record import _idle_terminals
+
+        phone = self.viewer("p", login="mobile")
+        tab = self.viewer("tab", login="mobile")
+        laptop = self.viewer("l", login="desktop")
+        events = {"p": phone, "tab": tab, "l": laptop, "own": self.owner}
+        events = {k: SimpleNamespace(username=c.username, websocket=c.websocket, ready=True)
+                  for k, c in events.items()}
+        request = self.owner.websocket
+        self.assertEqual(list(_idle_terminals(events, [], {"admin", "viewer"}, request)), ["p", "l"])
+        self.assertEqual(list(_idle_terminals(events, [phone], {"viewer"}, request)), ["l"])
+        self.assertEqual(_idle_terminals(events, [], set(), request), {})
+
     def test_reconnect_keeps_original_seat_and_relays_once(self):
         token = self.accept()
         self.leave()

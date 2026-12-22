@@ -105,7 +105,7 @@
                 <span class="ap-switch-copy"><b>全屏时获取控制</b></span>
                 <button class="ap-switch sg-switch" id="fullscreen-auto-control" type="button" role="switch" aria-checked="false" aria-label="全屏时获取控制"><i></i></button>
               </div>
-              <a class="menu-item" href="#" id="record-item" data-admin-only style="display:none" title="投屏记录" aria-haspopup="dialog" aria-controls="tl-panel">
+          <a class="menu-item" href="#" id="record-item" data-admin-only style="display:none" title="投屏记录" aria-haspopup="dialog" aria-controls="tl-mode-dialog">
             <i data-lucide="activity"></i><span class="menu-text"><b>投屏记录</b></span><i class="rec-dot" id="record-dot" hidden aria-hidden="true"></i>
           </a>
         </div>
@@ -424,15 +424,15 @@
       </details>
     </section>
     <div class="vp-backdrop" id="tl-mode-backdrop" aria-hidden="true"></div>
-    <div class="tl-dialog" id="tl-mode-dialog" role="dialog" aria-modal="true" aria-label="选择记录方式" aria-hidden="true" inert>
-      <h3 class="tl-dialog-title">投屏记录方式</h3>
-      <p class="tl-dialog-text">可只记录本机，也可多选有观看权限的在线用户。对方确认后才会参与，记录期间可以继续邀请。</p>
-      <div class="tl-dialog-actions">
+    <div class="tl-dialog" id="tl-mode-dialog" role="dialog" aria-modal="true" aria-labelledby="tl-mode-title" aria-describedby="tl-mode-note" aria-hidden="true" inert>
+      <h3 class="tl-dialog-title" id="tl-mode-title" aria-live="polite">投屏记录</h3>
+      <p class="tl-dialog-text" id="tl-mode-note"></p>
+      <div class="tl-dialog-actions" id="tl-mode-actions" hidden>
         <button class="tl-choice" id="tl-mode-local" type="button">
           <i data-lucide="monitor"></i><b>仅本端记录</b><small>只记录本浏览器，不经服务端</small>
         </button>
         <button class="tl-choice" id="tl-mode-multi" type="button">
-          <i data-lucide="users"></i><b>多端记录</b><small>选择在线用户，实时同步诊断摘要，停止后汇总</small>
+          <i data-lucide="users"></i><b>多端记录</b><small>选择在线终端，实时同步诊断摘要，停止后汇总</small>
         </button>
       </div>
       <!-- 历史记录：和「投屏实时记录」面板里同一套旧记录卡片（单端/多端有标记）。

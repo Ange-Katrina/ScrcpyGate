@@ -71,6 +71,29 @@ async def _viewer_or_403(request: Request, device_id: str) -> tuple[dict, str]:
     return user, real_device_id
 
 
+def _terminal_info(cid, client):
+    ua = client.websocket.headers.get("user-agent", "")
+    kind = "tablet" if re.search("iPad|Tablet", ua, re.I) or ("Android" in ua and "Mobile" not in ua) else (
+        "phone" if re.search("Mobile|iPhone|Android", ua, re.I) else "desktop" if ua else "unknown"
+    )
+    return {"id": cid, "username": client.username, "kind": kind, "ip": security.client_ip(client.websocket)}
+
+
+def _idle_terminals(events, viewers, allowed, request):
+    # One invitation per login, even if multiple tabs opened the events socket.
+    seen = {record_registry.terminal_key(c) for c in viewers}
+    own = record_registry._actor_scope(request.cookies.get(security.session_cookie_name(), ""))
+    idle = {}
+    for cid, client in events.items():
+        if not client.ready or client.username not in allowed:
+            continue
+        key = record_registry.terminal_key(client)
+        if key[1] and key[1] != own and key not in seen:
+            idle[cid] = client
+            seen.add(key)
+    return idle
+
+
 async def _online(device):
     from ..mirror_manager import event_users_with_view_access, manager
 
@@ -83,9 +106,15 @@ async def api_record_online(device_id: str, request: Request, response: Response
     response.headers["Cache-Control"] = "no-store"
     security.require_admin(request)
     device = await asyncio.to_thread(resolve_device_or_404, device_id)
+    from ..mirror_manager import manager
+
     accounts = await _online(device)
     viewers = record_registry.online(device)
-    return {"viewers": [{"id": c.id, "username": c.username, "ip": security.client_ip(c.websocket)} for c in viewers],
+    idle = _idle_terminals(manager.events, viewers, accounts, request)
+    pending = record_registry.pending_terminals(device)
+    return {"viewers": [_terminal_info(c.id, c) for c in viewers],
+            "terminals": [dict(_terminal_info(cid, c), pending=record_registry.terminal_key(c) in pending)
+                          for cid, c in idle.items()],
             "accounts": sorted(accounts - {c.username for c in viewers}), "limit": RECORD_MAX_PARTICIPANTS}
 
 
@@ -98,28 +127,34 @@ async def api_record_invite(device_id: str, request: Request):
     device = await asyncio.to_thread(resolve_device_or_404, device_id)
     body = await parse_body(request)
     ids, users = body.get("targets", []), body.get("accounts", [])
-    if (not isinstance(ids, list) or not isinstance(users, list) or not 0 < len(ids)+len(users) <= RECORD_MAX_PARTICIPANTS
-            or not all(isinstance(i, str) and 0 < len(i) <= 128 for i in ids + users)):
+    terminals = body.get("terminals", [])
+    if (not isinstance(ids, list) or not isinstance(users, list) or not isinstance(terminals, list)
+            or (users and terminals) or not 0 < len(ids)+len(users)+len(terminals) <= RECORD_MAX_PARTICIPANTS
+            or not all(isinstance(i, str) and 0 < len(i) <= 128 for i in ids + users + terminals)):
         _raise_for_error("record_invalid_payload")
-    allowed = await _online(device) if users else set()
+    public_id = await asyncio.to_thread(storage.public_device_id, device)
+    allowed = await _online(device) if users or terminals else set()
+    idle = _idle_terminals(manager.events, record_registry.online(device), allowed, request) if terminals else {}
+    chosen = {record_registry.terminal_key(idle[cid]): idle[cid] for cid in terminals if cid in idle}
     result = record_registry.invite(device, str(body.get("session")), str(body.get("client_id")), admin["username"],
                                     request.cookies.get(security.session_cookie_name(), ""), ids,
-                                    [u for u in users if u in allowed])
+                                    [u for u in users if u in allowed], chosen)
     if result.get("error"):
         _raise_for_error(result["error"])
     pending = result.pop("pending")
-    public_id = await asyncio.to_thread(storage.public_device_id, device)
+    reserved = result.pop("reserved")
 
-    async def notify(client):
+    async def notify(client, key):
         async with client.send_lock:
             await client.websocket.send_json({"type": "record_request", "device_id": public_id,
                                               "initiator": admin["username"], "expires_at": result["session"]["expires_at"]})
-            return client.username
+            return key
 
-    sent = await asyncio.gather(*(asyncio.wait_for(notify(c), 1) for c in manager.events.values()
-                                  if c.username in pending and c.ready), return_exceptions=True)
-    notified = {name for name in sent if isinstance(name, str)}
-    record_registry.release_pending(result["session"]["session"], set(pending) - notified)
+    deliveries = [(c, c.username) for c in manager.events.values() if c.username in pending and c.ready]
+    deliveries.extend((chosen[key], key) for key in reserved)
+    sent = await asyncio.gather(*(asyncio.wait_for(notify(c, key), 1) for c, key in deliveries), return_exceptions=True)
+    notified = {key for key in sent if isinstance(key, (str, tuple))}
+    record_registry.release_pending(result["session"]["session"], set(pending) - notified, set(reserved) - notified)
     result["notified"] = len(notified)
     audit_request(request, admin, "mirror_record_invite", target_type="device", target_id=device,
                   metadata={"delivered": result["delivered"], "notified": result["notified"]})
