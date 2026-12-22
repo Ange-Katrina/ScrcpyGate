@@ -167,7 +167,7 @@ def verify(page, base, password, dev, media, options):
     sockets[0].send(json.dumps({"type": "rtc_ready", "rtc": True, "rtc_epoch": 1}))
     page.wait_for_function(
         """() => window.__capsule.sample && window.__capsule.calls>0 &&
-      window.__capsule.read().route==='WebRTC'""",
+      window.__capsule.read().route==='WebRTC · 直连'""",
         timeout=12000,
     )
     pending = read()

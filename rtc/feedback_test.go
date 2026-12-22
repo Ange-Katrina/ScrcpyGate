@@ -136,3 +136,25 @@ func TestFreshIDRReplacesRetainedIDRAfterOverflowAndFeedback(t *testing.T) {
 		t.Fatal("fresh IDR missing")
 	}
 }
+
+func TestLossHintsCoalesceAndKeyCancels(t *testing.T) {
+	h := &hub{mirror: newMailbox(), syncNeeded: make(chan struct{}, 1)}
+	box := newMailbox()
+	box.onLoss = h.requestKey
+	box.put(&frame{Key: true})
+	<-box.queue
+	box.put(&frame{})
+	box.put(&frame{})
+	if len(h.syncNeeded) != 1 {
+		t.Fatal("missing overflow hint")
+	}
+	box.needKey()
+	box.needKey()
+	if len(h.syncNeeded) != 1 {
+		t.Fatal("duplicate loss")
+	}
+	h.publish(&frame{Key: true, Data: completeKey()})
+	if len(h.syncNeeded) != 0 {
+		t.Fatal("stale request survived IDR")
+	}
+}

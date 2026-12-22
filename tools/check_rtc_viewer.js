@@ -18,7 +18,7 @@ function fixture({codec = true, disabled = false} = {}) {
     addTransceiver() { return {setCodecPreferences() {}}; }
     async createOffer() { return {sdp: this.config.iceServers.length ? 'a=candidate:0 1 udp 1 192.0.2.1 50000 typ relay' : 'offer'}; }
     async setLocalDescription(o) { this.localDescription = o; this.signalingState = 'have-local-offer'; }
-    async setRemoteDescription(o) { this.remote = o; }
+    async setRemoteDescription(o) { this.remote = o; this.signalingState = 'stable'; }
     async getStats() { return new Map(); }
     close() { this.closed = true; }
   }
@@ -196,14 +196,60 @@ test('relay discards a direct spare, waits for credentials and only sends one of
   assert.equal(f.timers.size,0);
 });
 
+test('relay sends one IPv4 offer despite a blocked alternate, and cancels on close', async () => {
+  for (const end of ['grace','complete','close']) {
+    const f=fixture(), v=f.api.create({...f.opts,mode:'relay'});
+    v.pc.iceGatheringState='gathering';
+    v.pc.createOffer=async()=>({sdp:'a=candidate:0 1 udp 1 2001:db8::1 50000 typ relay'});
+    await v.start();
+    const done=v.configure([{urls:['turn:example.invalid:3478']}]);
+    await settleStats();
+    f.fire(250);
+    assert.deepEqual(f.events,['rtc_turn']);
+    v.pc.localDescription.sdp+='\r\na=candidate:1 1 udp 1 192.0.2.1 51111 typ relay';
+    v.pc.onicecandidate(); v.pc.onicecandidate();
+    if(end==='complete'){
+      v.pc.iceGatheringState='complete'; v.pc.onicegatheringstatechange();
+    } else if(end==='close') v.close();
+    else f.fire(250);
+    await done;
+    f.fire(250);
+    assert.deepEqual(f.events,end==='close'?['rtc_turn']:['rtc_turn','rtc_offer']);
+    assert.equal(v.pc.onicecandidate,null);
+    v.close();
+    assert.equal(f.timers.size,0);
+  }
+});
+
 test('missing or expired relay allocation never presents an unverified connection', async () => {
   for (const timeout of [true,false]) {
     const f=fixture(); const v=f.api.create({...f.opts,mode:'smooth'});
     await v.start();
     if(timeout) f.fire(21000); else v.configure([]);
     await v.configure([{urls:['turn:example.invalid:3478']}]);
-    assert.deepEqual(f.events,['rtc_turn',timeout?'turn_timeout':'turn_unavailable']);
+    assert.deepEqual(f.events,['rtc_turn',timeout?'turn_credentials_timeout':'turn_unavailable']);
     assert.ok(v.pc.closed);
+  }
+});
+
+test('relay startup reports phases and distinguishes gateway, ICE and first-frame timeouts', async()=>{
+  for (const stage of ['gateway_relay','ice','first_frame','ready']) {
+    const f=fixture(), stages=[];
+    const v=f.api.create({...f.opts,mode:'relay',turnStage:name=>stages.push(name)});
+    await v.start();
+    await v.configure([{urls:['turn:example.invalid:3478']}]);
+    if(stage!=='gateway_relay') v.answer('answer');
+    if(stage==='first_frame'||stage==='ready'){
+      v.pc.connectionState='connected'; v.pc.onconnectionstatechange();
+    }
+    if(stage==='ready'){
+      v.pc.ontrack({track:{kind:'video'}}); f.video.readyState=2; f.video.frame();
+    }
+    f.fire(21000);
+    assert.deepEqual(stages.slice(0,3),['credentials','browser_relay','gateway_relay']);
+    assert.equal(stages.at(-1),stage);
+    assert.equal(f.events.at(-1),stage==='ready'?'rtc_playing':'turn_'+stage+'_timeout');
+    v.close();
   }
 });
 
@@ -697,13 +743,18 @@ test('selected transport RTT and accepted snapshots are scoped and reset cleanly
     return [{...r, transportId:'active-transport'},
       {id:'active-transport',type:'transport',selectedCandidatePairId:'current-pair'},
       {id:'other-pair',type:'candidate-pair',nominated:true,currentRoundTripTime:0.003},
-      {id:'current-pair',type:'candidate-pair',currentRoundTripTime:0.127}];
+      {id:'current-pair',type:'candidate-pair',currentRoundTripTime:0.127,localCandidateId:'l',remoteCandidateId:'r'},
+      {id:'l',type:'local-candidate',candidateType:'relay',relayProtocol:'tls',address:'private-address'},
+      {id:'r',type:'remote-candidate',candidateType:'relay',url:'private-url'}];
   }});
   assert.equal(p.v.inboundSnapshot(), null);
   await p.ingress();
   const first = p.v.inboundSnapshot();
   assert.equal(p.receivedStats.at(-1), first);
   assert.equal(p.rates[0].interval.rttSeconds, 0.127);
+  const {localType,remoteType,relayProtocol}=p.rates[0].interval;
+  assert.deepEqual([localType,remoteType,relayProtocol],['relay','relay','tls']);
+  assert.doesNotMatch(JSON.stringify(p.rates[0].interval),/private-address|private-url/);
   assert.equal(p.rates[0].interval.previous.bytesReceived, 2000);
   assert.equal(p.rates[0].interval.intervalMs, 1000);
   await p.tick({timestamp:p.report().timestamp});
@@ -718,4 +769,59 @@ test('selected transport RTT and accepted snapshots are scoped and reset cleanly
   await p.ingress();
   assert.equal(p.receivedStats.length, n);
   p.v.close();
+});
+
+test('direct offer uses the first usable IPv4 candidate or its bounded deadline', async () => {
+  for (const ip of ['192.0.2.4', 'camera.local', '2001:db8::1', '']) {
+    const f = fixture(), v = f.api.create(f.opts);
+    v.pc.iceGatheringState = 'gathering';
+    const ready = v.start();
+    await settleStats();
+    if (ip) {
+      v.pc.localDescription.sdp = 'a=candidate:1 1 UDP 1 ' + ip + ' 5001 typ host';
+      v.pc.onicecandidate();
+    }
+    f.fire(100); await settleStats();
+    assert.equal(f.events.length, ip && !ip.includes(':') ? 1 : 0);
+    f.fire(900); await ready;
+    assert.deepEqual(f.events, ['rtc_offer']);
+    v.close(); assert.equal(f.timers.size, 0);
+  }
+});
+
+test('direct ICE restarts once and ignores a transient recovery before the new answer', async () => {
+  const f = await playing(), pc = f.v.pc, sent = [];
+  f.opts.send = msg => sent.push(msg);
+  pc.signalingState = 'stable';
+  let resolveOffer;
+  pc.createOffer = options => {
+    assert.equal(options.iceRestart, true);
+    return new Promise(resolve => { resolveOffer = resolve; });
+  };
+  pc.connectionState = 'disconnected'; pc.onconnectionstatechange(); f.fire(450);
+  pc.connectionState = 'connected'; pc.onconnectionstatechange();
+  assert.equal(sent.length, 0);
+  resolveOffer({sdp:'replacement'}); await settleStats();
+  assert.equal(sent[0].restart, true);
+  f.v.answer('late-initial'); assert.equal(pc.remote, undefined);
+  f.v.answer('new', true); await settleStats();
+  assert.equal(pc.remote.sdp, 'new');
+  assert.deepEqual(sent.map(m => m.type), ['rtc_offer', 'rtc_refresh']);
+  f.fire(4500); assert.deepEqual(f.fallbacks, []);
+  pc.connectionState = 'disconnected'; pc.onconnectionstatechange(); f.fire(450); f.fire(1800);
+  assert.deepEqual(f.fallbacks, [['disconnected', true]]);
+  assert.equal(f.timers.size, 0);
+});
+
+test('failed direct restart times out once, relay sessions never issue a direct restart', async () => {
+  for (const mode of ['direct', 'relay', 'smooth']) {
+    const f = await playing({mode}), pc = f.v.pc, sent = [];
+    f.opts.send = msg => sent.push(msg);
+    pc.signalingState = 'stable';
+    pc.connectionState = 'disconnected'; pc.onconnectionstatechange(); f.fire(450); await settleStats();
+    assert.equal(sent.filter(m => m.restart).length, mode === 'direct' ? 1 : 0);
+    f.fire(1800); f.fire(4500); f.v.answer('late', true);
+    assert.deepEqual(f.fallbacks, [['disconnected', true]]);
+    assert.equal(f.timers.size, 0);
+  }
 });

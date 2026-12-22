@@ -52,14 +52,49 @@ class Stream:
                     assert sample.begin_send(token)
                     sample.finish_send(token, self.now)
                     if mode != "silent":
+                        ack = {"token": token, "loss": mode == "loss"}
+                        if isinstance(mode, dict):
+                            ack.update(mode)
                         sample.ack(
-                            {"token": token, "loss": mode == "loss"},
-                            self.now + (0.65 if mode == "late" else 0.02),
+                            ack,
+                            self.now + (0.65 if mode == "late" or isinstance(mode, dict) else 0.02),
                             client.rtc_active,
                         )
 
 
 class AdaptiveRateChecks(unittest.IsolatedAsyncioTestCase):
+    async def test_shared_media_ignores_slow_signaling_and_isolates_one_weak_viewer(self):
+        stream = Stream(uplink=50)
+        for name in "abc":
+            stream.viewer(name, {"media": {"received": 200, "lost": 0, "rttMs": 180}}).rtc_active = True
+        await stream.tick(8)
+        weak = {"media": {"received": 198, "lost": 2, "rttMs": 300, "nack": 5}}
+        stream.modes["a"] = weak
+        await stream.tick(10)
+        self.assertEqual(stream.sent, [])
+        stream.modes["b"] = weak
+        await stream.tick(5)
+        self.assertLess(stream.auto_rate.target, 3_500_000)
+        stream.modes["b"] = stream.modes["c"]
+        await stream.tick(4)
+        reduced = stream.auto_rate.target
+        await stream.tick(14)
+        self.assertEqual(stream.auto_rate.target, reduced)
+        stream.modes["a"] = stream.modes["c"]
+        await stream.tick(22)
+        self.assertEqual(stream.auto_rate.target, 3_500_000)
+
+    async def test_idle_media_windows_or_missing_signaling_cannot_drive_rate(self):
+        for mode in ({"media": None}, {"media": {"received": 0, "lost": 0}}, "silent"):
+            stream = Stream()
+            stream.viewer("a", {"media": {"received": 100, "lost": 0}}).rtc_active = True
+            await stream.tick(5)
+            stream.auto_rate.target = 1_500_000
+            stream.auto_rate.recover_at = stream.now + 4
+            stream.modes["a"] = mode
+            await stream.tick(18)
+            self.assertEqual(stream.sent, [])
+
     async def test_one_quiet_window_cannot_reverse_a_shared_budget_cut(self):
         stream = Stream(uplink=4.5)
         for viewer in ("a", "b", "c"):

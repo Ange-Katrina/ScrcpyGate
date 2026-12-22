@@ -34,6 +34,26 @@ class RawFallbackChecks(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.client.rtc_active)
         self.addAsyncCleanup(self._drain_reset)
 
+    async def test_gateway_hint_rejects_stale_capture_and_prior_bridge(self):
+        s = self.session
+        generation = s._current_video_generation()
+        with patch.object(s, "request_sync_frame") as sync:
+            s._gateway_sync(generation - 1, self.bridge)
+            s._gateway_sync(generation, object())
+            sync.assert_not_called()
+            s._gateway_sync(generation, self.bridge)
+            sync.assert_called_once_with()
+
+    async def test_failed_ice_restart_restores_raw_once(self):
+        self.bridge.answer.side_effect = TimeoutError()
+        with patch.object(self.session, "prime_client") as prime:
+            await self.signal("rtc_offer", sdp="replacement", restart=True)
+            await self._state.negotiation
+            await self.signal("rtc_fallback")
+            prime.assert_called_once_with(self.client, reason="rtc_fallback")
+        self.assertFalse(self.client.rtc_active)
+        self.bridge.detach.assert_awaited_once_with(self.client.id)
+
     async def _drain_reset(self):
         reset = self.session._video_reset_task
         if reset is not None and not reset.done():

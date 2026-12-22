@@ -118,7 +118,7 @@ func runDevice(ctx context.Context, cancel context.CancelFunc, scid string) erro
 		if offer.Trace {
 			now = time.Now()
 		}
-		if err = writer.write(track, f); err != nil {
+		if err = writer.write(track, f, 2*time.Millisecond); err != nil {
 			return err
 		}
 		if offer.Trace {

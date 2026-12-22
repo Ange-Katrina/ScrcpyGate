@@ -68,7 +68,7 @@ func TestLeadingReorderCannotSplicePictures(t *testing.T) {
 			if scenario != "missing" && a.push(ps[0]) != nil {
 				t.Fatal("stale leading fragment completed a picture")
 			}
-			if a.push(ps[2]) != nil || a.Loss != 1 {
+			if a.push(ps[2]) != nil || (scenario != "missing" && a.Loss != 1) {
 				t.Fatalf("true gap allowed a partial picture or wasn't recorded; holes=%d", a.Loss)
 			}
 			for _, p := range packetizeTestAU(&seq, 3, deltaBytes) {
@@ -77,7 +77,7 @@ func TestLeadingReorderCannotSplicePictures(t *testing.T) {
 				}
 			}
 			fresh := packetizeTestAU(&seq, 4, completeKey())
-			if a.push(fresh[0]) != nil || a.ahead != nil {
+			if a.push(fresh[0]) != nil || len(a.ahead) != 0 || a.Loss == 0 {
 				t.Fatal("fresh keyframe was delayed")
 			}
 			if f := a.push(fresh[1]); f == nil || !f.Key || !bytes.Equal(f.Data, completeKey()) {

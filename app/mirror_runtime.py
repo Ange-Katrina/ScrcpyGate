@@ -1122,6 +1122,9 @@ class MirrorSession:
                     return False
                 self.running = ok
                 if ok:
+                    bridge = getattr(self.scrcpy, "rtc", None)
+                    if isinstance(bridge, RTCBridge) and bridge.host and self.scrcpy.supports_sync_frame:
+                        bridge.host.on_sync(self.loop, lambda: self._gateway_sync(generation, bridge))
                     self._start_rate_monitor()
                 if ok and getattr(self.scrcpy, "short_gop_active", False) is True:
                     encoder["short_gop"] = True
@@ -2062,6 +2065,12 @@ class MirrorSession:
                   and not client.queue.full()):
                 # stream_reset precedes startup. A late diagnostic must never evict the primed frames.
                 client.push_notice({"type": "rtc_upstream_fallback", "rtc_epoch": self._current_video_generation()})
+
+    def _gateway_sync(self, generation, bridge):
+        # A hole upstream can stop all publishing. Only a current gateway may
+        # bypass the browser refresh guard, still using the common limiter.
+        if self._generation_is_current(generation) and getattr(self.scrcpy, "rtc", None) is bridge:
+            self.request_sync_frame()
 
     def request_sync_frame(self, *, stalled: bool = False) -> bool:
         """One outstanding encoder hint per capture, independent of viewer count."""

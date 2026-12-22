@@ -62,6 +62,29 @@ class RecordingReconnectTests(TestCase):
         return self.registry.upload(self.session, "old", "viewer", timeline or {"entries": [{"sample": 1}]},
                                     device_id="device-A", actor_session="login-fixture")
 
+    def test_selective_checkpoints_require_invitation_consent_and_same_login(self):
+        self.stop()
+        args = ("device-A", "init", "admin")
+        login = "login-fixture"
+        self.session = self.registry.start(*args, actor_session=login, selective=True)["session"]["session"]
+        key = ("device-A", self.session)
+        check = self.registry.checkpoint
+        self.assertIsNone(check(*key, "old", "viewer", login))
+        self.assertEqual(check(*key, "init", "admin", login)["seat"], "owner")
+        result = self.registry.invite(*key, "init", "admin", login, ["old", "old"], ["later"])
+        self.assertEqual(result["delivered"], 1)
+        self.assertIsNone(check(*key, "old", "viewer", login))
+        self.accept()
+        self.assertIsNone(check(*key, "old", "viewer", "another"))
+        self.assertIsNone(check(*key, "old", "admin", login))
+        self.assertTrue(check(*key, "old", "viewer", login))
+        self.registry.respond(self.session, "old", "viewer", False, device_id="device-A", actor_session=login)
+        self.assertIsNone(check(*key, "old", "viewer", login))
+        self.viewer("late", "later")
+        self.assertEqual(self.attach("late", name="later")["role"], "invited")
+        self.viewer("other", "other")
+        self.assertNotEqual(self.attach("other", name="other")["role"], "invited")
+
     def test_reconnect_keeps_original_seat_and_relays_once(self):
         token = self.accept()
         self.leave()

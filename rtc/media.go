@@ -119,12 +119,15 @@ func (c *configState) capability() webrtc.RTPCodecCapability {
 		SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=" + profile}
 }
 
-// Assemble only the current access unit. One-packet lookahead can repair a
-// local 1,3,2 swap; unrepaired holes still require a fresh independent IDR.
+// Hold only out-of-order fragments of the same picture. A usable new
+// picture never waits for a missing fragment from the preceding one.
+const reorderDistance = 4
+
 type assembler struct {
 	data                  []byte
 	dep                   codecs.H264Packet
-	ahead                 *rtp.Packet
+	ahead                 map[uint16]*rtp.Packet
+	aheadTS               uint32
 	aheadAt               time.Time
 	prev                  uint16
 	timestamp             uint32
@@ -191,35 +194,68 @@ func (a *assembler) accept(payload []byte) bool {
 }
 
 func (a *assembler) push(p *rtp.Packet) *frame {
-	if h := a.ahead; h != nil {
-		if p.SequenceNumber == h.SequenceNumber || int16(p.SequenceNumber-a.prev) <= 0 {
-			return nil // Duplicate/late packet cannot fill the single missing slot.
-		}
-		a.ahead = nil
-		if p.SequenceNumber == a.prev+1 && p.Timestamp == h.Timestamp && !p.Marker &&
-			time.Since(a.aheadAt) <= maxSwapAge {
-			a.pushOrdered(p) // Not the marker: cannot produce a picture here.
-			return a.pushOrdered(h)
-		}
-		// h skipped a fragment in its picture. Committing the hole
-		// discards that picture; do not delay the incoming one.
-		a.pushOrdered(h)
+	if !a.seen || a.broken {
+		return a.pushOrdered(p)
 	}
-	if a.seen && !a.broken && p.SequenceNumber == a.prev+2 && len(p.Payload) <= rtpPayloadMTU {
-		inPicture := a.partial && p.Timestamp == a.timestamp
-		// After the previous marker, a non-start FU-A with a new timestamp
-		// cannot begin an access unit on its own. Its start may have arrived
-		// one packet late. Do not hold a usable first NAL or a complete IDR.
-		leadingFU := !a.partial && p.Timestamp != a.timestamp &&
-			len(p.Payload) >= 3 && p.Payload[0]&0x9f == 28 && p.Payload[1]&0x80 == 0
-		if inPicture || leadingFU {
-			// TrackRemote.ReadRTP provides a distinct packet for each read.
-			// Only wait for the matching picture, never a later frame.
-			a.ahead, a.aheadAt = p, time.Now()
+	distance := int16(p.SequenceNumber - a.prev)
+	if distance <= 0 || a.ahead[p.SequenceNumber] != nil {
+		return nil
+	}
+	if len(a.ahead) > 0 && (p.Timestamp != a.aheadTS || time.Since(a.aheadAt) > maxSwapAge ||
+		distance > reorderDistance+1 || len(p.Payload) > rtpPayloadMTU) {
+		// Retire the incomplete picture including held packets. Late retransmissions
+		// must not invalidate a subsequent intact parameter set and IDR.
+		for seq := range a.ahead {
+			if int16(seq-a.prev) > 0 {
+				a.prev = seq
+			}
+		}
+		clear(a.ahead)
+		a.config = configState{}
+		a.partial = false
+		a.Loss++
+		if p.Timestamp == a.aheadTS {
+			if int16(p.SequenceNumber-a.prev) > 0 {
+				a.prev = p.SequenceNumber
+			}
 			return nil
 		}
+		return a.pushOrdered(p)
 	}
-	return a.pushOrdered(p)
+	if distance != 1 {
+		inPicture := a.partial && p.Timestamp == a.timestamp
+		leadingFU := !a.partial && p.Timestamp != a.timestamp && len(p.Payload) >= 3 &&
+			p.Payload[0]&0x9f == 28 && p.Payload[1]&0x80 == 0
+		if distance > reorderDistance+1 || len(p.Payload) > rtpPayloadMTU || !(inPicture || leadingFU) {
+			return a.pushOrdered(p)
+		}
+		if a.ahead == nil {
+			a.ahead = make(map[uint16]*rtp.Packet, reorderDistance)
+		}
+		if len(a.ahead) == 0 {
+			a.aheadAt, a.aheadTS = time.Now(), p.Timestamp
+		}
+		a.ahead[p.SequenceNumber] = p
+		return nil
+	}
+	for {
+		if p.Marker && len(a.ahead) > 0 {
+			// A second end in the same timestamp cannot be spliced onto this one.
+			clear(a.ahead)
+			a.broken = true
+			a.config = configState{}
+			a.Loss++
+		}
+		f := a.pushOrdered(p)
+		if len(a.ahead) == 0 {
+			return f
+		}
+		p = a.ahead[a.prev+1]
+		if p == nil {
+			return nil
+		}
+		delete(a.ahead, p.SequenceNumber)
+	}
 }
 
 func (a *assembler) pushOrdered(p *rtp.Packet) *frame {
@@ -276,6 +312,7 @@ type mailbox struct {
 	mu      sync.Mutex
 	queue   chan *frame
 	waiting bool
+	onLoss  func()
 }
 
 func newMailbox() *mailbox { return &mailbox{queue: make(chan *frame, 1), waiting: true} }
@@ -295,6 +332,9 @@ func (m *mailbox) put(f *frame) {
 	// whose reference was dropped. A newer IDR can replace it immediately.
 	if !f.Key {
 		m.waiting = true
+		if m.onLoss != nil {
+			m.onLoss()
+		}
 		return
 	}
 	select {
@@ -318,9 +358,64 @@ func (m *mailbox) needKey() {
 		}
 	default:
 	}
+	if m.onLoss != nil {
+		m.onLoss()
+	}
 	// No queued IDR. Discard a pending delta even if overflow already
 	// closed the gate: feedback invalidates its previous references.
 	m.waiting = true
+}
+
+// directClock maps a delayed video-only source onto the viewer's 90 kHz
+// RTP timeline. A stall can arrive as a long wall gap with a short PTS
+// step, then a large PTS step on a frame already available. Account for
+// the pause once, not again during catch-up. Never hold a frame here.
+type directClock struct {
+	last          time.Time
+	input, output uint32
+	advance       uint32
+	until         time.Time
+}
+
+func (c *directClock) stamp(ts uint32, now time.Time) uint32 {
+	delta := ts - c.input // unsigned subtraction handles RTP wrap
+	gap := now.Sub(c.last)
+	first := c.last.IsZero()
+	c.last, c.input = now, ts
+	if first {
+		c.output = ts
+		return ts
+	}
+	// Equal or backwards PTS can follow an encoder reset. Delta subtraction
+	// above still preserves ordinary 32-bit wrap and long idle intervals.
+	wall := uint32(max(gap, 0).Microseconds() * 9 / 100)
+	if int32(delta) <= 0 {
+		c.advance = 0
+		delta = max(wall, 1)
+	} else if gap > 3*time.Second || delta > 90000*3 {
+		c.advance = 0
+	} else {
+		if now.After(c.until) {
+			c.advance = 0
+		}
+		// Fade in compensation over 60..150 ms of excess delivery time.
+		// Keep the ordinary source cadence for small scheduling variations.
+		const tolerance, full, limit = 60 * 90, 150 * 90, 90000
+		if wall > delta+tolerance {
+			excess := wall - delta
+			weight := min(excess-tolerance, full-tolerance)
+			adjust := min(uint32(uint64(excess)*uint64(weight)/(full-tolerance)), limit-c.advance)
+			c.advance += adjust
+			c.until = now.Add(time.Second)
+			delta += adjust
+		} else if c.advance > 0 && delta > wall {
+			paid := min(c.advance, delta-max(wall, 1))
+			delta -= paid
+			c.advance -= paid
+		}
+	}
+	c.output += delta
+	return c.output
 }
 
 type packetWriter struct {
@@ -328,12 +423,30 @@ type packetWriter struct {
 	seq rtp.Sequencer
 }
 
-func (w *packetWriter) write(track *webrtc.TrackLocalStaticRTP, f *frame) error {
+// Limit bursts inside a large picture, with no queue across pictures. Use
+// absolute deadlines so UDP writes and scheduler delays consume the budget.
+func burstOffset(index, packets int, budget time.Duration) time.Duration {
+	const burst = 12
+	if packets <= 2*burst || index < burst {
+		return 0
+	}
+	return time.Duration(index/burst) * budget / time.Duration((packets+burst-1)/burst)
+}
+
+func (w *packetWriter) write(track *webrtc.TrackLocalStaticRTP, f *frame, budget time.Duration) error {
 	if w.seq == nil {
 		w.seq = rtp.NewRandomSequencer()
 	}
 	parts := w.pay.Payload(rtpPayloadMTU, f.Data)
+	start := time.Now()
+	var previous time.Duration
 	for i, p := range parts {
+		if at := burstOffset(i, len(parts), budget); at > previous {
+			previous = at
+			if remaining := at - time.Since(start); remaining > 0 {
+				time.Sleep(remaining)
+			}
+		}
 		if err := track.WriteRTP(&rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: w.seq.NextSequenceNumber(), Timestamp: f.Timestamp, Marker: i == len(parts)-1}, Payload: p}); err != nil {
 			return err
 		}

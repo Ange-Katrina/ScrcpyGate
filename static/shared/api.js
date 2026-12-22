@@ -249,6 +249,7 @@
       headers: headers,
       body: body,
       credentials: options.credentials || 'same-origin',
+      keepalive: options.keepalive === true,
       signal: signal
     };
     // 页面可以在 <head> 里预取读模型（static/shared/read-prefetch.js）：同 URL 的 GET

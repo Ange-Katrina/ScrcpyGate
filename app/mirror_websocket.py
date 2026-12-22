@@ -254,6 +254,7 @@ class _VideoStreamState:
     bridge: RTCBridge | None = None
     negotiation: asyncio.Task | None = None
     offered: bool = False
+    restarted: bool = False
     answered: bool = False
     connected: bool = False
     next_refresh: float = 0.0
@@ -274,7 +275,7 @@ class _VideoStreamState:
             return False
         self.bridge = bridge
         self.epoch = generation
-        self.connected = self.answered = self.offered = False
+        self.restarted = self.connected = self.answered = self.offered = False
         self.next_refresh = 0.0
         payload.update(rtc=True, rtc_epoch=generation)
         return True
@@ -303,51 +304,65 @@ class _VideoStreamState:
             if bridge is not None and sent:
                 await asyncio.shield(bridge.detach(client.id))
 
+    def _rtc_current(self, client, session, bridge, epoch):
+        return (bridge is not None and self.bridge is bridge and self.epoch == epoch and not client.terminated
+                and bridge is getattr(getattr(session, "scrcpy", None), "rtc", None)
+                and epoch == session._current_video_generation())
+
     async def allocate_turn(self, client, session):
         bridge, epoch = self.bridge, self.epoch
         try:
+            failure_reason = "turn_unavailable"
             if not rt.webrtc_enabled() or not rtc_turn.available(client.websocket):
                 raise ValueError("TURN unavailable")
+            failure_reason = "turn_credentials"
             browser, gateway = await rtc_turn.issue_pair()
         except (OSError, ValueError):
-            if self.bridge is bridge and self.epoch == epoch and not client.terminated:
+            if self._rtc_current(client, session, bridge, epoch):
                 if not client.queue.full():
-                    client.push_notice({"type": "rtc_fallback", "rtc_epoch": epoch, "reason": "turn_unavailable"})
+                    client.push_notice({"type": "rtc_fallback", "rtc_epoch": epoch, "reason": failure_reason})
                 await self.release_rtc(client)
             return
-        if (self.bridge is not bridge or self.epoch != epoch or client.terminated
-                or bridge is not getattr(session.scrcpy, "rtc", None) or epoch != session._current_video_generation()):
+        if not self._rtc_current(client, session, bridge, epoch):
             return
         self.turn_server = gateway
         if client.queue.full() or not client.push_notice({"type": "rtc_turn", "rtc_epoch": epoch, "iceServers": [browser]}):
             await self.release_rtc(client)
 
-    async def negotiate(self, client, session, sdp):
-        bridge = self.bridge
+    async def negotiate(self, client, session, sdp, *, restart=False):
+        bridge, epoch = self.bridge, self.epoch
+        failure_reason = None
         try:
             if self.turn_requested:
+                failure_reason = "turn_browser_relay"
                 if not self.turn_server or not rtc_turn.relay_only(sdp):
                     raise ValueError("missing TURN relay")
                 server, self.turn_server = self.turn_server, None
+                failure_reason = "turn_gateway_relay"
                 answer = await bridge.answer(client.id, sdp, turn=server)
                 if not rtc_turn.relay_only(answer):
                     raise ValueError("gateway has no TURN relay")
+            elif restart:
+                answer = await bridge.answer(client.id, sdp, restart=True)
             else:
                 answer = await bridge.answer(client.id, sdp)
         except (OSError, ValueError):
-            if self.bridge is bridge and not client.terminated:
-                failure = {"type": "rtc_fallback", "rtc_epoch": self.epoch}
-                if self.turn_requested:
-                    failure["reason"] = "turn_unavailable"
+            if self._rtc_current(client, session, bridge, epoch):
+                failure = {"type": "rtc_fallback", "rtc_epoch": epoch}
+                if failure_reason:
+                    failure["reason"] = failure_reason
                 if not client.queue.full():
                     client.push_notice(failure)
-                await self.release_rtc(client)
+                await self.release_rtc(client, resume_session=session)
             return
-        if self.bridge is not bridge or bridge is not getattr(session.scrcpy, "rtc", None) or client.terminated:
+        if not self._rtc_current(client, session, bridge, epoch):
             return
-        self.answered = client.push_notice({"type": "rtc_answer", "rtc_epoch": self.epoch, "sdp": answer})
+        payload = {"type": "rtc_answer", "rtc_epoch": self.epoch, "sdp": answer}
+        if restart:
+            payload["restart"] = True
+        self.answered = client.push_notice(payload)
         if not self.answered:
-            await self.release_rtc(client)
+            await self.release_rtc(client, resume_session=session)
 
     async def signal(self, msg, client, session):
         if self.bridge is None or client.terminated or msg.get("rtc_epoch") != self.epoch:
@@ -359,6 +374,12 @@ class _VideoStreamState:
         if kind == "rtc_turn" and not self.turn_requested and not self.offered:
             self.turn_requested = True
             self.negotiation = asyncio.create_task(self.allocate_turn(client, session))
+        elif kind == "rtc_offer" and msg.get("restart") is True:
+            if (self.restarted or not self.answered or not client.rtc_active or self.turn_requested
+                    or not self._rtc_current(client, session, self.bridge, self.epoch)):
+                return
+            self.restarted = True
+            self.negotiation = asyncio.create_task(self.negotiate(client, session, msg.get("sdp"), restart=True))
         elif kind == "rtc_offer" and not self.offered:
             if self.turn_requested and not self.turn_server:
                 return

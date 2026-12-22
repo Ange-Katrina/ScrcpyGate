@@ -58,8 +58,12 @@ jobs:
           go mod verify
           go test -mod=readonly -race -cover -count=1 ./...
           go vet -mod=readonly ./...
-      - name: Build Linux amd64 gateway and ARM64 device helper
+      - name: Build Linux amd64 gateway and both 64-bit Android helpers
         run: sh rtc/build.sh amd64
+      - name: Verify device architectures
+        run: |
+          file build/rtc/sg-android | grep -q 'ARM aarch64'
+          file build/rtc/sg-android-amd64 | grep -q 'x86-64'
       - name: Check for changes to versioned sources or unexpected outputs
         run: |
           git diff --exit-code HEAD --

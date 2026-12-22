@@ -129,6 +129,7 @@ def preflight(env_file):
     helper_dir = ROOT / "build" / "rtc"
     verify_helper(helper_dir / "sg-bridge", machine, execute=True)
     verify_helper(helper_dir / "sg-android", 183, execute=False)
+    verify_helper(helper_dir / "sg-android-amd64", 62, execute=False)
     return http_port
 
 

@@ -132,7 +132,8 @@
         <span class="pill-sep" id="mirror-alas-sep" hidden></span>
         <span class="pill-block" id="mirror-alas-status-block" hidden><span class="pill-label" id="mirror-alas-label">ALAS</span><i class="dot off" id="mirror-alas-dot"></i><span id="mirror-alas-status">检查中</span></span>
         <span class="pill-sep"></span>
-        <span class="pill-block" id="pill-quality"><span class="pill-label" id="mirror-quality-label">画质</span><b id="mirror-quality-name">未加载</b><span class="pill-fps" id="mirror-fps" hidden>—</span><span class="pill-sub" id="mirror-quality-meta">—</span><span id="mirror-video-route" hidden></span><span id="mirror-uplink-warning" role="status" hidden></span></span>
+        <span class="pill-block" id="pill-quality"><span class="pill-label" id="mirror-quality-label">画质</span><b id="mirror-quality-name">未加载</b><span class="pill-fps" id="mirror-fps" hidden>—</span><span class="pill-sub" id="mirror-quality-meta">—</span><span id="mirror-uplink-warning" role="status" hidden></span></span>
+        <span class="pill-block" id="mirror-video-route" hidden></span>
         <span class="pill-block" id="mirror-network" hidden></span>
       </div>
 
@@ -360,7 +361,7 @@
       <header class="tl-head">
         <div class="tl-title">
           <b>投屏实时记录</b>
-          <small id="tl-sub">管理员专用 · 只保存在本机浏览器 · 服务端事件见 <a href="/logs" target="_blank" rel="noopener">运行日志</a></small>
+          <small id="tl-sub">本机保存完整记录 · 多端同步诊断摘要 · 服务端事件见 <a href="/logs" target="_blank" rel="noopener">运行日志</a></small>
         </div>
         <button class="vp-close" id="tl-close" type="button" aria-label="关闭"><i data-lucide="x"></i></button>
       </header>
@@ -378,7 +379,9 @@
           <span class="tl-multi-state" id="tl-multi-state">—</span>
         </div>
         <p class="tl-multi-role" id="tl-multi-role"></p>
+        <small id="tl-sync" hidden role="status"></small>
         <div class="tl-multi-actions">
+          <button class="tl-btn" id="tl-add-viewers" type="button" hidden>邀请在线用户</button>
           <button class="tl-btn tl-primary" id="tl-stop" type="button"><i data-lucide="square"></i>停止记录并汇总</button>
           <button class="tl-btn" id="tl-leave" type="button" hidden><i data-lucide="log-out"></i>退出参与</button>
           <button class="tl-btn" id="tl-restart" type="button" hidden><i data-lucide="sliders-horizontal"></i>重新选择记录方式</button>
@@ -392,7 +395,7 @@
            下一次记录从干净状态开始。卡片左侧是信息，操作在右下角。 -->
       <div class="tl-archive" id="tl-archive">
         <div class="tl-archive-head">
-          <b>旧记录</b>
+          <b>本机归档</b><button type="button" class="tl-btn" data-record-history hidden>服务端历史</button>
           <span class="tl-archive-count" id="tl-archive-count">0 条</span>
           <button class="tl-btn tl-archive-clear" id="tl-archive-clear" type="button" hidden>全部删除</button>
         </div>
@@ -423,13 +426,13 @@
     <div class="vp-backdrop" id="tl-mode-backdrop" aria-hidden="true"></div>
     <div class="tl-dialog" id="tl-mode-dialog" role="dialog" aria-modal="true" aria-label="选择记录方式" aria-hidden="true" inert>
       <h3 class="tl-dialog-title">投屏记录方式</h3>
-      <p class="tl-dialog-text">选择只记录本机，还是邀请正在观看这台设备的其他客户端一起记录（对方会收到弹窗确认）。</p>
+      <p class="tl-dialog-text">可只记录本机，也可多选有观看权限的在线用户。对方确认后才会参与，记录期间可以继续邀请。</p>
       <div class="tl-dialog-actions">
         <button class="tl-choice" id="tl-mode-local" type="button">
           <i data-lucide="monitor"></i><b>仅本端记录</b><small>只记录本浏览器，不经服务端</small>
         </button>
         <button class="tl-choice" id="tl-mode-multi" type="button">
-          <i data-lucide="users"></i><b>多端记录</b><small>邀请同设备的其他观看端，停止后自动汇总到本端</small>
+          <i data-lucide="users"></i><b>多端记录</b><small>选择在线用户，实时同步诊断摘要，停止后汇总</small>
         </button>
       </div>
       <!-- 历史记录：和「投屏实时记录」面板里同一套旧记录卡片（单端/多端有标记）。
@@ -437,7 +440,7 @@
            标题仍可翻译。 -->
       <section class="tl-mode-history" id="tl-mode-history" aria-label="历史记录">
         <div class="tl-history-head">
-          <b>历史记录</b>
+          <b>本机归档</b><button type="button" class="tl-btn" data-record-history hidden>服务端历史</button>
           <span class="tl-history-count" id="tl-mode-history-count">0 条</span>
         </div>
         <ul class="tl-archive-list" id="tl-mode-history-list" data-i18n-skip>
@@ -462,11 +465,12 @@
         <button class="tl-btn tl-primary" id="tl-archive-close" type="button">关闭</button>
       </div>
     </div>
+    <dialog id="tl-server" aria-label="多端诊断记录" data-i18n-skip></dialog>
     <div class="vp-backdrop" id="tl-invite-backdrop" aria-hidden="true"></div>
     <div class="tl-dialog" id="tl-invite-dialog" role="alertdialog" aria-modal="true" aria-label="参与投屏记录" aria-hidden="true" inert>
       <h3 class="tl-dialog-title">管理员请求记录本设备</h3>
       <p class="tl-dialog-text" id="tl-invite-text">管理员发起了对这台设备的多端投屏记录。参与后本浏览器会记录画面管道事件，并在管理员停止记录时把这份记录上传给他。</p>
-      <p class="tl-dialog-note">记录只保存在浏览器内存与服务端内存中继里，不写磁盘；你可以拒绝。</p>
+      <p class="tl-dialog-note">服务端摘要仅管理员可见，最多保留 7 天。完整记录可能含控制操作元数据，不含画面。可拒绝或随时退出，已同步部分仍保留。</p>
       <div class="tl-dialog-actions tl-dialog-actions-row">
         <button class="tl-btn tl-primary" id="tl-invite-accept" type="button">参与记录</button>
         <button class="tl-btn" id="tl-invite-decline" type="button">不参与</button>

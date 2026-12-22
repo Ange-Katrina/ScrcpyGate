@@ -15,7 +15,7 @@ from typing import Any, Protocol
 
 from fastapi import FastAPI
 
-from . import security, storage
+from . import record_history, security, storage
 from . import alas_visibility
 from . import runtime_settings as rt
 from .config_defaults import DEFAULTS
@@ -163,8 +163,16 @@ async def mirror_autostop_loop() -> None:
                 error_type=type(exc).__name__,
             )
 
+    loop = asyncio.get_running_loop()
+    next_cleanup = 0
     while True:
         await asyncio.sleep(5)
+        if loop.time() >= next_cleanup:
+            next_cleanup = loop.time() + 300
+            try:
+                await asyncio.to_thread(record_history.purge)
+            except Exception as exc:
+                logging.warning("Recording cleanup failed: %s", type(exc).__name__)
         try:
             # Release expired diagnostic snapshots even with no viewers or requests.
             await asyncio.to_thread(record_registry.purge)

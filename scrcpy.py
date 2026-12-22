@@ -24,6 +24,7 @@ SERVER_FILES = {"3.1": "scrcpy-server", "5.1": "scrcpy-server-v5.1"}
 SCRCPY_SERVER_PATH = SERVER_FILES[SCRCPY_SERVER_VERSION]
 # Opt in one exact ADB target only. Never interpolate this value into a shell command.
 SCRCPY_RK_SHORT_GOP_TARGET = _read_env_str("SCRCPY_RK_SHORT_GOP_TARGET", "")
+SCRCPY_RK_FIXED_GOP_TARGET = _read_env_str("SCRCPY_RK_FIXED_GOP_TARGET", "")
 DEVICE_SERVER_PATH = "/data/local/tmp/scrcpy-server.jar"
 BASE_PORT = 6666  # Base local forward port; avoid conflict with 5555.
 SCRCPY_I_FRAME_INTERVAL = max(
@@ -492,8 +493,13 @@ class Scrcpy:
             codec_options = "i-frame-interval:float=0.5,frame-rate=30"
         elif (self.low_latency and version == "5.1" and getattr(self, "rtc", None)
               and self.stream_mode == "raw" and 1 <= self.max_fps < 60):
-            # Android encoders may use the nominal rate (upstream default 60)
-            # for both pacing and GOP length. Keep the capture ceiling intact.
+            # With a one-second GOP we observed intervals of 29, 29 and 2
+            # pictures on Rockchip AVC. The fractional hint usually gives 30.
+            # Never lift the capture ceiling or affect adaptive sessions.
+            if (SCRCPY_RK_FIXED_GOP_TARGET and getattr(self, "_adb_target", None) == SCRCPY_RK_FIXED_GOP_TARGET
+                    and self.encoder_name == "OMX.rk.video_encoder.avc" and self.max_fps == 30
+                    and self.frame_interval == 1 and getattr(self, "auto_rate", None) is None):
+                codec_options = "i-frame-interval:float=1.04"
             codec_options += f",frame-rate={int(self.max_fps)}"
         if self.bitrate_mode in _BITRATE_MODES:
             codec_options += f",bitrate-mode={_BITRATE_MODES[self.bitrate_mode]}"

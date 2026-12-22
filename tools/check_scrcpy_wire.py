@@ -75,6 +75,31 @@ class WireTests(unittest.TestCase):
                 self.assertNotIn('frame-rate=', command(**args))
                 self.assertNotIn('interval:float', command(**args))
 
+    def test_fixed_rockchip_gop_is_opt_in(self):
+        opts = dict(server_version='5.1', frame_interval=1, bitrate_mode='', low_latency=True,
+                    server_log_level='INFO', video_bit_rate=6500000, encoder_name='OMX.rk.video_encoder.avc',
+                    stream_mode='raw', max_size=1600, max_fps=30, _adb_target='test-device', auto_rate=None,
+                    rtc=SimpleNamespace(scid='00112233', jar='/tmp/test.jar'))
+
+        def command(target='test-device', short='', **overrides):
+            with patch.object(scrcpy, 'SCRCPY_RK_FIXED_GOP_TARGET', target), \
+                    patch.object(scrcpy, 'SCRCPY_RK_SHORT_GOP_TARGET', short):
+                return scrcpy.Scrcpy._build_server_command(SimpleNamespace(**(opts | overrides)))
+
+        fixed = command()
+        self.assertIn('i-frame-interval:float=1.04,frame-rate=30,', fixed)
+        self.assertEqual(fixed.count('i-frame-interval'), 1)
+        self.assertIn('max_fps=30', fixed)
+        self.assertIn('video_bit_rate=6500000', fixed)
+        self.assertIn('i-frame-interval=1,frame-rate=30,', command(target=''))
+        self.assertIn('i-frame-interval:float=0.5,', command(short='test-device'))
+        for extra in [dict(target=''), dict(target='*'), dict(target='other'), dict(rtc=None),
+                      dict(auto_rate=object()), dict(encoder_name=''), dict(encoder_name='other'),
+                      dict(frame_interval=2), dict(max_fps=24), dict(low_latency=False),
+                      dict(stream_mode='legacy'), dict(server_version='3.1')]:
+            with self.subTest(extra=extra):
+                self.assertNotIn('i-frame-interval:float=1.04', command(**extra))
+
     def test_mode_metadata_matches_receiver(self):
         opts = dict(frame_interval=1, bitrate_mode="", low_latency=True, server_log_level="INFO",
                     video_bit_rate=3500000, encoder_name="", max_size=1280, max_fps=30)

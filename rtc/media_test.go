@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"io"
 	"testing"
+	"time"
 
 	"github.com/pion/rtp"
 	"github.com/pion/rtp/codecs"
@@ -210,5 +211,89 @@ func TestPublishedFrameOwnsItsBytes(t *testing.T) {
 	second := a.push(p)
 	if second == nil || !bytes.Equal(first.Data, deltaBytes) || bytes.Equal(first.Data, second.Data) {
 		t.Fatal("the published frame aliases packet memory or the next frame")
+	}
+}
+
+func TestDirectClockStall(t *testing.T) {
+	var c directClock
+	start := time.Unix(100, 0)
+	for _, p := range []struct{ wall, pts, want int }{
+		{0, 0, 0}, {32, 33, 33}, {674, 108, 675}, {697, 179, 698}, {739, 704, 740},
+		{766, 765, 767}, {799, 798, 800}, {1800, 1799, 1801},
+	} {
+		got := c.stamp(uint32(p.pts*90), start.Add(time.Duration(p.wall)*time.Millisecond))
+		if got != uint32(p.want*90) {
+			t.Fatalf("wall=%d, pts=%d: got %d want %d", p.wall, p.pts, got, p.want*90)
+		}
+	}
+}
+
+func TestDirectClockNormalTimingAndWrap(t *testing.T) {
+	var c directClock
+	start := time.Unix(100, 0)
+	for _, ms := range []int{0, 33, 66, 99, 610, 623, 900, 5500} {
+		ts := uint32(0xfffff000) + uint32(ms*90)
+		if got := c.stamp(ts, start.Add(time.Duration(ms)*time.Millisecond)); got != ts {
+			t.Fatalf("changed %d to %d", ts, got)
+		}
+	}
+}
+
+func TestDirectClockExpiresAndBurstIsMonotonic(t *testing.T) {
+	var c directClock
+	start := time.Unix(100, 0)
+	c.stamp(0, start)
+	first := c.stamp(3000, start.Add(400*time.Millisecond))
+	next := c.stamp(6000, start.Add(400*time.Millisecond+time.Microsecond))
+	if next != first+1 {
+		t.Fatal("timestamps collapsed during catch-up")
+	}
+	// A late PTS jump outside recovery must keep its full original step.
+	got := c.stamp(6000+135000, start.Add(1600*time.Millisecond))
+	if got-next != 135000 {
+		t.Fatal("stale correction leaked across an idle period")
+	}
+}
+
+func TestDirectClockContinuousAroundStall(t *testing.T) {
+	start := time.Unix(42, 0)
+	var last uint32
+	for gap := 80; gap <= 260; gap++ {
+		var c directClock
+		c.stamp(0, start)
+		at := start.Add(time.Duration(gap) * time.Millisecond)
+		first := c.stamp(33*90, at)
+		step := c.stamp(250*90, at.Add(4*time.Millisecond)) - first
+		if gap > 80 && (step > last || last-step > 3*90) {
+			t.Fatalf("gap %d produced jump %d -> %d", gap, last, step)
+		}
+		if gap == 199 || gap == 200 {
+			t.Logf("gap %d next step %.2f ms", gap, float64(step)/90)
+		}
+		last = step
+	}
+	var c directClock
+	previous := c.stamp(90000, start)
+	for i, pts := range []uint32{90000, 50, 3050} {
+		next := c.stamp(pts, start.Add(time.Duration(i+1)*33*time.Millisecond))
+		if next-previous < 2900 || next-previous > 3100 {
+			t.Fatal("bad PTS reset", next-previous)
+		}
+		previous = next
+	}
+}
+
+func TestFramePacingDeadlines(t *testing.T) {
+	const budget = 4 * time.Millisecond
+	if burstOffset(23, 24, budget) != 0 {
+		t.Fatal("ordinary frame delayed")
+	}
+	var prev time.Duration
+	for i := range 180 {
+		at := burstOffset(i, 180, budget)
+		if at < prev || at >= budget || (i%12 == 0 && i > 0 && at == prev) {
+			t.Fatal("bad burst deadline", i, at)
+		}
+		prev = at
 	}
 }

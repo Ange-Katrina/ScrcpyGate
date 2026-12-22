@@ -32,6 +32,33 @@ class SignalingChecks(unittest.IsolatedAsyncioTestCase):
     async def send(self, kind, generation=8):
         await self.state.signal({'type': kind, 'rtc_epoch': generation, 'sdp': 'offer'}, self.client, self.session)
 
+    async def test_one_restart_requires_direct_live_current_peer(self):
+        async def restart(epoch=8):
+            await self.state.signal({"type": "rtc_offer", "restart": True, "rtc_epoch": epoch, "sdp": "again"},
+                                    self.client, self.session)
+
+        await restart()
+        self.assertIsNone(self.state.negotiation)
+        await self.send("rtc_offer")
+        await self.state.negotiation
+        await self.client.get_frame()
+        await restart()
+        await self.send("rtc_playing")
+        await restart(7)
+        self.state.turn_requested = True
+        await restart()
+        self.state.turn_requested = False
+        self.assertFalse(self.state.restarted)
+        await restart()
+        await restart()
+        await self.state.negotiation
+        self.assertEqual(self.bridge.answer.await_count, 2)
+        self.bridge.answer.assert_awaited_with("one", "again", restart=True)
+        self.assertTrue(self.client.rtc_active)
+        self.assertEqual((await self.client.get_frame()).payload,
+                         {"type": "rtc_answer", "rtc_epoch": 8, "sdp": "reply", "restart": True})
+        await self.state.release_rtc(self.client)
+
     async def test_sync_requires_answer_current_epoch_and_live_peer(self):
         self.session.request_sync_frame = Mock()
         await self.send('rtc_connected')
@@ -177,6 +204,7 @@ class SignalingChecks(unittest.IsolatedAsyncioTestCase):
             await self.state.negotiation
         self.assertIsNone(self.state.bridge)
         self.assertFalse(self.client.rtc_active)
+        self.assertEqual((await self.client.get_frame()).payload["reason"], "turn_credentials")
         self.bridge.answer.assert_not_called()
         self.session.prime_client.assert_not_called()
 
@@ -223,17 +251,60 @@ class SignalingChecks(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(headers, {"Authorization": "Bearer test-token"})
                 self.assertEqual(json, {"ttl": 14400})
                 items = [{"urls": ["stun:stun.cloudflare.com:3478"]},
-                         {"urls": [rtc_turn._UDP, rtc_turn._TLS, "turn:unrelated.invalid:3478"],
+                         {"urls": [rtc_turn._UDP, rtc_turn._TLS, rtc_turn._UDP_ALT, "turn:unrelated.invalid:3478"],
                           "username": "temporary", "credential": "example"}]
                 return Mock(json=lambda: {"iceServers": items})
             with patch.object(rtc_turn.httpx.AsyncClient, "post", new=AsyncMock(side_effect=post)) as request:
                 browser, gateway = await rtc_turn.issue_pair()
                 self.assertEqual(request.await_count, 2)
-                self.assertEqual(browser["urls"], [rtc_turn._UDP, rtc_turn._TLS])
-                self.assertEqual(gateway["urls"], [rtc_turn._UDP])
+                for leg in (browser, gateway):
+                    self.assertEqual(leg["urls"], [rtc_turn._UDP, rtc_turn._UDP_ALT, rtc_turn._TLS])
+                for url in (rtc_turn._TLS, rtc_turn._UDP_ALT):
+                    item = {"urls": [url], "username": "temporary", "credential": "example"}
+                    self.assertEqual(rtc_turn._server(item)["urls"], [url])
             with patch.object(rtc_turn.httpx.AsyncClient, "post", new=AsyncMock(side_effect=ValueError("sample"))):
                 with self.assertRaisesRegex(ConnectionError, "^TURN allocation failed$"):
                     await rtc_turn.issue_pair()
+
+    async def test_late_turn_answer_does_not_affect_a_new_generation(self):
+        sdp = "a=candidate:0 1 udp 1 192.0.2.1 52222 typ relay\r\n"
+        for fail in (True, False):
+            self.session._current_video_generation.return_value = 8
+            self.state.turn_requested = True
+            self.state.turn_server = {"urls": [rtc_turn._TLS]}
+
+            async def late_answer(*args, **kwargs):
+                self.session._current_video_generation.return_value = 9
+                if fail:
+                    raise ConnectionError()
+                return sdp
+
+            self.bridge.answer.side_effect = late_answer
+            await self.state.negotiate(self.client, self.session, sdp)
+            self.assertFalse(self.state.answered)
+            self.assertTrue(self.client.queue.empty())
+            self.assertIs(self.state.bridge, self.bridge)
+
+    async def test_turn_retry_is_per_leg_bounded_and_respects_rate_limits(self):
+        def response(status, headers=None):
+            return rtc_turn.httpx.Response(status, headers=headers, request=rtc_turn.httpx.Request("POST", "https://example.invalid"),
+                json={"iceServers": [{"username": "test", "credential": "temporary", "urls": [rtc_turn._TLS]}]})
+
+        with (
+            patch.dict(os.environ, SG_TURN_KEY_ID="sample", SG_TURN_KEY_API_TOKEN="test-token", SG_TURN_TRANSPORT="tls"),
+            patch.object(rtc_turn.httpx.AsyncClient, "post", new=AsyncMock()) as request,
+        ):
+            for error in (response(503), rtc_turn.httpx.ConnectTimeout("offline")):
+                request.reset_mock()
+                request.side_effect = [error, response(200), response(200)]
+                self.assertEqual(len(await rtc_turn.issue_pair()), 2)
+                self.assertEqual(request.await_count, 3)
+            for error in (response(401), response(429), response(503, {"Retry-After": "10"}), rtc_turn.httpx.ReadTimeout("slow")):
+                request.reset_mock()
+                request.side_effect = [error, response(200), response(200)]
+                with self.assertRaises(ConnectionError):
+                    await rtc_turn.issue_pair()
+                self.assertLessEqual(request.await_count, 2)
 
     async def test_turn_tls_only_uses_provider_tls_for_both_legs(self):
         def response(name, urls):
@@ -368,6 +439,23 @@ class SignalingChecks(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(state.bind_rtc(other, self.session, {}))
             self.assertFalse(RTCBridge.configured('test', False))
 
+    async def test_sync_events_are_routed_with_no_handshake_interference(self):
+        pipe = SignalingPipe.__new__(SignalingPipe)
+        got = asyncio.Event()
+        callback = Mock(side_effect=got.set)
+        pipe._lock, pipe._pending = threading.Lock(), {}
+        pipe._sync_handlers = {"live": (asyncio.get_running_loop(), callback)}
+        pipe.events = Mock()
+        pipe.proc = SimpleNamespace(stdout=[
+            b'{"type":"sync","stream":"retired"}',
+            b'{"type":"sync","stream":[]}',
+            b'{"type":"sync","stream":"live"}',
+        ])
+        await asyncio.to_thread(pipe._drain)
+        await asyncio.wait_for(got.wait(), 1)
+        callback.assert_called_once_with()
+        pipe.events.put.assert_called_once_with({"type": "eof"})
+
     def test_cancelled_writer_and_failed_write_leave_no_pending(self):
         pipe = SignalingPipe.__new__(SignalingPipe)
         pipe._lock, pipe._pending, pipe._closed = threading.Lock(), {}, False
@@ -404,6 +492,22 @@ class GatewayChecks(unittest.TestCase):
         self.gateway.users = 0
         self.gateway.proc.poll.return_value = None
         self.gateway.expect.return_value = {'port': 5001}
+
+    def test_sync_unsubscribes_only_the_released_capture(self):
+        self.gateway._sync_handlers = {}
+        self.gateway._lock = threading.Lock()
+        a = GatewayStream("bridge", "a" * 32)
+        b = GatewayStream("bridge", "b" * 32)
+        self.addCleanup(b.stop)
+        self.addCleanup(a.stop)
+        loop, handler = Mock(), Mock()
+        a.on_sync(loop, Mock())
+        b.on_sync(loop, handler)
+        a.stop()
+        a.on_sync(loop, Mock())
+        self.assertEqual(self.gateway._sync_handlers, {b.stream: (loop, handler)})
+        b.stop()
+        self.assertEqual(self.gateway._sync_handlers, {})
 
     def test_shared_port_and_isolated_streams(self):
         a = GatewayStream('bridge', 'a' * 32)
@@ -466,8 +570,36 @@ class GatewayChecks(unittest.TestCase):
 
 
 class StartupChecks(unittest.TestCase):
+    def test_custom_agent_paths(self):
+        with patch.dict(os.environ, SG_RTC_AGENT="/opt/rtc/phone", SG_RTC_AGENT_AMD64=""):
+            _, arm, amd = RTCBridge._helper_paths()
+            self.assertEqual(amd, arm.with_name("phone-amd64"))
+            os.environ["SG_RTC_AGENT_AMD64"] = "/opt/rtc/emulator"
+            self.assertEqual(RTCBridge._helper_paths()[2], arm.with_name("emulator"))
+
+    def test_device_abi_selects_agent_before_push(self):
+        bridge = RTCBridge(["adb", "-s", "test"], "host", __file__, os.__file__)
+        for abi, expected in ((b"arm64-v8a\n", __file__), (b"x86_64\r\n", os.__file__)):
+            with self.subTest(abi=abi), patch("app.rtc_bridge.subprocess.run") as run:
+                run.return_value.stdout = abi
+                bridge._install_agent()
+                self.assertEqual(run.call_args_list[0].args[0], bridge.adb + ["shell", "getprop", "ro.product.cpu.abi"])
+                self.assertEqual(run.call_args_list[1].args[0], bridge.adb + ["push", expected, bridge.remote])
+                self.assertEqual(run.call_count, 3)
+
+    def test_wrong_abi_or_missing_binary_never_pushes(self):
+        bridge = RTCBridge(["adb", "-s", "test"], "host", __file__)
+        for abi, stage in ((b"x86_64", "agent_binary_missing"), (b"x86", "agent_abi_unsupported"),
+                           (b"", "agent_abi_unsupported"), (b"../arm64-v8a", "agent_abi_unsupported")):
+            with self.subTest(abi=abi), patch("app.rtc_bridge.subprocess.run") as run:
+                run.return_value.stdout = abi
+                with self.assertRaises(RTCSetupError) as caught:
+                    bridge._install_agent()
+                self.assertEqual(caught.exception.stage, stage)
+                run.assert_called_once()
+
     def test_local_ice_offer_overlaps_device_install(self):
-        bridge = RTCBridge(["adb", "-s", "test"], "host", "agent")
+        bridge = RTCBridge(["adb", "-s", "test"], "host", __file__)
         host, agent, mirror = Mock(), Mock(), Mock()
         agent.expect.side_effect = lambda kind, _: {"sdp": "answer"} if kind == "answer" else {}
         gather = threading.Barrier(2, timeout=1)
@@ -478,6 +610,8 @@ class StartupChecks(unittest.TestCase):
             return {"sdp": "offer", "port": 1234}
 
         def adb_run(args, **_):
+            if args[3:5] == ["shell", "getprop"]:
+                return SimpleNamespace(stdout=b"arm64-v8a")
             if args[3] == "push":
                 gather.wait()
             else:

@@ -119,6 +119,21 @@ func newPeer(upstream bool, mux ice.UDPMux, turn *webrtc.ICEServer) (*webrtc.Pee
 }
 
 func description(ctx context.Context, pc *webrtc.PeerConnection, offer bool) (string, error) {
+	// Direct peers must finish gathering to include LAN and mapped candidates.
+	var ready chan struct{}
+	if !offer && pc.GetConfiguration().ICETransportPolicy == webrtc.ICETransportPolicyRelay {
+		signal := make(chan struct{}, 1)
+		ready = signal
+		pc.OnICECandidate(func(c *webrtc.ICECandidate) {
+			if c != nil && c.Typ == webrtc.ICECandidateTypeRelay && net.ParseIP(c.Address).To4() != nil {
+				select {
+				case signal <- struct{}{}:
+				default:
+				}
+			}
+		})
+		defer pc.OnICECandidate(nil)
+	}
 	var d webrtc.SessionDescription
 	var err error
 	if offer {
@@ -133,13 +148,23 @@ func description(ctx context.Context, pc *webrtc.PeerConnection, offer bool) (st
 	if err = pc.SetLocalDescription(d); err != nil {
 		return "", err
 	}
-	select {
-	case <-complete:
-		return pc.LocalDescription().SDP, nil
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case <-time.After(8 * time.Second):
-		return "", errors.New("ICE gathering timed out")
+	// A blocked alternate TURN port must not hold up a working relay.
+	deadline := time.After(8 * time.Second)
+	var grace <-chan time.Time
+	for {
+		select {
+		case <-complete:
+			return pc.LocalDescription().SDP, nil
+		case <-ready:
+			grace = time.After(250 * time.Millisecond)
+			ready = nil
+		case <-grace:
+			return pc.LocalDescription().SDP, nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-deadline:
+			return "", errors.New("ICE gathering timed out")
+		}
 	}
 }
 

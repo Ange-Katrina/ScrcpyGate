@@ -125,3 +125,10 @@
   .ctrl-dock .ctrl-sep { display: none; }
   .admin-avatar + .user-copy { display: none; }
 }
+
+.sg-record-request { position:fixed; right:12px; bottom:24px; z-index:10020; display:flex; align-items:center;
+  flex-wrap:wrap; gap:12px; max-width:calc(100vw - 24px); box-sizing:border-box; background:var(--c-surface,#202735);
+  color:var(--c-text-strong,#fff); padding:16px; border:1px solid var(--c-border,#566279);
+  border-radius:14px; box-shadow:0 12px 45px #0004; font-size:13px; overflow-wrap:anywhere; }
+.sg-record-request a,.sg-record-request button { color:inherit; background:transparent; cursor:pointer; border:0; padding:6px; }
+.sg-record-request a { color:#fff; background:#0969da; border-radius:7px; padding:7px 12px; }

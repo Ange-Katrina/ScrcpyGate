@@ -18,18 +18,28 @@ import (
 )
 
 type viewer struct {
-	pc     *webrtc.PeerConnection
-	cancel context.CancelFunc
-	box    *mailbox
-	live   bool // guarded by hub.mu
+	pc        *webrtc.PeerConnection
+	cancel    context.CancelFunc
+	box       *mailbox
+	live      bool // guarded by hub.mu
+	restarted bool // guarded by hub.mu
 }
 type hub struct {
-	mux       ice.UDPMux
-	mu        sync.Mutex
-	viewers   map[string]*viewer
-	config    configState
-	mirror    *mailbox
-	latestIDR *frame // only while this is the latest picture of the stream
+	mux        ice.UDPMux
+	mu         sync.Mutex
+	viewers    map[string]*viewer
+	config     configState
+	mirror     *mailbox
+	syncNeeded chan struct{}
+	latestIDR  *frame // only while this is the latest picture of the stream
+}
+
+// Signal the stream owner outside the media and RTCP read paths.
+func (h *hub) requestKey() {
+	select {
+	case h.syncNeeded <- struct{}{}:
+	default:
+	}
 }
 
 func (h *hub) close(id string) { h.release(id, nil) }
@@ -52,6 +62,10 @@ func (h *hub) publish(f *frame) {
 	h.mu.Lock()
 	h.latestIDR = nil
 	if f.Key {
+		select {
+		case <-h.syncNeeded:
+		default:
+		}
 		h.config.prepare(f.Data)
 		h.latestIDR = f
 	}
@@ -94,6 +108,7 @@ func (h *hub) offer(ctx context.Context, m message) {
 	v := &viewer{pc: pc, cancel: cancel, box: newMailbox()}
 	h.mu.Lock()
 	capability := h.config.capability()
+	v.box.onLoss = h.requestKey
 	h.viewers[m.Peer] = v
 	h.mu.Unlock()
 	go h.answer(vctx, m, v, capability)
@@ -120,8 +135,7 @@ func (h *hub) answer(vctx context.Context, m message, v *viewer, capability webr
 					for _, packet := range feedback {
 						switch packet.(type) {
 						case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
-							// RESET_VIDEO restarts capture for everybody. Only gate
-							// the requesting browser until the next natural IDR.
+							// Gate only this viewer and coalesce a sync hint for its capture.
 							v.box.needKey()
 						}
 					}
@@ -141,19 +155,13 @@ func (h *hub) answer(vctx context.Context, m message, v *viewer, capability webr
 			cancel()
 		}
 	})
-	if err == nil {
-		err = pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: m.SDP})
-	}
 	var sdp string
 	if err == nil {
-		sdp, err = description(vctx, pc, false)
+		sdp, err = h.viewerAnswer(vctx, pc, m)
 	}
 	if err != nil {
 		emit(message{Type: "error", ID: m.ID, Error: "WebRTC negotiation failed"})
 		return
-	}
-	if m.Turn == nil {
-		sdp = advertise(vctx, sdp, m, h.mux)
 	}
 	go func() {
 		defer h.release(m.Peer, v)
@@ -168,13 +176,20 @@ func (h *hub) answer(vctx context.Context, m message, v *viewer, capability webr
 			return
 		}
 		var writer packetWriter
+		var clock directClock
 		for {
 			select {
 			case f := <-v.box.queue:
 				if vctx.Err() != nil {
 					return
 				}
-				if err := writer.write(track, f); err != nil {
+				if m.Turn == nil {
+					// The mailbox frame is shared by TURN, MSE and other viewers.
+					local := *f
+					local.Timestamp = clock.stamp(f.Timestamp, time.Now())
+					f = &local
+				}
+				if err := writer.write(track, f, 4*time.Millisecond); err != nil {
 					return
 				}
 			case <-vctx.Done():
@@ -184,6 +199,43 @@ func (h *hub) answer(vctx context.Context, m message, v *viewer, capability webr
 	}()
 	emit(message{Type: "answer", ID: m.ID, Peer: m.Peer, SDP: sdp})
 	ok = true
+}
+
+func (h *hub) viewerAnswer(ctx context.Context, pc *webrtc.PeerConnection, m message) (string, error) {
+	if m.Turn == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 2500*time.Millisecond)
+		defer cancel()
+	}
+	if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: m.SDP}); err != nil {
+		return "", err
+	}
+	sdp, err := description(ctx, pc, false)
+	if err == nil && m.Turn == nil {
+		sdp = advertise(ctx, sdp, m, h.mux)
+	}
+	return sdp, err
+}
+
+// An ICE restart retains the track, RTP sequence, clock and DTLS association.
+func (h *hub) restart(ctx context.Context, m message) {
+	h.mu.Lock()
+	v := h.viewers[m.Peer]
+	if v == nil || !v.live || v.restarted || len(m.SDP) > 128*1024 || m.Turn != nil || v.pc.GetConfiguration().ICETransportPolicy == webrtc.ICETransportPolicyRelay {
+		h.mu.Unlock()
+		emit(message{Type: "error", ID: m.ID, Error: "ICE restart unavailable"})
+		return
+	}
+	v.restarted = true
+	h.mu.Unlock()
+	go func() {
+		sdp, err := h.viewerAnswer(ctx, v.pc, m)
+		if err != nil {
+			emit(message{Type: "error", ID: m.ID, Error: "ICE restart failed"})
+			return
+		}
+		emit(message{Type: "answer", ID: m.ID, Peer: m.Peer, SDP: sdp})
+	}()
 }
 
 func mirrorStream(ctx context.Context, ln net.Listener, token string, box *mailbox) {
@@ -233,7 +285,8 @@ func runBridge(ctx context.Context, cancel context.CancelFunc, mux ice.UDPMux, s
 	if err != nil {
 		return err
 	}
-	h := &hub{viewers: map[string]*viewer{}, mirror: newMailbox(), mux: mux}
+	h := &hub{viewers: map[string]*viewer{}, mirror: newMailbox(), mux: mux, syncNeeded: make(chan struct{}, 1)}
+	h.mirror.onLoss = h.requestKey
 	go func() { mirrorStream(ctx, ln, start.Token, h.mirror); cancel() }()
 	defer func() {
 		_ = ln.Close()
@@ -266,7 +319,12 @@ func runBridge(ctx context.Context, cancel context.CancelFunc, mux ice.UDPMux, s
 				cancel()
 				return
 			}
-			if f := a.push(p); f != nil {
+			wasActive, holes := a.config.active, a.Loss
+			f := a.push(p)
+			if (a.Loss != holes || (wasActive && !a.config.active)) && (f == nil || !f.Key) {
+				h.requestKey()
+			}
+			if f != nil {
 				var now time.Time
 				if trace {
 					now = time.Now()
@@ -295,6 +353,8 @@ func runBridge(ctx context.Context, cancel context.CancelFunc, mux ice.UDPMux, s
 	emit(message{Type: "ready", ID: start.ID, SDP: sdp, Port: ln.Addr().(*net.TCPAddr).Port})
 	for {
 		select {
+		case <-h.syncNeeded:
+			emit(message{Type: "sync", Stream: start.Stream})
 		case m, ok := <-in:
 			if !ok {
 				return nil
@@ -309,6 +369,8 @@ func runBridge(ctx context.Context, cancel context.CancelFunc, mux ice.UDPMux, s
 				}
 			case "offer":
 				h.offer(ctx, m)
+			case "restart":
+				h.restart(ctx, m)
 			case "close":
 				h.close(m.Peer)
 			}

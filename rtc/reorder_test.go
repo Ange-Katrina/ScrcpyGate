@@ -115,8 +115,8 @@ func TestReorderWindowFailClosed(t *testing.T) {
 				t.Fatal("partial FU")
 			}
 			if mode == "larger gap" {
-				if f := a.push(ps[3]); f != nil || a.Loss != 1 {
-					t.Fatal("gap of two was not committed")
+				if f := a.push(ps[3]); f != nil || a.Loss != 0 {
+					t.Fatal("two missing fragments should wait within the picture")
 				}
 			} else {
 				if f := a.push(ps[2]); f != nil {
@@ -150,5 +150,24 @@ func TestReorderWindowFailClosed(t *testing.T) {
 				t.Fatal("failed to recover on next complete IDR")
 			}
 		})
+	}
+}
+
+func TestMultipleReorderedFragments(t *testing.T) {
+	seq := uint16(65532)
+	var a assembler
+	for _, p := range packetizeTestAU(&seq, 1, completeKey()) {
+		a.push(p)
+	}
+	raw := append(bytes.Clone(deltaBytes), bytes.Repeat([]byte{55}, 5500)...)
+	ps := packetizeTestAU(&seq, 2, raw)
+	for i, index := range []int{4, 2, 3, 2, 0, 1} {
+		f := a.push(ps[index])
+		if i < 5 && f != nil {
+			t.Fatal("premature output")
+		}
+		if i == 5 && (f == nil || !bytes.Equal(raw, f.Data) || a.Loss != 0) {
+			t.Fatal("failed to repair reordered picture")
+		}
 	}
 }

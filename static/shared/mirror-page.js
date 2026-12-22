@@ -183,8 +183,10 @@ document.addEventListener('DOMContentLoaded',function(){
         var route=document.getElementById('mirror-video-route');
         if(!route) return '';
         route.hidden=watchState!=='playing'||!state||!(state.rtcActive||state.rawV2Transport);
-        var rtc=state&&state.rtcRoute==='smooth'?tr('WebRTC · 海外流畅'):state&&state.rtcRoute==='relay'?tr('WebRTC · 双端中转'):'WebRTC';
+        var rtc=state&&state.rtcRoute==='smooth'?tr('WebRTC · 海外流畅'):state&&state.rtcRoute==='relay'?tr('WebRTC · 双端中转'):tr('WebRTC · 直连');
         route.textContent=route.hidden?'':state.rtcActive?rtc:state.rtcFallback?tr('WebSocket · 已回退'):'WebSocket';
+        route.dataset.path=route.hidden?'':state.rtcActive?(state.rtcRoute||'direct'):state.rtcFallback?'fallback':'ws';
+        route.removeAttribute('title');
         return route.textContent;
       }
       function renderQualityMeta(){
@@ -261,13 +263,27 @@ document.addEventListener('DOMContentLoaded',function(){
         if(route) detail.unshift(route+(current&&current!=='webrtc'?' ('+current+')':''));
         if(state&&state.rtcFallback&&!state.rtcActive){
           var reason=state.rtcFallbackReason;
-          if(reason==='turn_unavailable'||reason==='turn_timeout') detail.splice(1,0,tr('中转连接不可用，已切换至兼容播放。'));
+          if(reason&&reason.indexOf('turn_')===0){
+            var turnSteps={
+              turn_credentials:tr('获取中转凭据'),turn_browser_relay:tr('浏览器获取中转地址'),
+              turn_gateway_relay:tr('网关返回中转应答'),turn_ice:tr('中转连接协商'),
+              turn_first_frame:tr('等待中转首帧')
+            };
+            var step=turnSteps[reason.replace(/_timeout$/,'')];
+            detail.splice(1,0,step?step+' · '+(/_timeout$/.test(reason)?tr('超时'):tr('失败')):
+              tr('中转连接不可用，已切换至兼容播放。'));
+          }
           if(reason==='upstream_ice_timeout') detail.splice(1,0,tr('设备到网关的 WebRTC 连接超时，请检查两端的 UDP 连通性。'));
           else if(reason==='upstream_ice') detail.splice(1,0,tr('设备到网关的 WebRTC 连接失败。'));
           else if(reason==='upstream_video') detail.splice(1,0,tr('设备已连通，但未接通 scrcpy 视频。'));
           else if(reason==='upstream_prepare') detail.splice(1,0,tr('设备端 WebRTC 启动失败，请检查运行日志。'));
         }
         if(current==='webrtc'){
+          if(state.rtcPath) detail.push('ICE · '+state.rtcPath);
+          if(Number.isFinite(m.decodeMs)) detail.push(tr('平均解码耗时')+' · '+metric(m.decodeMs,'ms',1));
+          if(m.freezeMs>0) detail.push(tr('本次采样冻结时长')+' · '+metric(m.freezeMs,'ms'));
+          if(Number.isFinite(m.jitterMs)) detail.push(tr('网络抖动')+' · '+metric(m.jitterMs,'ms'));
+          if(Number.isFinite(m.bufferMs)) detail.push(tr('平均抖动缓冲')+' · '+metric(m.bufferMs,'ms'));
           if(state.rtcRoute==='smooth') detail.push(Number.isFinite(state.rtcTargetMs)?tr('缓冲目标')+' · '+metric(state.rtcTargetMs,'ms'):tr('浏览器默认缓冲'));
           detail.push(tr('WebRTC 丢帧')+' · '+metric(m.rtcDropped));
           detail.push(tr('RTP 丢包')+' · '+metric(m.rtpPacketsLost));
@@ -277,6 +293,8 @@ document.addEventListener('DOMContentLoaded',function(){
         if(m.average) detail.push(tr('接收均值')+' ('+m.average.seconds.toFixed(1)+' s) · '+
           m.average.fps.toFixed(1)+' fps · '+rateText(m.average.mbps)+' Mbps');
         if(budgetDetail) detail.push(budgetDetail);
+        var path=document.getElementById('mirror-video-route');
+        if(path&&route) path.title=detail.join('\n');
         el.title=detail.join('\n')+encoderText;
         if(network&&!network.hidden) network.title=el.title;
         fps.title=tr(showDecoded?'实测解码帧率；静止画面会自动降低帧率，不代表卡顿':
@@ -3631,7 +3649,7 @@ document.addEventListener('DOMContentLoaded',function(){
         ['pill-viewers',['mirror-viewers-label','mirror-viewers-block']],
         ['pill-control',['mirror-control-label','ctrl-state']],
         ['mirror-alas-status-block',['mirror-alas-label','mirror-alas-dot','mirror-alas-status']],
-        ['pill-quality',['mirror-quality-label','mirror-quality-name','mirror-fps','mirror-quality-meta','mirror-video-route','mirror-uplink-warning']]
+        ['pill-quality',['mirror-quality-label','mirror-quality-name','mirror-fps','mirror-quality-meta','mirror-uplink-warning']]
       ];
       var workbenchFeatures={};
       function workbenchFeatureEnabled(id){ return !workbenchFeatures||workbenchFeatures[id]!==false; }
@@ -3716,6 +3734,8 @@ document.addEventListener('DOMContentLoaded',function(){
       var tlAuto=document.getElementById('tl-autoscroll');
       var tlUnsubscribe=null;
       var TL_KIND_LABEL={
+        record_start:'开始记录',record_response:'参与记录',video_health:'播放质量',
+        media_route:'媒体线路',turn_stage:'中转建连',rtc:'WebRTC',startup_ready:'首帧就绪',
         videoopen:'通道',videohello:'握手',videoplaying:'播放',videodrop:'中断',videofailed:'失败',
         keyframe:'关键帧',keyframe_wait:'等关键帧',gap:'跳号',rebuild:'重建',seek:'回跳',
         reset:'服务端重置',socket_close:'断线',rate:'码率',size:'尺寸',rotate:'旋转',
@@ -3759,6 +3779,39 @@ document.addEventListener('DOMContentLoaded',function(){
         });
         tlStats.innerHTML=parts.join('');
         tlRenderFloat();
+      }
+      function bindRecordFloat(box,button){
+        var drag=null, moved=false;
+        button.addEventListener('pointerdown',function(e){
+          if(drag||!e.isPrimary||e.button!==0) return;
+          var rect=box.getBoundingClientRect();
+          button.setPointerCapture(e.pointerId);
+          drag={id:e.pointerId,x:e.clientX,y:e.clientY,left:rect.left,top:rect.top};
+          moved=false;
+        });
+        button.addEventListener('pointermove',function(e){
+          if(!drag||drag.id!==e.pointerId) return;
+          var dx=e.clientX-drag.x, dy=e.clientY-drag.y;
+          if(!moved&&Math.hypot(dx,dy)<6) return;
+          moved=true;
+          box.style.setProperty('--tl-x',Math.round(drag.left+dx)+'px');
+          box.style.setProperty('--tl-y',Math.round(drag.top+dy)+'px');
+        });
+        // 快速拖动后，避免浏览器将下一次轻点当成停止惯性滚动。
+        button.addEventListener('touchmove',function(e){
+          if(drag&&moved&&e.cancelable) e.preventDefault();
+        },{passive:false});
+        function finish(e){
+          if(drag&&drag.id===e.pointerId) drag=null;
+        }
+        ['pointerup','pointercancel','lostpointercapture'].forEach(function(type){
+          button.addEventListener(type,finish);
+        });
+        button.addEventListener('click',function(e){
+          // 拖动结束可能还会合成 click，键盘激活和下一次轻点仍可打开面板。
+          if(moved&&e.detail!==0) return;
+          tlOpen();
+        });
       }
       /* 记录中悬浮窗：条数 / 警告 / 错误 / 参与端，点一下回面板。 */
       function tlRenderFloat(){
@@ -4542,10 +4595,181 @@ document.addEventListener('DOMContentLoaded',function(){
         dialog.setAttribute('inert','');
         if(backdrop) backdrop.setAttribute('aria-hidden','true');
       }
+      // The selector and server history share a modal, independent of the local archive.
+      var serverDialog=document.getElementById('tl-server');
+      var serverView=0;
+      function recNode(tag,content,cls){
+        var el=document.createElement(tag);
+        if(cls) el.className=cls;
+        if(content!=null) el.textContent=content;
+        return el;
+      }
+      function recButton(label,fn,primary){
+        var b=recNode('button',label,'tl-btn'+(primary?' tl-primary':''));
+        b.type='button'; b.addEventListener('click',fn);
+        return b;
+      }
+      function recScreen(title,note){
+        var gen=++serverView;
+        var head=recNode('div',null,'rec-row'), body=recNode('div',null,'rec-body'), foot=recNode('div',null,'rec-row');
+        head.append(recNode('strong',title),recButton('关闭',function(){serverDialog.close();}));
+        var info=recNode('p',note);
+        serverDialog.replaceChildren(head,info,body,foot);
+        if(!serverDialog.open) serverDialog.showModal();
+        body.textContent='加载中…';
+        return {body:body,foot:foot,info:info,active:function(){return gen===serverView&&serverDialog.open;},
+          fail:function(e){if(gen===serverView) info.textContent=apiErrorText(e)||'请求失败，请重试';}};
+      }
+      function recPicker(existing){
+        var api=recordApi(), current=recordState(), selectedDeviceId=current.device_id;
+        var view=recScreen(existing?'继续邀请':'多端投屏记录','勾选在线用户。正在观看的用户可直接响应，其他用户需先打开这台设备的单画面。');
+        var list=view.body;
+        var refresh=recButton('刷新列表',function(){recPicker(existing);});
+        view.foot.append(refresh);
+        api.online().then(function(result){
+          if(!view.active()) return;
+          var boxes=[], participants=(existing&&existing.participants)||[];
+          list.replaceChildren();
+          function row(name,detail,type,value,reason){
+            var label=recNode('label',null,'rec-option'), box=recNode('input');
+            box.type='checkbox'; box.disabled=!!reason;
+            var text=recNode('span');
+            text.append(recNode('b',name),recNode('small',detail));
+            label.append(box,text,recNode('small',reason||'可邀请'));
+            list.append(label);
+            if(!reason) boxes.push({box:box,type:type,value:value});
+            box.addEventListener('change',update);
+          }
+          result.viewers.forEach(function(c){
+            if(c.id===current.client_id) return;
+            var member=participants.find(function(p){return p.client_id===c.id;});
+            row(c.username,'观看中 · '+c.ip+' · '+c.id.slice(-6),'targets',c.id,
+              member&&(member.away?'暂离':RECORD_STATE_LABEL[member.state]||'已邀请'));
+          });
+          result.accounts.forEach(function(name){row(name,'在线 · 尚未观看','accounts',name);});
+          if(!list.children.length) list.textContent='暂无其他在线用户，可先开始记录，稍后补邀。';
+          var all=recButton('全选',function(){
+            var check=boxes.filter(function(x){return x.box.checked;}).length<Math.min(boxes.length,result.limit);
+            boxes.forEach(function(x,i){x.box.checked=check&&i<result.limit;}); update();
+          });
+          var go=recButton('',async function(){
+            if(selectedDeviceId!==recordState().device_id){serverDialog.close();return;}
+            var selection={targets:[],accounts:[]};
+            boxes.forEach(function(x){if(x.box.checked) selection[x.type].push(x.value);});
+            go.disabled=refresh.disabled=all.disabled=true;
+            boxes.forEach(function(x){x.box.disabled=true;});
+            var session=existing;
+            try{
+              if(!session){
+                session=await api.start(true);
+                recordMode='multi';recordStartedAt=Date.now();
+                closeRecordModeDialog();tlOpen();
+              }
+              var count=selection.targets.length+selection.accounts.length;
+              if(count){
+                selection.session=session.session;
+                var sent=await api.invite(selection);
+                showToast('已通知 '+(sent.delivered+sent.notified)+' / '+count+'，其余用户可能已离线或名额已满');
+              }else showToast('已开始多端记录，可随时邀请在线用户');
+              if(view.active()) serverDialog.close();
+              tlRenderSession();tlRenderFloat();
+            }catch(e){
+              if(session) {if(view.active()) serverDialog.close();showToast('记录仍在进行，邀请失败：'+apiErrorText(e));}
+              else {view.fail(e);refresh.disabled=false;}
+            }
+          },true);
+          function update(){
+            var n=boxes.filter(function(x){return x.box.checked;}).length;
+            go.textContent=(existing?'发送邀请':n?'开始并邀请':'先开始记录')+(n?' ('+n+')':'');
+            go.disabled=(!!existing&&!n)||n>result.limit;
+            all.textContent=n===Math.min(boxes.length,result.limit)?'取消全选':'全选';
+          }
+          view.foot.append(all,go);update();
+          all.hidden=!boxes.length;
+          view.info.textContent+=' 多端诊断事件和 IP 保存到服务器，最多 7 天。';
+        }).catch(view.fail);
+      }
+      function recDate(seconds){return new Date(seconds*1000).toLocaleString();}
+      function recSummary(s){
+        var ended=s.stopped?'已停止':s.expires*1000<Date.now()?'已到期':Date.now()-s.last*1000>30000?'同步中断':'最近同步';
+        return ended+' · '+tlArchiveDurationText(s.duration*1000)+' · '+s.seats.length+' 端 · '+
+          s.seats.reduce(function(n,p){return n+p.entries;},0)+' 条 · '+s.seats.reduce(function(n,p){return n+p.issues;},0)+' 条异常';
+      }
+      function recHistory(){
+        var v=recScreen('服务端历史','当前设备 · 最多 7 天或全站最近 100 场。仅保留诊断摘要，完整记录和原始数据请查看本机归档。');
+        v.foot.append(recButton('刷新',recHistory));
+        recordApi().history().then(function(data){
+          if(!v.active()) return;
+          v.body.replaceChildren();
+          data.sessions.forEach(function(s){
+            var item=recNode('div',null,'rec-card'), h=recNode('div',null,'rec-row');
+            h.append(recNode('b',recDate(s.started)+' · '+s.owner),recButton('查看',function(){recDetail(s.id,0);},true));
+            item.append(h,recNode('small',recSummary(s)),recNode('small',s.seats.map(function(p){return p.username+' · '+p.ip;}).join(' / ')));
+            v.body.append(item);
+          });
+          if(!data.sessions.length) v.body.textContent='暂无服务端记录';
+        }).catch(v.fail);
+      }
+      function recDetail(id,offset){
+        var v=recScreen('记录详情','读取中…'), api=recordApi();
+        v.foot.append(recButton('返回列表',recHistory));
+        api.history(id,offset).then(function(data){
+          if(!v.active())return;
+          var s=data.sessions[0];
+          if(!s){recHistory();return;}
+          v.info.textContent=recDate(s.started)+' · '+recSummary(s);
+          var names=new Map(), list=recNode('div',null,'rec-events');
+          v.body.replaceChildren();
+          s.seats.forEach(function(p,i){
+            var name=p.username+' #'+(i+1);
+            names.set(p.seat,name);
+            var state=p.status==='left'?'已退出':p.status==='finished'?'已结束':s.stopped||s.expires*1000<Date.now()||Date.now()-p.updated*1000>30000?'最后同步':p.status==='paused'?'后台':'同步中';
+            var card=recNode('div',null,'rec-card');
+            card.append(recNode('b',name+' · '+p.ip),recNode('small',state+' '+recDate(p.updated)+' · '+
+              tlArchiveDurationText(Math.floor(Math.max(0,Math.min(p.updated,s.stopped||s.expires)-p.joined))*1000)+' · '+p.entries+' 条 / '+p.issues+' 条异常'));
+            v.body.append(card);
+          });
+          var filter=recNode('input');filter.type='checkbox';
+          var label=recNode('label',null,'rec-option');label.append(filter,recNode('span','只看本页异常 · 事件时间取自各端时钟'));
+          v.body.append(label,list);
+          function draw(){
+            list.replaceChildren();
+            data.events.forEach(function(e){
+              if(filter.checked&&e.level==='info') return;
+              var row=recNode('div',null,'rec-event '+e.level);
+              row.append(recNode('b',tlTimeText(e.t)+' · '+names.get(e.seat)+' · '+tlKindLabel(e.kind)),recNode('small',tlDataText(e.data)));
+              list.append(row);
+            });
+            if(!list.children.length) list.textContent='本页没有符合条件的事件';
+          }
+          filter.onchange=draw;draw();
+          if(offset) v.foot.append(recButton('上一页',function(){recDetail(id,offset-300);}));
+          if(data.more) v.foot.append(recButton('下一页',function(){recDetail(id,offset+300);}));
+          v.foot.append(recButton('导出 JSON',async function(){
+            this.disabled=true;
+            try{
+              var entries=[];
+              for(var page=0;page<40000;page+=300){
+                var response=await api.history(id,page);
+                if(!v.active()||!response.sessions.length)return;
+                entries.push.apply(entries,response.events);
+                if(!response.more)break;
+              }
+              var link=recNode('a'), url=URL.createObjectURL(new Blob([JSON.stringify({session:s,events:entries})],{type:'application/json'}));
+              link.href=url;link.download='mirror-'+Math.floor(s.started)+'.json';link.click();
+              setTimeout(function(){URL.revokeObjectURL(url);},1000);
+            }catch(e){v.fail(e);}finally{this.disabled=false;}
+          }));
+          if(s.stopped||s.expires*1000<Date.now()) v.foot.append(recButton('删除',function(){
+            if(window.confirm('删除本场所有服务端记录？本机归档不受影响。')) api.removeHistory(id).then(recHistory).catch(v.fail);
+          }));
+        }).catch(v.fail);
+      }
       function openRecordModeDialog(){
         if(!mirrorIsAdmin()) return;
         // 打开时刷新历史记录（和面板里的旧记录同一份数据）。
         tlArchiveRender();
+        document.querySelectorAll('[data-record-history]').forEach(function(b){b.hidden=false;});
         dialogOpen(tlModeDialog,tlModeBackdrop);
         var first=document.getElementById('tl-mode-local');
         if(first) first.focus();
@@ -4557,7 +4781,7 @@ document.addEventListener('DOMContentLoaded',function(){
         var text=document.getElementById('tl-invite-text');
         if(text){
           text.textContent='管理员 '+String(invite.initiator||'')+' 发起了对这台设备的多端投屏记录。参与后本浏览器会记录画面管道事件，'
-            +'并在管理员停止记录时把这份记录上传给他（约 '+Math.round(Number(invite.ttl_seconds||900)/60)+' 分钟内有效）。';
+            +(invite.selective?'每隔几秒向服务端同步诊断摘要和 IP，停止时向管理员发送完整记录（约 ':'并在管理员停止记录时把这份记录上传给他（约 ')+Math.round(Number(invite.ttl_seconds||900)/60)+' 分钟内有效）。';
         }
         dialogOpen(tlInviteDialog,tlInviteBackdrop);
         var accept=document.getElementById('tl-invite-accept');
@@ -4583,6 +4807,7 @@ document.addEventListener('DOMContentLoaded',function(){
           tlRenderSession();
           tlRenderFloat();
         }).catch(function(error){
+          if(stateInvite&&recordState().invite===stateInvite) showRecordInvite(stateInvite);
           showToast('响应失败：'+apiErrorText(error));
         });
       }
@@ -4594,6 +4819,11 @@ document.addEventListener('DOMContentLoaded',function(){
         var mine=recordIsInitiator();
         var participant=recordIsParticipant();
         var localOnly=!!localRecord.active&&!session;
+        document.getElementById('tl-add-viewers').hidden=!(mine&&session&&session.selective&&!session.stopped);
+        var syncEl=document.getElementById('tl-sync');
+        syncEl.hidden=!(session&&session.selective&&!session.stopped);
+        if(syncEl.hidden) syncEl.textContent='';
+        document.querySelectorAll('[data-record-history]').forEach(function(b){b.hidden=!mirrorIsAdmin();});
         // 停止之后仍然保留这条会话框（显示「已停止」+ 记录方式入口），
         // 否则关掉面板就再也找不到「重新选择记录方式」了。
         if(!session&&!localOnly&&recordMode===null){
@@ -4758,11 +4988,13 @@ document.addEventListener('DOMContentLoaded',function(){
         var session=recordSession();
         if(!api||typeof api.respond!=='function'||!session) return;
         api.respond(session.session,false,recordInviteClientId()).then(function(){
-          showToast('已退出这次多端记录');
+          tlArchiveAndClearLive('participant','left');
+          recordMode=null;lastInviteDetail=null;
+          showToast('已退出，之前同步的诊断记录会保留');
           tlRenderSession();
           tlRenderFloat();
         }).catch(function(error){
-          showToast('退出失败：'+apiErrorText(error));
+          showToast('本端已暂停，请重试退出：'+apiErrorText(error));
         });
       }
       function tlBundleCopy(){
@@ -4844,23 +5076,15 @@ document.addEventListener('DOMContentLoaded',function(){
           tlOpen();
           showToast('仅记录本端；需要多端协同时可在面板里重新选择记录方式');
         });
-        var multiBtn=document.getElementById('tl-mode-multi');
-        if(multiBtn) multiBtn.addEventListener('click',function(){
-          var api=recordApi();
-          closeRecordModeDialog();
-          recordMode='multi';
-          if(!api||typeof api.start!=='function'){ tlOpen(); return; }
-          api.start().then(function(session){
-            tlOpen();
-            recordStartedAt=Date.now();
-            var invited=session&&session.participants?session.participants.length:0;
-            showToast(invited?('已邀请 '+invited+' 个观看端参与记录'):'当前没有其他观看端，仅记录本端');
-            tlRenderSession();
-            tlRenderFloat();
-          }).catch(function(error){
-            tlOpen();
-            showToast('发起多端记录失败：'+apiErrorText(error));
-          });
+        document.getElementById('tl-mode-multi').addEventListener('click',function(){recPicker(null);});
+        document.getElementById('tl-add-viewers').addEventListener('click',function(){recPicker(recordSession());});
+        document.querySelectorAll('[data-record-history]').forEach(function(b){
+          b.hidden=!mirrorIsAdmin(); b.addEventListener('click',recHistory);
+        });
+        document.addEventListener('scrcpygate:record-sync',function(e){
+          var el=document.getElementById('tl-sync'), d=e.detail;
+          el.textContent=(d.failed?'同步失败，等待重试':'服务器已保存 '+d.saved+' 条')+
+            (d.pending?' · 待传 '+d.pending:'')+(d.lost?' · 未同步 '+d.lost:'');
         });
         var modeCancel=document.getElementById('tl-mode-cancel');
         if(modeCancel) modeCancel.addEventListener('click',closeRecordModeDialog);
@@ -4877,9 +5101,10 @@ document.addEventListener('DOMContentLoaded',function(){
         // 副端退出参与
         var leaveBtn=document.getElementById('tl-leave');
         if(leaveBtn) leaveBtn.addEventListener('click',tlLeaveRecord);
-        // 悬浮窗：点主体回面板，点停止直接停。
+        // 只在主体上处理拖动，停止按钮独立响应。
+        var floatBox=document.getElementById('tl-float');
         var floatMain=document.getElementById('tl-float-main');
-        if(floatMain) floatMain.addEventListener('click',function(){ tlOpen(); });
+        if(floatBox&&floatMain) bindRecordFloat(floatBox,floatMain);
         var floatStop=document.getElementById('tl-float-stop');
         if(floatStop) floatStop.addEventListener('click',tlStopRecord);
         // 参与邀请
@@ -4936,7 +5161,7 @@ document.addEventListener('DOMContentLoaded',function(){
         // 适配器派发的多端记录事件
         document.addEventListener('scrcpygate:record-invite',function(e){ showRecordInvite(e.detail); });
         // Sidebar access stays admin-only. Invited viewers retain their session indicator.
-        document.addEventListener('scrcpygate:record-responded',function(){ tlRenderSession(); });
+        document.addEventListener('scrcpygate:record-responded',function(){ lastInviteDetail=null;tlRenderSession(); });
         document.addEventListener('scrcpygate:record-started',function(){ tlRenderSession(); });
         document.addEventListener('scrcpygate:record-participants',function(){ tlRenderSession(); });
         document.addEventListener('scrcpygate:record-bundle',function(e){

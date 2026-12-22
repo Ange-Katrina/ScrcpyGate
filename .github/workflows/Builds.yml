@@ -130,6 +130,7 @@ jobs:
           docker run --rm -i --entrypoint sh scrcpygate-ci:${{ matrix.arch }} -ec '
             test -x /app/bin/sg-bridge
             test -x /app/bin/sg-android
+            test -x /app/bin/sg-android-amd64
             test -s /app/licenses/rtc/Go
             timeout 20 python -
           ' <<'PY'

@@ -1,6 +1,6 @@
 # ScrcpyGate 可选 WebRTC 视频通道
 
-设备默认不启用 WebRTC。适用于 Android ARM64 设备和 raw 模式。开启 WebRTC 的设备在新投屏会话中使用 scrcpy 5.1，其他设备使用普通投屏设置的版本。设备和浏览器均需通过 UDP 到达网关。
+设备默认不启用 WebRTC。此功能支持 Android ARM64 和 x86_64 设备的 raw 模式。开启 WebRTC 的设备在新投屏会话中使用 scrcpy 5.1，其他设备使用普通投屏设置的版本。设备和浏览器均需通过 UDP 到达网关。
 
 ## 实现
 
@@ -12,7 +12,13 @@
 
 带同步帧标记的 5.1 扩展服务端支持在 WebRTC 连通、兼容流恢复缺少完整参考帧，或接收端停滞且网关仍有新画面时请求同步帧。请求按采集会话合并，间隔至少 500 毫秒。换代后撤销，视频不等待。编码器可能忽略请求，静止时仍需要下一次编码输出。低延迟提示开启时，WebRTC 使用配置的帧率上限作为低于 60 FPS 的编码标称值，并尝试只对当前采集线程设置 Android 显示优先级。系统拒绝时保留原优先级。
 
-设备和网关都校验参数集和帧依赖。单路积压或解码端请求关键帧时只让该路等待下一个可独立解码的 IDR，保留正常观看端。设备到网关的上行遇到同一帧的相邻 RTP 包颠倒时最多暂存一个包，包括帧首两个 FU-A 分片颠倒、后续分片先到的情况。只有同一时间戳的缺失包在 8 ms 内补齐才按原序校验并立即分发；正常顺序不查时钟、不等待，不建定时器或跨帧播放队列。更大缺口、超时和确实丢包仍需等新的完整 IDR。不会用旧关键帧拼接不连续的 P 帧。极静态画面可能保持原播放器。
+设备和网关都校验参数集和帧依赖。单路积压或解码端请求关键帧时只让该路等待下一个可独立解码的 IDR，保留正常观看端。网关收到 PLI、FIR、队列溢出或上行参考帧损坏时，将同步帧请求发给所属采集会话，沿用 500 ms 限频。设备到网关的上行最多暂存同一帧内提前到达的 4 个 RTP 分片，支持帧首 FU-A 乱序。只有同一时间戳的缺失包在 8 ms 内补齐才按原序校验并立即分发；正常顺序不查时钟、不等待，不建定时器或跨帧播放队列。更大缺口、超时和确实丢包仍需等新的完整 IDR。不会用旧关键帧拼接不连续的 P 帧。极静态画面可能保持原播放器。
+
+直连按到达间隔与源时间戳差值连续修正 RTP 时间，限制补偿量并保留正常回绕。大于 24 包的画面每 12 包按发送进度分批，设备端和网关分别以 2 ms、4 ms 为帧内调度预算。系统调度可能导致实际耗时超出预算。每个观看端仍只有一个待发帧位，不增加直连播放缓冲。
+
+直连浏览器收到可用的 IPv4 或 mDNS 主机候选后最多再收集 100 ms，收集总上限 900 ms。播放中断连 450 ms 后，同一观看端仅尝试一次 ICE 重协商，保留原视频轨。4.5 秒内未恢复则回退到 WebSocket。中转模式不使用直连重协商，也不切换为直连。
+
+自动网络档优先读取观看端最近的 WebRTC 收包、丢包、候选对往返时间、抖动和 NACK 增量。重复、过期或空采样不提供新的调速依据。共享模式下，只有一端持续异常且另有至少两端媒体健康时暂停升码，其他观看端的画质仍受总预算和服务端队列限制。控制者优先策略与旧客户端的探针兼容逻辑保留。
 
 ## 使用已发布的 WebRTC 镜像
 
@@ -46,7 +52,7 @@
 默认走原有的局域网或公网直连。海外用户可以在「投屏偏好 → 观看线路」里选择「双端中转」或「海外流畅」。偏好保存在当前浏览器，下次连接生效。单画面 WebRTC 才会申请中转，Android 到网关、手机控制和其他观看端沿用原路径。
 
 1. 在 [Cloudflare Realtime TURN](https://developers.cloudflare.com/realtime/turn/generate-credentials/) 创建 TURN Key。将 Key ID 和该密钥的 API Token 分别写入服务器部署目录的私有 `.env` 文件，变量名为 `SG_TURN_KEY_ID` 和 `SG_TURN_KEY_API_TOKEN`。不要上传该文件，也不要把服务端密钥填进网页、公网地址或 `SG_RTC_ICE_JSON`。
-2. 使用包含此版前端、Python 与 Go 网关的同一镜像，在维护窗口重新创建容器以加载环境。保留 WAF、HTTPS、WebSocket 和 UDP 5001。网关需要通过 HTTPS 443 访问 `rtc.live.cloudflare.com`。默认值 `SG_TURN_TRANSPORT=auto` 沿用网关出站连接 `turn.cloudflare.com` 的 UDP 3478，观看端也可尝试 TLS 443。海外 UDP 不稳定时可在部署目录的 `.env` 设置 `SG_TURN_TRANSPORT=tls`，选用中转的观看端和网关都只向该 TURN 域名发起 TLS 443 出站连接。无需新增入站映射。此选项不改变直连、设备上行和播放器缓冲。Cloudflare 未返回 TLS 地址时，该次中转协商失败并保留兼容播放。
+2. 使用包含此版前端、Python 与 Go 网关的同一镜像，在维护窗口重新创建容器以加载环境。保留 WAF、HTTPS、WebSocket 和 UDP 5001。网关需要通过 HTTPS 443 访问 `rtc.live.cloudflare.com`。默认值 `SG_TURN_TRANSPORT=auto` 让网关与浏览器各自并行收集 `turn.cloudflare.com` 的 UDP 3478、UDP 443 和 TLS 443 中转候选，仅使用[官方接口](https://developers.cloudflare.com/realtime/turn/generate-credentials/)实际返回的地址。两端有可用 IPv4 中转候选后最多再收集 250 毫秒，若提前完成则立即发送。ICE 决定可用路径，不保证选中最低延迟节点。海外 UDP 不稳定时可在部署目录的 `.env` 设置 `SG_TURN_TRANSPORT=tls`，选用中转的观看端和网关都只向该 TURN 域名发起 TLS 443 出站连接。无需新增入站映射。此选项不改变直连、设备上行和播放器缓冲。Cloudflare 未返回 TLS 地址时，该次中转协商失败并保留兼容播放。
 3. 页面和视频 WebSocket 均使用现有可信代理规则识别客户端地址。只向识别为公网地址的观看端提供选项。若反代传来的是内网地址，请检查 WAF 是否正确追加来源地址并仅信任实际代理。局域网、来源未知或未配置密钥时不启用此功能。通过公网出口回流的内网客户端可能被识别为公网，默认仍走直连。
 4. 两端分别申请 4 小时临时凭据。中转要求浏览器及网关均只协商 relay 候选。观看端可在 Chrome 的 `chrome://webrtc-internals` 核对选中候选对的两端类型。中转未就绪时保留兼容画面，失败后回退 WebSocket。长时间观看请留意凭据有效期，目前没有无缝续期。
 
@@ -72,23 +78,25 @@
 使用 Go 1.25 或更高版本。从项目根目录运行：
 
 ~~~sh
-sh rtc/build.sh         # 按本机架构构建 Linux 网关 + Android ARM64 helper
+sh rtc/build.sh         # 按本机架构构建 Linux 网关 + 两种 Android helper
 sh rtc/build.sh arm64   # 从其他电脑给 Linux ARM64（如 AM60）交叉编译
 (cd rtc && go test -mod=readonly ./... && go vet -mod=readonly ./...)
 python -m unittest tools.check_rtc tools.check_multiview tools.check_scrcpy_wire tools.check_viewer_policy
 node --test tools/check_rtc_viewer.js tools/check_video_startup.js
 ~~~
 
-输出 `build/rtc/sg-bridge`、`build/rtc/sg-android`，不安装软件或接触 Android。普通 Linux 服务若不用 Compose，将 `SG_RTC_BRIDGE` 和 `SG_RTC_AGENT` 分别指向这两个文件。二进制相同源码但编译架构不同，不要交换。
+网关 `build/rtc/sg-bridge` 按服务器架构构建。每种镜像都包含 ARM64 的 `sg-android` 和 x86_64 的 `sg-android-amd64`。网关在建立设备上行时通过 ADB 读取 `ro.product.cpu.abi`，根据 `arm64-v8a` 或 `x86_64` 选择程序。同一上行的多个观看端共用一次检测。未识别的 ABI 或缺少对应文件时回退到普通投屏。
+
+自定义部署可指定网关 `SG_RTC_BRIDGE`、ARM64 程序 `SG_RTC_AGENT` 和 x86_64 程序 `SG_RTC_AGENT_AMD64`。最后一项默认在 ARM64 文件路径后追加 `-amd64`。使用挂载目录时请重新构建并一并挂载两个设备程序。
 
 ### 独立局域网试跑（Linux Docker）
 
-在 AM60 等实际 Linux Docker 宿主机上，从此分支源码构建。需要 Docker Compose 2.24+、Python 3 和 iproute2；不要从另一个 Docker context 或远程客户端代跑。准备一台未被生产服务使用、已开启调试的 ARM64 Android 设备。用网关的内网 IPv4 和测试设备的实际 ADB 连接地址填写 `.env.rtc-lab`：
+在 AM60 等实际 Linux Docker 宿主机上，从此分支源码构建。需要 Docker Compose 2.24+、Python 3 和 iproute2；不要从另一个 Docker context 或远程客户端代跑。准备一台未被生产服务使用、已开启调试的 ARM64 或 x86_64 Android 设备。用网关的内网 IPv4 和测试设备的实际 ADB 连接地址填写 `.env.rtc-lab`：
 
 ~~~sh
 cp rtc/env.lan.example .env.rtc-lab
 # 编辑 .env.rtc-lab：SG_RTC_LAB_TARGET=设备IP:端口，SG_RTC_LAB_LAN_IP=网关LAN地址
-sh rtc/build.sh                # AM60 会得到 arm64 网关及 arm64 设备 helper
+sh rtc/build.sh                # AM60 会得到 arm64 网关及两种设备 helper
 python3 rtc/check_lab.py        # 只读；不启动 Docker 容器、不连设备
 rtc_lab() {
     docker compose --project-name scrcpygate-rtc-lab --env-file .env.rtc-lab \
@@ -112,6 +120,8 @@ rtc_lab exec -T scrcpygate python -m app.cli initial-password
 
 Rockchip 可按需将 SCRCPY_RK_SHORT_GOP_TARGET 设为同一目标。需探测到 OMX.rk.video_encoder.avc、30 FPS、关键帧间隔 1 秒、raw 和 5.1 才请求短关键帧。更频繁的关键帧可能增加带宽或降低相同码率下的细节。启用此项且使用设备端 RTC 时，30 fps 档对采集端使用 31 fps 截止值，给源时间戳波动留出余量。名义编码帧率保持 30，实际输出可能略超 30。严格要求 30 fps 时请不要启用该可选项。
 
+固定档关键帧间隔校正（实验，默认关闭）。可将 `SCRCPY_RK_FIXED_GOP_TARGET` 设为一台设备的完整 ADB 地址，留空关闭。仅在 WebRTC 5.1、raw、低延迟提示开启、固定网络档、30 FPS、关键帧间隔 1 秒且探测选中 `OMX.rk.video_encoder.avc` 时，向编码器请求 1.04 秒的间隔。上述短 GOP 选项优先。此设置保留标称帧率、采集上限、目标码率、原有发包节奏与播放缓冲。实测周期性紧邻关键帧减少，仍可能因同步帧请求提前输出。设备固件和负载会影响出帧及恢复时间，未证实能减少长卡顿，建议只在测试设备验证。
+
 自动网络档在启动时就套用单人可用上行预算。升档前检查最近两个测量窗口的输出是否低于有效预算的 85%，首个窗口用量低于一半时可提前恢复。只记录字节计数，不缓存视频。预算是目标，设备硬编码器可能超出请求值。
 
 未配置 ICE 服务器时，设备上行允许通过已验证的对端反射地址立即提名。若直连握手超时，释放原连接并复用已经上传的设备助手重新协商一次。两次 ICE 等待分别为 1.5 秒和 2.5 秒，进程启动及信令处理另计。配置 ICE 服务器时保留原来的单次协商策略。需要重新构建网关和设备端两个程序。
@@ -122,11 +132,11 @@ SG_RTC_TRACE_GAPS=1 可临时记录本地完整帧间隔至少 90 ms、写入至
 
 参考 [Pion 广播示例](https://github.com/pion/webrtc/tree/v4.2.30/examples/broadcast)、[Pion H.264 封包实现](https://github.com/pion/rtp/blob/v1.10.6/codecs/h264_packet.go) 和 [scrcpy 5.1 Streamer](https://github.com/Genymobile/scrcpy/blob/v5.1/server/src/main/java/com/genymobile/scrcpy/device/Streamer.java)。协议栈使用 Pion，设备接入、帧依赖校验、分发、信令和播放器生命周期由本项目实现。
 
-### 复现相邻分片乱序与设备 A/B
+### 复现帧内分片乱序与设备 A/B
 
-运行 `cd rtc && go test -mod=readonly -v -run 'TestAdjacentReorder|TestLeadingReorderCannotSplicePictures|TestMissingFragmentStillWaitsForFreshIDR|TestReorderWindowFailClosed'`。回归输入固定为 90 帧，每 30 帧一个 IDR，每组颠倒一个 P 帧的相邻 RTP 分片；还单独覆盖有序输入、确实丢包以及过期乱序。只处理上行同一帧的相邻 RTP 包颠倒，不会修复编码器空档、跨帧乱序或浏览器下行丢包。
+运行 `cd rtc && go test -mod=readonly -v -run 'TestAdjacentReorder|TestLeadingReorderCannotSplicePictures|TestMissingFragmentStillWaitsForFreshIDR|TestReorderWindowFailClosed|TestMultipleReorderedFragments'`。回归输入固定为 90 帧，每 30 帧一个 IDR，每组颠倒一个 P 帧的相邻 RTP 分片；还单独覆盖有序输入、确实丢包以及过期乱序。只处理上行同一帧内的有限乱序，不会修复编码器空档、跨帧乱序或浏览器下行丢包。
 
-实机对照：用独立测试服务，先用原版，再替换为基于本补丁重建的网关 `sg-bridge`（设备端和浏览器不需改动）。在同一设备、同一画质/网络和相同观看人数下重复播放同一段持续运动画面；不要用静止桌面的低帧率判卡顿。确认浏览器实际显示 WebRTC，记录卡住的次数和持续时间。临时打开 `SG_RTC_TRACE_GAPS=1`，按匹配的 RTP 时间戳对照 source 和 hub 的 gap/holes：若空档在 source 已经出现，应另查采集或编码；若只有浏览器卡，检查下行和解码。完成后关闭诊断。不要对公网开放 ADB。
+实机对照：用独立测试服务，先用原版，再同步替换对应版本的设备助手、网关、Python 和浏览器代码。在同一设备、同一画质/网络和相同观看人数下重复播放同一段持续运动画面；不要用静止桌面的低帧率判卡顿。确认浏览器实际显示 WebRTC，记录卡住的次数和持续时间。临时打开 `SG_RTC_TRACE_GAPS=1`，按匹配的 RTP 时间戳对照 source 和 hub 的 gap/holes：若空档在 source 已经出现，应另查采集或编码；若只有浏览器卡，检查下行和解码。完成后关闭诊断。不要对公网开放 ADB。
 
 
 网关有序 24 KiB P 帧分片组装的本地分配基准：`cd rtc && go test -run '^$' -bench BenchmarkGatewayOrderedDelta24KiB -benchmem -cpu=1`。该指标只覆盖组装，不是整机 FPS 或端到端延迟。

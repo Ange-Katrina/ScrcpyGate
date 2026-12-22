@@ -157,6 +157,40 @@ test('TURN signaling stays out of the raw and regular recording, even for stale 
   assert.doesNotMatch(JSON.stringify([f.exportJson(),f.videoRecordRaw.entries()]),/ephemeral-example|example-secret/);
 });
 
+test('TURN phase durations use the local clock and reject stale or unrecognized reasons', async()=>{
+  const f=fixture(), socket=await f.open();
+  const viewer=f.rtc();
+  viewer.opts.turnStage('credentials');
+  f.advance(125);
+  viewer.opts.turnStage('browser_relay');
+  const records=f.entries().filter(x=>x.kind==='turn_stage');
+  assert.equal(records.at(-1).data.elapsed_ms-records[0].data.elapsed_ms,125);
+  socket.recv({type:'rtc_fallback',rtc_epoch:2,reason:'turn_gateway_relay'});
+  assert.equal(f.exportJson().media_route.rtc_fallback_reason,null);
+  socket.recv({type:'rtc_fallback',rtc_epoch:1,reason:'private-reason'});
+  assert.equal(f.exportJson().media_route.rtc_fallback_reason,'server_fallback');
+  viewer.opts.turnStage('first_frame');
+  assert.equal(f.entries().filter(x=>x.kind==='turn_stage').length,2);
+});
+
+test('playback health records interval freezes, recovery and clears ICE on fallback',async()=>{
+  const f=fixture();
+  await f.open(); f.display();
+  const rate=freezeCount=>f.rtc().opts.rate(3,25,{freezeCount, totalFreezesDuration:freezeCount*.6, framesDecoded:40, totalDecodeTime:.12, jitter:.012, jitterBufferDelay:2,
+    jitterBufferEmittedCount:30,packetsReceived:100,packetsLost:0},false,
+    {previous:{freezeCount:0,totalFreezesDuration:0,framesDecoded:20,totalDecodeTime:.04,jitterBufferDelay:1,jitterBufferEmittedCount:10,packetsReceived:0,packetsLost:0},
+      intervalMs:1000,rttSeconds:.04,localType:'host',remoteType:'srflx'});
+  rate(0);rate(1);rate(1);rate(0);
+  const rows=f.exportJson().entries.filter(x=>x.kind==='video_health');
+  assert.deepEqual(Array.from(rows,x=>x.level),['info','warn','info']);
+  const m=rows[1].data;
+  assert.deepEqual([m.issue,m.jitterMs,m.bufferMs,m.rttMs,m.ice_path],['freeze',12,50,40,'host/srflx']);
+  assert.deepEqual([m.freezeMs,m.decodeMs],[600,4]);
+  assert.ok(f.videoRecord.text().includes('host/srflx'));
+  f.rtc().fallback('decoder_stall');
+  assert.equal(f.exportJson().media_route.ice_path,undefined);
+});
+
 test('video loss uses interval counters and the selected media RTT',async()=>{
   const f=fixture();
   let sample;
@@ -691,4 +725,41 @@ test('legacy receipt fields cannot relabel scope or break text; an explicit fres
   const old=f.mirrorRecord.bundleJson({device_id:'A',session:id});
   assert.match(JSON.stringify(old),/old-record-local|valid-raw-marker/);
   assert.doesNotMatch(JSON.stringify(old),/fresh-local-only/);
+});
+
+test('selective recording drains all pending batches in order without raw fields', async () => {
+  const session={session:'sync',initiator:'tester',initiator_client_id:'client-a',
+    participants:[],selective:true,remaining_seconds:600};
+  const batches=[];
+  const f=fixture({request:async (path,{body}={})=>{
+    if(path.endsWith('/record/start')) return {ok:true,session,resume_token:'x'.repeat(43)};
+    if(path.endsWith('/record/stop')) return {ok:true,session:{...session,stopped:true}};
+    if(path.endsWith('/record/checkpoint')) batches.push(body);
+    return path.endsWith('/start')?{ok:true,viewer_token:'local'}:{ok:true};
+  }});
+  await f.open({supportsRTC:false});
+  await f.mirrorRecord.start(true);
+  for(let i=0;i<77;i++) f.videoRecord.push('fixture','info','private',{rttMs:i,sdp:'private'});
+  await f.mirrorRecord.stop();
+  await new Promise(resolve=>setImmediate(resolve));
+  const samples=batches.flatMap(b=>b.entries).filter(e=>e.kind==='fixture');
+  assert.deepEqual(samples.map(e=>e.data.rttMs),Array.from({length:77},(_,i)=>i));
+  assert.ok(batches.every(b=>b.entries.length<=32));
+  assert.equal(batches.at(-1).status,'finished');
+  assert.doesNotMatch(JSON.stringify(samples),/private/);
+});
+
+test('a current visible RTC statistics interval is acknowledged at most once', async () => {
+  const f = fixture(), v = await f.open(); f.display();
+  const rate = () => f.rtc().opts.rate(1, 24, {packetsReceived:195,packetsLost:7,jitter:0.032,nackCount:7}, true,
+    {previous:{packetsReceived:100,packetsLost:2,nackCount:4},intervalMs:1000,fresh:true,rttSeconds:0.142});
+  function probe() {
+    v.recv({type:'rate_probe',token:'probe'});
+    return JSON.parse(v.out.at(-1)).media;
+  }
+  rate(); assert.deepEqual(probe(), {received:95,lost:5,rttMs:142,jitterMs:32,nack:3});
+  assert.equal(probe(), null);
+  rate(); f.advance(1501); assert.equal(probe(), null);
+  rate(); f.document.hidden = true; assert.equal(probe(), null);
+  f.document.hidden = false; assert.equal(probe(), null);
 });

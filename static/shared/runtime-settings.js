@@ -23,7 +23,7 @@
   function turnLabel(value) {
     if (value === 'off') return text('关闭', 'Off');
     if (value === 'tls') return text('仅 TLS 443', 'TLS 443 only');
-    return text('自动（优先 UDP）', 'Auto (prefer UDP)');
+    return text('自动（UDP 3478 / 443、TLS 443）', 'Auto (UDP 3478 / 443, TLS 443)');
   }
   function display(value) {
     return typeof value === 'boolean' ? (value ? text('开启', 'On') : text('关闭', 'Off')) : String(value);

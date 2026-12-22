@@ -30,6 +30,7 @@ class SignalingPipe:
         self._trace = os.getenv("SG_RTC_TRACE_GAPS") == "1"
         self._lock = threading.Lock()
         self._pending: dict[str, Future] = {}
+        self._sync_handlers = {}
         self.users = 0
         self._closed = False
         self._reader = threading.Thread(target=self._drain, name="rtc-signaling", daemon=True)
@@ -43,6 +44,20 @@ class SignalingPipe:
                 except (ValueError, UnicodeError):
                     continue
                 if not isinstance(event, dict):
+                    continue
+                if event.get("type") == "sync":
+                    stream = event.get("stream")
+                    if not isinstance(stream, str):
+                        continue
+                    with self._lock:
+                        handler = self._sync_handlers.get(stream)
+                    if handler is not None:
+                        loop, callback = handler
+                        try:
+                            loop.call_soon_threadsafe(callback)
+                        except RuntimeError:
+                            if not loop.is_closed():
+                                raise
                     continue
                 if event.get("type") == "gap":
                     # Keep diagnostics out of the startup handshake and its queue.
@@ -161,11 +176,18 @@ class GatewayStream:
     def discard(self, request_id):
         self.gateway.discard(request_id)
 
+    def on_sync(self, loop, callback):
+        with self.gateway._lock:
+            if not self._released:
+                self.gateway._sync_handlers[self.stream] = (loop, callback)
+
     def stop(self):
         with self._lock:
             if self._released:
                 return
             self._released = True
+            with self.gateway._lock:
+                self.gateway._sync_handlers.pop(self.stream, None)
             self.discard(self.request)
             try:
                 self.gateway.send({"type": "stop", "stream": self.stream})
@@ -203,12 +225,14 @@ class RTCBridge:
 
     @staticmethod
     def _helper_paths():
+        arm = os.environ.get("SG_RTC_AGENT") or "bin/sg-android"
         return (Path(os.environ.get("SG_RTC_BRIDGE") or "bin/sg-bridge"),
-                Path(os.environ.get("SG_RTC_AGENT") or "bin/sg-android"))
+                Path(arm), Path(os.environ.get("SG_RTC_AGENT_AMD64") or arm + "-amd64"))
 
     @classmethod
     def helpers_available(cls):
-        return all(path.is_file() for path in cls._helper_paths())
+        host, *agents = cls._helper_paths()
+        return host.is_file() and any(path.is_file() for path in agents)
 
     @classmethod
     def configured(cls, target, override=None):
@@ -218,14 +242,15 @@ class RTCBridge:
     def select(cls, adb_path, target, version, mode, *, override=None):
         if version != "5.1" or mode != "raw" or not cls.allowed(target, override):
             return None
-        host, agent = cls._helper_paths()
-        if not host.is_file() or not agent.is_file():
+        host, arm, amd = cls._helper_paths()
+        if not host.is_file() or not (arm.is_file() or amd.is_file()):
             log.warning("RTC_HELPER_UNAVAILABLE using standard transport")
             return None
-        return cls([adb_path, "-s", target], host.resolve(), agent.resolve())
+        return cls([adb_path, "-s", target], host.resolve(), arm.resolve(), amd.resolve())
 
-    def __init__(self, adb, host, agent):
-        self.adb, self.host_path, self.agent_path = adb, host, agent
+    def __init__(self, adb, host, agent, amd64_agent=None):
+        self.adb, self.host_path = adb, host
+        self.agents = {"arm64-v8a": agent, "x86_64": amd64_agent}
         self.scid = f"{1 + secrets.randbelow(0x7ffffffe):08x}"
         self.remote = "/data/local/tmp/sg-rtc-" + self.scid
         self.jar = self.remote + ".jar"
@@ -242,7 +267,17 @@ class RTCBridge:
             raise RTCSetupError(stage) from exc
 
     def _install_agent(self):
-        self._stage("agent_push", subprocess.run, self.adb + ["push", str(self.agent_path), self.remote],
+        # Query the target once per upstream, in parallel with ICE gathering.
+        result = self._stage("agent_abi", subprocess.run,
+                             self.adb + ["shell", "getprop", "ro.product.cpu.abi"],
+                             capture_output=True, check=True, timeout=3)
+        abi = result.stdout.decode("ascii", errors="replace").strip()
+        if abi not in self.agents:
+            raise RTCSetupError("agent_abi_unsupported")
+        agent = self.agents[abi]
+        if not agent or not Path(agent).is_file():
+            raise RTCSetupError("agent_binary_missing")
+        self._stage("agent_push", subprocess.run, self.adb + ["push", str(agent), self.remote],
                     capture_output=True, check=True, timeout=20)
         self._stage("agent_permissions", subprocess.run, self.adb + ["shell", "chmod", "700", self.remote],
                     capture_output=True, check=True, timeout=5)
@@ -297,18 +332,21 @@ class RTCBridge:
         self.agent.expect("connected", 10)
         return self.video
 
-    async def answer(self, peer, sdp, *, turn=None):
+    async def answer(self, peer, sdp, *, turn=None, restart=False):
         if not isinstance(sdp, str) or not 0 < len(sdp) <= 128 * 1024 or self._stopped.is_set():
             raise ValueError("invalid offer")
         waiter = Future()
         route = {"turn": turn} if turn else rt.rtc_addresses()
-        msg = {"type": "offer", "id": secrets.token_hex(12), "peer": peer, "sdp": sdp, **route}
+        msg = {"type": "restart" if restart else "offer", "id": secrets.token_hex(12),
+               "peer": peer, "sdp": sdp, **route}
         host = self.host
         if host is None:
             raise ConnectionError("RTC stream closed")
         try:
-            await asyncio.to_thread(host.send, msg, waiter)
-            reply = await asyncio.wait_for(asyncio.wrap_future(waiter), timeout=9)
+            # Leave time for ICE/DTLS and the first IDR inside the browser deadline.
+            async with asyncio.timeout(9 if turn else 3):
+                await asyncio.to_thread(host.send, msg, waiter)
+                reply = await asyncio.wrap_future(waiter)
         finally:
             if not waiter.done() or waiter.cancelled():
                 waiter.cancel()

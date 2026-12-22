@@ -57,7 +57,8 @@ class RtcLanPreflightChecks(unittest.TestCase):
         (self.root / ".env.rtc-lab").touch()
         self.helpers = self.root / "build" / "rtc"
         self.helpers.mkdir(parents=True)
-        for name, machine in (("sg-bridge", check_lab.BRIDGE_MACHINES[platform.machine().lower()]), ("sg-android", 183)):
+        for name, machine in (("sg-bridge", check_lab.BRIDGE_MACHINES[platform.machine().lower()]),
+                              ("sg-android", 183), ("sg-android-amd64", 62)):
             path = self.helpers / name
             path.write_bytes(fake_elf(machine))
             path.chmod(0o755)

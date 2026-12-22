@@ -22,6 +22,9 @@ class Feedback:
     received: float | None = None  # Matching ACKs establish feedback support.
     bad: int = 0
     drops: int = 0
+    media_reported: bool = False
+    media_at: float | None = None
+    media_floor: int | None = None
 
     def enqueue(self, token, now):
         self.token = token
@@ -40,6 +43,30 @@ class Feedback:
             self.dispatching = False
             self.sent = now
 
+    def media_congested(self, media):
+        # Only accept short, disjoint browser counter intervals. A consistently
+        # high relay RTT is normal for some routes. Look for a rising delay
+        # together with retransmissions, loss or jitter.
+        if not isinstance(media, dict):
+            return None
+        received, lost = media.get("received"), media.get("lost")
+        if not all(type(v) is int and 0 <= v <= 1_000_000 for v in (received, lost)):
+            return None
+        if received + lost == 0:
+            return None
+        rtt = media.get("rttMs")
+        rising = False
+        if type(rtt) is int and 0 < rtt <= 60000:
+            self.media_floor = min(self.media_floor or rtt, rtt)
+            rising = rtt > self.media_floor + 100
+        jitter, nack = media.get("jitterMs"), media.get("nack")
+        jittery = type(jitter) is int and 30 <= jitter <= 60000
+        retries = type(nack) is int and 3 <= nack <= 100000
+        loss = lost / (received + lost)
+        return (lost >= 3 and loss > .025 or
+                (lost >= 2 and loss >= .01 and (rising or jittery or retries)) or
+                (rising and (jittery or retries)))
+
     def ack(self, msg, now, rtc):
         if (not self.token or msg.get("token") != self.token
                 or (self.sent is None and not self.dispatching)):
@@ -47,6 +74,24 @@ class Feedback:
         self.token = ""
         self.dispatching = False
         self.received = now
+        using_media = rtc and "media" in msg
+        if using_media != self.media_reported:
+            self.bad = 0
+            self.baseline = float("inf")
+            self.media_reported = using_media
+        if using_media:
+            congested = self.media_congested(msg["media"])
+            if congested is None:
+                # A duplicate poll or idle image carries no new evidence.
+                if self.media_at is None or now - self.media_at >= 2.5:
+                    self.bad = 0
+                return
+            if self.media_at is None or now - self.media_at >= 2.5:
+                self.bad = 0
+            self.media_at = now
+            self.bad = min(3, self.bad + 1) if congested else 0
+            return
+        self.media_at = self.media_floor = None
         congested = rtc and msg.get("loss") is True
         # An ACK can race the ASGI send's return. Accept its support/loss
         # evidence, but don't train RTT on local enqueue or send wait time.
@@ -193,20 +238,30 @@ class AutoRate:
         bad = measured_cut
         known_feedback = healthy_feedback = False
         timed_out = 0
+        weak_media = healthy_media = 0
         for c in clients:
             sample = self.samples.setdefault(c.id, Feedback(drops=c.drops))
             sent_age = now - sample.sent if sample.token and sample.sent is not None else 0
             supports_feedback = sample.received is not None
             fresh = supports_feedback and now - sample.received < 2.5
-            missed = supports_feedback and sent_age > 1.5
+            # A healthy WAF probe says nothing about UDP. With a media-aware
+            # viewer, missing or idle windows are neither losses nor headroom.
+            using_media = c.rtc_active and sample.media_reported
+            media_fresh = using_media and sample.media_at is not None and now - sample.media_at < 2.5
+            missed = supports_feedback and sent_age > 1.5 and not using_media
             queued = c.drops > sample.drops or c.queue.full()
             # Keep server-side drops/queue pressure and the fanout budget global.
             # Controller-first scopes only network feedback, not these safeguards.
             bad |= queued
             if controller is None or c.id == controller:
-                bad |= fresh and sample.bad >= 2
+                if media_fresh:
+                    weak_media += sample.bad >= 2
+                    healthy_media += sample.bad == 0
+                elif not using_media:
+                    bad |= fresh and sample.bad >= 2
                 known_feedback |= supports_feedback
-                healthy_feedback |= fresh and not missed and not sample.bad and not queued
+                trusted = media_fresh if using_media else fresh
+                healthy_feedback |= trusted and not missed and not sample.bad and not queued
                 timed_out += missed
             sample.drops = c.drops
             # Only dispatched probes can time out as network evidence.
@@ -221,12 +276,17 @@ class AutoRate:
         # A viewer that never acknowledged may be using older software.
         # A single proven timeout is also inconclusive when another path is
         # independently healthy, but a lone viewer or shared timeouts count.
+        # One distant spectator cannot drive the common encoder down while
+        # two other current media paths are healthy. Hold recovery meanwhile.
+        bad |= weak_media >= 2 or (weak_media == 1 and healthy_media < 2)
         bad |= timed_out > 1 or (timed_out == 1 and not healthy_feedback)
         # Recover after at least one completed byte sample, even for legacy
         # viewers. Absence of a measurement is not evidence of headroom.
         healthy = self.measured_bps is not None and not over_budget and (healthy_feedback or not known_feedback)
         # A single quiet scene must not undo a reduction. Require headroom
         # for the next step across two complete output measurements.
+        if weak_media:
+            healthy = False
         if healthy and self._recent_rates:
             projected = max(self._recent_rates) * count
             healthy = projected <= self.budget * 0.85 and (

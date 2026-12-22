@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the Linux gateway and Android ARM64 helper. Never deploy or contact ADB.
+# Build the Linux gateway and both Android helpers independently of host CPU.
 set -eu
 
 usage() { printf 'Usage: %s [amd64|arm64]\n' "$0" >&2; exit 2; }
@@ -29,7 +29,7 @@ out=$root/build/rtc
 mkdir -p "$out"
 stage=$(mktemp -d "$out/.build-XXXXXX")
 cleanup() {
-    rm -f -- "$stage/sg-bridge" "$stage/sg-android"
+    rm -f -- "$stage/sg-bridge" "$stage/sg-android" "$stage/sg-android-amd64"
     rmdir -- "$stage"
 }
 trap cleanup EXIT
@@ -37,8 +37,11 @@ trap 'exit 1' HUP INT TERM
 
 "$go_bin" mod verify
 CGO_ENABLED=0 GOOS=linux GOARCH=$arch "$go_bin" build -mod=readonly -trimpath -o "$stage/sg-bridge" .
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 "$go_bin" build -mod=readonly -trimpath -ldflags='-s -w' -o "$stage/sg-android" .
-chmod 0755 "$stage/sg-bridge" "$stage/sg-android"
-mv -f "$stage/sg-bridge" "$out/sg-bridge"
-mv -f "$stage/sg-android" "$out/sg-android"
-printf 'Built Linux/%s sg-bridge and Android ARM64 sg-android in %s\n' "$arch" "$out"
+for cpu in arm64 amd64; do
+    name=sg-android
+    if [ "$cpu" = amd64 ]; then name=sg-android-amd64; fi
+    CGO_ENABLED=0 GOOS=linux GOARCH=$cpu "$go_bin" build -mod=readonly -trimpath -ldflags='-s -w' -o "$stage/$name" .
+done
+chmod 0755 "$stage"/sg-*
+mv -f "$stage"/sg-* "$out/"
+printf 'Built Linux/%s gateway and Android ARM64 + x86_64 helpers in %s\n' "$arch" "$out"

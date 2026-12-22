@@ -10,6 +10,7 @@ import httpx
 from . import geo_access, runtime_settings, security
 
 _UDP = "turn:turn.cloudflare.com:3478?transport=udp"
+_UDP_ALT = "turn:turn.cloudflare.com:443?transport=udp"
 _TLS = "turns:turn.cloudflare.com:443?transport=tcp"
 _API = "https://rtc.live.cloudflare.com/v1/turn/keys/{}/credentials/generate-ice-servers"
 
@@ -33,8 +34,8 @@ def available(request) -> bool:
                 and geo_access.classify_ip(security.client_ip(request))[0] == "public")
 
 
-def _server(items, browser, *, tls_only=False):
-    required = _TLS if tls_only else _UDP
+def _server(items, *, tls_only=False):
+    allowed = (_TLS,) if tls_only else (_UDP, _UDP_ALT, _TLS)
     if isinstance(items, dict):
         items = [items]
     for item in items if isinstance(items, list) else ():
@@ -43,13 +44,13 @@ def _server(items, browser, *, tls_only=False):
         urls = item.get("urls")
         if isinstance(urls, str):
             urls = [urls]
-        if not isinstance(urls, list) or required not in urls:
+        if not isinstance(urls, list):
             continue
         if not all(isinstance(item.get(k), str) and 0 < len(item[k]) <= 2048 for k in ("username", "credential")):
             continue
-        selected = [required]
-        if browser and not tls_only and _TLS in urls:
-            selected.append(_TLS)
+        selected = [url for url in allowed if url in urls]
+        if not selected:
+            continue
         return {"urls": selected,
                 "username": item["username"], "credential": item["credential"]}
     raise ValueError("TURN allocation unavailable")
@@ -64,18 +65,29 @@ async def issue_pair():
     if transport not in ("auto", "tls"):
         raise ValueError("Invalid TURN transport")
     async with httpx.AsyncClient(timeout=4, trust_env=False, follow_redirects=False) as client:
-        async def issue(browser):
-            response = await client.post(_API.format(key_id), headers={"Authorization": "Bearer " + token},
+        async def issue():
+            # Retry only the affected leg, within the original pair deadline.
+            # A read timeout may mean the POST already issued credentials.
+            async def request():
+                return await client.post(_API.format(key_id), headers={"Authorization": "Bearer " + token},
                                          json={"ttl": 14400})
+
+            try:
+                response = await request()
+            except (httpx.ConnectTimeout, httpx.ConnectError):
+                response = None
+            if response is None or (response.status_code in (502, 503, 504) and "retry-after" not in response.headers):
+                await asyncio.sleep(0.2)
+                response = await request()
             response.raise_for_status()
             body = response.json()
-            return _server(body.get("iceServers") if isinstance(body, dict) else None, browser,
+            return _server(body.get("iceServers") if isinstance(body, dict) else None,
                            tls_only=transport == "tls")
 
         try:
             async with asyncio.timeout(6), asyncio.TaskGroup() as group:
-                browser = group.create_task(issue(True))
-                gateway = group.create_task(issue(False))
+                browser = group.create_task(issue())
+                gateway = group.create_task(issue())
         except (ExceptionGroup, TimeoutError):
             # Do not surface an HTTP exception, URL, credentials or response body.
             raise ConnectionError("TURN allocation failed") from None

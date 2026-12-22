@@ -1,11 +1,11 @@
-"""多观看端「投屏记录」协同（服务端只做内存中继，不落盘）。
+"""多观看端「投屏记录」协同。
 
 管理员在工作台点「投屏记录」时可选
   - 单端记录：只记录本浏览器（既有行为，纯本地，不经服务端）；
   - 多端记录：邀请**同一台设备**的其他观看端一起记录，其他端弹窗确认后，
     管理员停止记录后，各参与端上传自己的记录。发起端在短暂的收件窗口内拉取并确认，
     即使视频 WebSocket 满了或重连，也不会把尚未收到的记录当成已送达。
-    服务端不写磁盘、不落库。
+    完整上传仅在内存短时中继。勾选邀请模式另存限期诊断摘要，详见 record_history。
 
 设计要点：
   - 会话与参与者状态都在内存里（TTL 由 MIRROR_RECORD_TTL_SECONDS 控制），
@@ -133,6 +133,8 @@ class RecordSession:
     initiator_browser_id: str = field(repr=False)
     receive_token: str = field(repr=False)
     initiator_resume_waiter: RecordResumeWaiter | None = field(default=None, repr=False)
+    selective: bool = False
+    pending_users: set[str] = field(default_factory=set, repr=False)
     pending_bytes: int = 0
     participants: dict[str, RecordParticipant] = field(default_factory=dict)
     stopped: bool = False
@@ -147,6 +149,8 @@ class RecordSession:
             # 哪个观看端发起的：前端据此区分「主端（可停止）」与「副端（只能参与/退出）」。
             # 同一个管理员账号在多台设备上同时打开页面时，这个字段是唯一的判据。
             "initiator_client_id": self.initiator_client_id,
+            "selective": self.selective,
+            "remaining_seconds": max(1, int(self.expires_at - time.time())),
             "created_at": int(self.created_at),
             "expires_at": int(self.expires_at),
             "stopped": self.stopped,
@@ -229,7 +233,7 @@ class MirrorRecordRegistry:
     @classmethod
     def _room_for_invite_locked(cls, record: RecordSession, clients: dict[str, Any]) -> tuple[bool, list[str]]:
         """Free leftover abandoned invitations on admission pressure."""
-        occupied = sum(
+        occupied = len(record.pending_users) + sum(
             p.state in (STATE_INVITED, STATE_ACCEPTED) or (p.upload is not None and p.upload.snapshot is not None)
             for p in record.participants.values()
         )
@@ -251,7 +255,7 @@ class MirrorRecordRegistry:
         # A decline does not occupy an active seat. Preserve a bounded public
         # history; the live connection separately remembers its own decision.
         declined = sorted(
-            (p for p in record.participants.values() if p.state == STATE_DECLINED and p.upload is None),
+            (p for p in record.participants.values() if p.state in (STATE_DECLINED, STATE_LEFT) and p.upload is None),
             key=lambda p: p.responded_at,
         )
         removed = [p.client_id for p in declined[:-RECORD_MAX_PARTICIPANTS]]
@@ -381,8 +385,81 @@ class MirrorRecordRegistry:
 
     # ---- 对外操作 ----
 
+    def online(self, device_id):
+        return [c for c in list(self._clients_locked(device_id).values())
+                if not getattr(c, "grid_view", False) and not getattr(c, "terminated", False)]
+
+    def invite(self, device_id, sid, owner, username, actor_session, targets, accounts):
+        with self._lock:
+            now = time.time()
+            record = self._find_for_device_locked(device_id, now)
+            clients = self._clients_locked(device_id)
+            if not record or record.id != sid or not record.selective:
+                return {"error": "record_session_missing"}
+            if (record.initiator_client_id != owner or username != record.initiator_username
+                    or record.initiator_scope != self._login_scope(clients.get(owner), actor_session)):
+                return {"error": "record_not_initiator"}
+            live = {c.id: c for c in self.online(device_id)}
+            delivered = []
+            for cid in dict.fromkeys(targets):
+                client = live.get(cid)
+                if (not client or cid == owner or cid in record.participants
+                        or getattr(client, "declined_record_session", "") == sid):
+                    continue
+                room, removed = self._room_for_invite_locked(record, clients)
+                if not room:
+                    break
+                if client.queue.full() or not self._push_notice(client, {
+                    "type": "record_invite", "session": sid, "client_id": cid, "initiator": username,
+                    "expires_at": int(record.expires_at), "ttl_seconds": int(record.expires_at - now),
+                    "selective": True,
+                }):
+                    continue
+                participant = RecordParticipant(cid, client.username, browser_id=self._browser_id(client))
+                record.participants[cid] = participant
+                delivered.append(cid)
+                self._update_initiator_roster_locked(record, clients, participant.public(), removed)
+            occupied = sum(p.state in (STATE_ACCEPTED, STATE_INVITED) for p in record.participants.values())
+            pending = []
+            for account in dict.fromkeys(accounts):
+                if occupied + len(record.pending_users) >= RECORD_MAX_PARTICIPANTS:
+                    break
+                if account not in record.pending_users and account not in {c.username for c in live.values()}:
+                    record.pending_users.add(account)
+                    pending.append(account)
+            return {"session": record.public(), "delivered": len(delivered), "pending": pending}
+
+    def release_pending(self, sid, accounts):
+        with self._lock:
+            record = self._sessions.get(sid)
+            if record:
+                record.pending_users.difference_update(accounts)
+
+    def checkpoint(self, device_id, sid, cid, username, actor_session):
+        with self._lock:
+            now = time.time()
+            self._purge_locked(now)
+            record = self._sessions.get(sid)
+            client = self._clients_locked(device_id).get(cid)
+            scope = self._login_scope(client, actor_session)
+            if (not record or not record.selective or record.device_id != device_id or not scope
+                    or client.username != username or (record.stopped and now >= record.upload_deadline)):
+                return None
+            if cid == record.initiator_client_id and record.initiator_scope == scope and username == record.initiator_username:
+                seat = "owner"
+            else:
+                p = record.participants.get(cid)
+                if (not p or p.username != username or p.state not in (STATE_ACCEPTED, STATE_UPLOADED)
+                        or p.login_scope != scope or p.away):
+                    return None
+                seat = p.participant_id or cid
+            return {"id": sid, "seat": seat, "username": username, "device": device_id,
+                    "owner": record.initiator_username, "started": record.created_at,
+                    "expires": record.created_at + RECORD_TTL_SECONDS, "stopped": record.stopped_at}
+
     def start(
         self, device_id: str, initiator_client_id: str, initiator_username: str, *, actor_session: str,
+        selective: bool = False,
     ) -> dict[str, Any]:
         now = time.time()
         normalized_client = str(initiator_client_id or "").strip()
@@ -410,6 +487,7 @@ class MirrorRecordRegistry:
                 expires_at=now + RECORD_TTL_SECONDS,
                 initiator_scope=scope,
                 initiator_browser_id=self._browser_id(initiator),
+                selective=selective,
                 receive_token=secrets.token_urlsafe(32),
             )
             # 宫格观看端不参与投屏记录（用户要求）：宫格一路多端，混进单画面的时间线
@@ -417,7 +495,7 @@ class MirrorRecordRegistry:
             others = [
                 client
                 for cid, client in clients.items()
-                if (cid != normalized_client and not getattr(client, "grid_view", False)
+                if (not selective and cid != normalized_client and not getattr(client, "grid_view", False)
                     and not getattr(client, "terminated", False))
             ]
             others.sort(key=lambda item: str(getattr(item, "connected_at", 0)))
@@ -494,13 +572,14 @@ class MirrorRecordRegistry:
             if record.stopped:
                 return {"ok": False, "error": "record_already_stopped"}
             removed = []
-            if accept and participant.state == STATE_DECLINED:
+            if accept and participant.state in (STATE_DECLINED, STATE_LEFT):
                 has_room, removed = self._room_for_invite_locked(record, clients)
                 if not has_room:
                     if removed:
                         self._update_initiator_roster_locked(record, clients, None, removed)
                     return {"ok": False, "error": "record_participants_full"}
-            participant.state = STATE_ACCEPTED if accept else STATE_DECLINED
+            leaving = record.selective and participant.state in (STATE_ACCEPTED, STATE_LEFT)
+            participant.state = STATE_ACCEPTED if accept else (STATE_LEFT if leaving else STATE_DECLINED)
             participant.resume_token = (participant.resume_token or secrets.token_urlsafe(32)) if accept else ""
             participant.login_scope = scope if accept else b""
             if not accept:
@@ -511,6 +590,7 @@ class MirrorRecordRegistry:
             resume_token = participant.resume_token
             participant.responded_at = now
             state = participant.public()
+            roster = record.public() if accept else None
             if not accept:
                 removed = self._trim_declines_locked(record)
             self._update_initiator_roster_locked(
@@ -522,7 +602,8 @@ class MirrorRecordRegistry:
             username,
             accept,
         )
-        return {"ok": True, "participant": state, **({"resume_token": resume_token} if resume_token else {})}
+        return {"ok": True, "participant": state, "selective": record.selective,
+                **({"session": roster, "resume_token": resume_token} if resume_token else {})}
 
     def stop(self, session_id: str, username: str, *, device_id: str, actor_session: str) -> dict[str, Any]:
         now = time.time()
@@ -828,7 +909,9 @@ class MirrorRecordRegistry:
                 }
             elif record is not None:
                 participant = record.participants.get(normalized)
-                if participant is None and getattr(target, "declined_record_session", "") != record.id:
+                if (participant is None and (not record.selective or username in record.pending_users)
+                        and getattr(target, "declined_record_session", "") != record.id):
+                    record.pending_users.discard(username)
                     has_room, removed = self._room_for_invite_locked(record, clients)
                     if has_room:
                         participant = RecordParticipant(
@@ -846,6 +929,8 @@ class MirrorRecordRegistry:
                 if participant is not None:
                     # 重新接入 = 结束暂离（关闭过投屏/切走过页面都算）。
                     participant.away = False
+                    if participant.state in (STATE_DECLINED, STATE_LEFT):
+                        return {"ok": True, "role": "none", "delivered": False}
                     if participant.responded_at <= 0:
                         role = "invited"
                         payload = {
@@ -853,7 +938,8 @@ class MirrorRecordRegistry:
                             "session": record.id,
                             "initiator": record.initiator_username,
                             "expires_at": int(record.expires_at),
-                            "ttl_seconds": int(RECORD_TTL_SECONDS),
+                            "selective": record.selective,
+                            "ttl_seconds": max(0, int(record.expires_at - now)),
                             "client_id": normalized,
                         }
                     else:

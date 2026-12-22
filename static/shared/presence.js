@@ -89,7 +89,20 @@
       if (socket !== next) return;
       var message;
       try { message = JSON.parse(event.data); } catch (error) { return; }
-      if (message && message.type === 'control_lock') {
+      if (message && message.type === 'record_request' && message.device_id) {
+        var d=global.document, old=d.getElementById('sg-record-request');
+        if(old) old.remove();
+        var box=d.createElement('aside'), link=d.createElement('a'), dismiss=d.createElement('button');
+        box.id=box.className='sg-record-request';
+        box.setAttribute('role','status');
+        box.textContent='管理员 '+String(message.initiator)+' 邀请你参加投屏测试。请打开单画面观看，再确认是否参与。';
+        link.href='/mirror?device='+encodeURIComponent(message.device_id);
+        link.target='_blank';link.rel='noopener';link.textContent='打开设备';
+        dismiss.type='button';dismiss.textContent='关闭';
+        link.onclick=dismiss.onclick=function(){box.remove();};
+        box.append(link,dismiss);d.body.append(box);
+        global.setTimeout(function(){box.remove();},Math.min(900000,Math.max(0,message.expires_at*1000-Date.now())));
+      } else if (message && message.type === 'control_lock') {
         global.document.dispatchEvent(new CustomEvent('scrcpygate:control-lock-changed', { detail: message }));
       } else if (message && message.type === 'mirror_status' && message.device_id) {
         // Reuse the authorized presence socket so static video and queued

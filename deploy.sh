@@ -2685,6 +2685,14 @@ probe_candidate_registry() {
 
 run_docker_pull() {
   PULL_IMAGE=$1
+  # Keep native per-layer progress in an interactive update. Silent background
+  # checks and CI retain the bounded, quiet pull path.
+  if [ "${2:-}" = progress ] && [ -t 1 ] && [ "${TERM:-}" != dumb ]; then
+    if command -v timeout >/dev/null 2>&1; then
+      timeout "$SCRCPYGATE_IMAGE_PULL_TIMEOUT_SECONDS" docker pull "$PULL_IMAGE"
+      return $?
+    fi
+  fi
   if command -v timeout >/dev/null 2>&1; then
     # GNU/coreutils timeout already forwards termination to the foreground
     # Docker client, so retaining this synchronous path avoids an extra shell
@@ -2968,12 +2976,12 @@ compose_up_checked() {
 
 wait_for_health() {
   health_url_for_settings
-  printf '等待健康检查 / Waiting for health check'
+  printf '  等待服务就绪（最长 %s 秒）' "$SCRCPYGATE_HEALTH_TIMEOUT"
   started_at=$(date +%s)
   healthy=false
   while :; do
     if http_health_ok; then
-      printf ' %sok%s\n' "$C_GREEN" "$C_RESET"
+      printf '  %s就绪%s  ·  %s 秒\n' "$C_GREEN" "$C_RESET" "$(( $(date +%s) - started_at ))"
       healthy=true
       break
     fi
@@ -2988,8 +2996,12 @@ wait_for_health() {
     now=$(date +%s)
     elapsed=$((now - started_at))
     [ "$elapsed" -lt "$SCRCPYGATE_HEALTH_TIMEOUT" ] || break
+    if [ -t 1 ]; then
+      printf '\r  等待服务就绪  %s / %s 秒  ' "$elapsed" "$SCRCPYGATE_HEALTH_TIMEOUT"
+    elif [ "$elapsed" -gt 0 ] && [ $((elapsed % 10)) -eq 0 ]; then
+      printf '\n  等待服务就绪  %s / %s 秒' "$elapsed" "$SCRCPYGATE_HEALTH_TIMEOUT"
+    fi
     sleep 1
-    printf '.'
   done
   if [ "$healthy" != true ]; then
     printf ' %stimeout%s\n' "$C_RED" "$C_RESET"
@@ -3567,9 +3579,93 @@ EOF
   done
 }
 
-# 更新到已发布的 GHCR 镜像：只换镜像，不动源码、不动数据。
-# 失败时保留 .env 与数据，自动回滚到更新前的镜像；任何路径都不会退回源码构建。
+update_step() {
+  printf '\n%s[%s/5] %s%s  %s%s%s\n' "$C_CYAN" "$1" \
+    "$(printf '%.*s%.*s' "$1" '#####' "$((5 - $1))" '-----')" "$C_RESET" "$C_BOLD" "$2" "$C_RESET"
+}
+
+update_image_label() {
+  label=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$1" 2>/dev/null || true)
+  case "$label" in ''|*[!a-zA-Z0-9._/+:-]*) label="未标记" ;; esac
+  printf '%s  ·  %s' "$label" "$(printf '%s' "${1#sha256:}" | cut -c1-12)"
+}
+
+update_udp_plan() {
+  up_migrate=false
+  up_recreate=false
+  up_udp=""
+  case "$DEPLOY_NETWORK_MODE" in
+    ws) panel_line "视频传输" "仅 WebSocket，无 UDP 发布"; return 0 ;;
+    host) panel_line "视频传输" "宿主网络，无 Docker 端口映射"; return 0 ;;
+  esac
+  # The image declares its default media port even if the operator remaps it.
+  exposed=$(docker image inspect --format '{{range $port, $_ := .Config.ExposedPorts}}{{println $port}}{{end}}' "$up_target_id") || die "无法读取目标镜像端口"
+  if ! printf '%s\n' "$exposed" | grep -qx '5001/udp'; then
+    panel_line "端口策略" "镜像未声明共享 UDP，保留原配置"
+    return 0
+  fi
+  if ! tr -d '\r' <compose.yaml | grep -Fxq '      - "${SG_RTC_UDP_BIND:-0.0.0.0}:${SG_RTC_UDP_PORT:-5001}:${SG_RTC_UDP_PORT:-5001}/udp"'; then
+    # Only patch byte-identical stock TCP-only templates. Custom port rules,
+    # extra services, symlinks and user overrides must survive untouched.
+    sum=""
+    if [ ! -L compose.yaml ] && command -v sha256sum >/dev/null 2>&1; then
+      sum=$(tr -d '\r' <compose.yaml | sha256sum | awk '{print $1}')
+    fi
+    case "$sum" in
+      59f29fbdc53c8b5ef93f78e471d4b6a51f29c9b616459c971f07505d0b83ccd4|\
+      a7722538b4bcaf176fb5480adfae3edaa8d0483b0dd2bf984aee3b91fa695b26|\
+      b23eccaba24137ca239cac9f1d7226a62297edda3ca78c37660ab664a3117662|\
+      229b538668bd16bb96496c21dce643342e702164fd866485ea47617275cbb9f1)
+        up_migrate=true ;;
+      *) warn_msg "保留自定义 Compose，请自行核对 WebRTC 的 UDP 映射"; return 0 ;;
+    esac
+  fi
+  up_udp=${SG_RTC_UDP_PORT:-$(dotenv_value SG_RTC_UDP_PORT)}
+  up_udp=${up_udp:-5001}
+  up_bind=${SG_RTC_UDP_BIND:-$(dotenv_value SG_RTC_UDP_BIND)}
+  up_bind=${up_bind:-0.0.0.0}
+  valid_ipv4 "$up_bind" || die "SG_RTC_UDP_BIND 必须是 IPv4 地址"
+  case "$up_udp" in 0*|*[!0-9]*|??????*) die "SG_RTC_UDP_PORT 请输入 1–65535" ;; esac
+  [ "$up_udp" -le 65535 ] || die "SG_RTC_UDP_PORT 超出范围"
+  if [ "$up_migrate" = true ]; then
+    up_recreate=true
+    warn_msg "旧版 Compose 将新增 UDP $up_bind:$up_udp，重建时投屏会短暂断开"
+  elif ! docker port scrcpygate "$up_udp/udp" 2>/dev/null | grep -Fxq "$up_bind:$up_udp"; then
+    up_recreate=true
+    panel_line "WebRTC" "需同步 UDP $up_bind:$up_udp"
+  else
+    panel_line "WebRTC" "UDP $up_bind:$up_udp 已发布"
+  fi
+}
+
+install_udp_mapping() {
+  candidate=$(mktemp ./compose.update.XXXXXX) || return 1
+  if cp -p compose.yaml "$candidate" && awk '
+    { print }
+    /WEB_SCRCPY_PORT:-5000.*:5000"/ {
+      print "      - \"${SG_RTC_UDP_BIND:-0.0.0.0}:${SG_RTC_UDP_PORT:-5001}:${SG_RTC_UDP_PORT:-5001}/udp\""
+      ports++
+    }
+    /WEB_SCRCPY_INTERNAL_PORT: 5000/ {
+      print "      SG_RTC_UDP_PORT: ${SG_RTC_UDP_PORT:-5001}"
+      envs++
+    }
+    END { if (ports != 1 || envs != 1) exit 1 }
+  ' "$up_compose_backup" >"$candidate" &&
+    compose -f "$candidate" config --quiet &&
+    cmp -s compose.yaml "$up_compose_backup" &&
+    mv "$candidate" compose.yaml; then
+    return 0
+  fi
+  rm -f "$candidate"
+  return 1
+}
+
+# 更新到已发布的 GHCR 镜像，按需迁移旧版共享媒体端口。
 update_service() {
+  up_started=$(date +%s)
+  panel_top "ScrcpyGate  /  服务更新"
+  update_step 1 "检查运行环境"
   prepare_readonly_deployment
   compose_command_available || die "镜像更新需要 Docker Compose plugin >=2.24.0（可选 env_file）"
   detect_scrcpygate_instance
@@ -3586,7 +3682,6 @@ update_service() {
   WEB_SCRCPY_DATA_HOST=${EXISTING_SCRCPYGATE_DATA_SOURCE:?missing verified data mount}
   export WEB_SCRCPY_DATA_HOST
   prepare_data_directory
-  up_current_ref=$EXISTING_SCRCPYGATE_IMAGE
   up_current_id=$(docker inspect --format '{{.Image}}' scrcpygate) || die "无法读取当前镜像 ID"
   [ -n "$up_current_id" ] || die "当前镜像 ID 为空"
   up_target_ref=${UPDATE_IMAGE:-}
@@ -3594,22 +3689,34 @@ update_service() {
   case "$up_target_ref" in
     ''|*[!a-zA-Z0-9._/@:-]*) die "无效的镜像引用 / invalid image reference" ;;
   esac
-  # Pin the actual container image before pulling a mutable tag.
   up_stamp="$(date -u +%Y%m%d-%H%M%S)-$$"
   up_rollback_ref="scrcpygate:rollback-$up_stamp"
-  docker image tag "$up_current_id" "$up_rollback_ref" || die "无法保留回滚镜像"
-  panel_top "更新到已发布镜像"
-  panel_line "当前镜像" "$(safe_display "$up_current_ref")"
-  panel_line "目标镜像" "$(safe_display "$up_target_ref")"
-  log "正在拉取目标镜像；不会退回源码构建"
-  run_docker_pull "$up_target_ref" || die "拉取失败；当前服务与配置保持原状"
+  panel_line "当前版本" "$(update_image_label "$up_current_id")"
+  panel_line "当前镜像" "$EXISTING_SCRCPYGATE_IMAGE"
+  panel_line "网络模式" "$DEPLOY_NETWORK_MODE  ·  TCP $WEB_SCRCPY_BIND:$WEB_SCRCPY_PORT"
+  panel_line "数据目录" "$DATA_DIR"
+  update_step 2 "拉取并核对目标镜像"
+  panel_line "更新通道" "$up_target_ref"
+  run_docker_pull "$up_target_ref" progress || die "拉取失败，当前服务与配置保持原状"
   up_target_id=$(docker image inspect --format '{{.Id}}' "$up_target_ref") || die "无法读取目标镜像 ID"
-  if [ "$up_target_id" = "$up_current_id" ]; then
+  [ -n "$up_target_id" ] || die "目标镜像 ID 为空"
+  panel_line "目标版本" "$(update_image_label "$up_target_id")"
+  update_udp_plan
+  if [ "$up_migrate" = true ]; then
+    panel_line "更新计划" "补齐 WebRTC 端口并重建容器"
+  elif [ "$up_recreate" = true ]; then
+    panel_line "更新计划" "重新发布媒体端口并重建容器"
+  elif [ "$up_current_id" != "$up_target_id" ]; then
+    panel_line "更新计划" "切换镜像并重建容器"
+  fi
+  if [ "$up_target_id" = "$up_current_id" ] && [ "$up_recreate" = false ]; then
     set_env_value SCRCPYGATE_UPDATE_IMAGE "$up_target_ref"
-    success_msg "当前已运行相同镜像，无需重建 / already running this image"
-    panel_line "下次更新目标" "$up_target_ref"
+    print_rule
+    success_msg "镜像已是最新，无需重建，观看不中断  ·  $(( $(date +%s) - up_started )) 秒"
     return 0
   fi
+  update_step 3 "保留回滚镜像与配置"
+  docker image tag "$up_current_id" "$up_rollback_ref" || die "无法保留回滚镜像"
   # Persist a registry digest where available; otherwise retain the local ID.
   up_pinned_ref=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$up_target_id" | head -n 1)
   [ -n "$up_pinned_ref" ] || up_pinned_ref=$up_target_id
@@ -3630,27 +3737,47 @@ update_service() {
   [ ! -e "$up_env_backup" ] && [ ! -L "$up_env_backup" ] || die "配置备份路径已存在"
   ( umask 077; set -C; cat .env > "$up_env_backup" ) || die "无法备份 .env"
   chmod 600 "$up_env_backup" || die "无法保护 .env 备份"
+  panel_line "配置备份" "$up_env_backup"
+  if [ "$up_migrate" = true ]; then
+    up_compose_backup="$up_env_backup.compose.yaml"
+    ( umask 077; set -C; cat compose.yaml > "$up_compose_backup" ) || die "无法备份 compose.yaml"
+    panel_line "端口备份" "$up_compose_backup"
+    install_udp_mapping || die "端口配置校验失败，未重建容器"
+  fi
+  update_step 4 "应用配置并重建服务"
+  warn_msg "正在切换容器，已有投屏会短暂中断"
   # Subshell confines fatal configuration-write errors to the update attempt.
   if (
     set_env_value SCRCPYGATE_IMAGE "$up_pinned_ref"
     set_env_value SCRCPYGATE_VERSION "$up_version_label"
     set_env_value SCRCPYGATE_UPDATE_IMAGE "$up_target_ref"
     unset SCRCPYGATE_IMAGE SCRCPYGATE_VERSION
-    compose up -d --no-build --pull never scrcpygate || exit 1
+    if [ "$up_recreate" = true ]; then
+      compose up -d --force-recreate --no-build --pull never scrcpygate || exit 1
+    else
+      compose up -d --no-build --pull never scrcpygate || exit 1
+    fi
+    update_step 5 "验证服务健康、镜像与端口"
     wait_for_health
+    if [ -n "$up_udp" ]; then
+      docker port scrcpygate "$up_udp/udp" 2>/dev/null | grep -Fxq "$up_bind:$up_udp" ||
+        die "UDP $up_udp 未按预期发布"
+    fi
     [ "$(docker inspect --format '{{.Image}}' scrcpygate)" = "$up_target_id" ]
   ); then
-    success_msg "更新完成：$(display_url "$PUBLIC_BASE_URL")"
-    panel_line "运行镜像" "$(safe_display "$up_pinned_ref")"
-    panel_line "下次更新目标" "$up_target_ref"
-    log "以后在此目录执行 sudo sh ./deploy.sh --update，无需重新上传源码"
-    panel_line "配置备份" "$(safe_display "$up_env_backup")"
+    print_rule
+    success_msg "更新完成，服务健康  ·  $(( $(date +%s) - up_started )) 秒"
+    panel_line "访问地址" "$(display_url "$PUBLIC_BASE_URL")"
+    panel_line "运行版本" "$(update_image_label "$up_target_id")"
+    if [ -n "$up_udp" ]; then panel_line "媒体端口" "UDP $up_bind:$up_udp 已发布"; fi
     panel_line "回滚镜像" "$up_rollback_ref"
-    log "镜像回滚不恢复数据库；不兼容迁移需要人工恢复配套数据备份"
+    panel_line "下次更新" "sh ./deploy.sh --update"
     return 0
   fi
-  warn_msg "更新失败，正在恢复原配置与固定回滚镜像"
+  panel_top "ScrcpyGate  /  正在回滚"
+  warn_msg "更新失败，正在恢复原配置与回滚镜像，数据库不会自动回退"
   if (
+    if [ "$up_migrate" = true ]; then cp -p "$up_compose_backup" compose.yaml || exit 1; fi
     cp -p "$up_env_backup" .env || exit 1
     chmod 600 .env || exit 1
     set_env_value SCRCPYGATE_IMAGE "$up_rollback_ref"
@@ -3660,6 +3787,7 @@ update_service() {
     [ "$(docker inspect --format '{{.Image}}' scrcpygate)" = "$up_current_id" ]
   ); then
     error_msg "更新失败，原镜像已恢复健康；数据未自动回退"
+    panel_line "恢复版本" "$(update_image_label "$up_current_id")"
     log "配置备份: $(safe_display "$up_env_backup")"
     return 2
   fi
@@ -4921,62 +5049,62 @@ check_conflicts_service() {
   fi
 }
 
+# The first two labels in each row are four full-width characters.
+# Keep the same action numbers on narrow terminals and in plain-text logs.
+management_row() {
+  if [ "$menu_width" -lt 72 ]; then
+    menu_group "$1"
+    shift
+    while [ "$#" -gt 0 ]; do
+      menu_item "$1" "$2" "$3"
+      shift 3
+    done
+    return
+  fi
+  printf '  %s%s%s' "$C_BOLD" "$1" "$C_RESET"
+  shift
+  while [ "$#" -gt 0 ]; do
+    printf '    %s[%2s]%s %s' "$3" "$1" "$C_RESET" "$2"
+    shift 3
+  done
+  printf '\n'
+}
+
+management_panel() {
+  menu_width=${COLUMNS:-}
+  if [ -t 0 ]; then
+    menu_size=$(stty size 2>/dev/null || true)
+    [ -z "$menu_size" ] || menu_width=${menu_size##* }
+  fi
+  case "$menu_width" in ''|*[!0-9]*|??????*) menu_width=60 ;; esac
+
+  panel_top "ScrcpyGate  /  服务管理"
+  panel_line "服务状态" "$(service_status_line)"
+  panel_line "访问地址" "$(display_url "$PUBLIC_BASE_URL")"
+  panel_line "监听地址" "TCP ${WEB_SCRCPY_BIND:-127.0.0.1}:${WEB_SCRCPY_PORT:-5000}"
+  panel_line "数据目录" "${WEB_SCRCPY_DATA_HOST:-./data}"
+  panel_line "最近备份" "$(latest_backup_summary)"
+  print_rule
+  management_row "常用操作" 4 "更新镜像" "$C_GREEN" 8 "查看状态" "$C_CYAN" 9 "查看日志" "$C_CYAN"
+  management_row "服务控制" 5 "启动服务" "$C_GREEN" 7 "重启服务" "$C_YELLOW" 6 "停止服务" "$C_RED"
+  management_row "安装部署" 1 "引导安装" "$C_GREEN" 2 "配置安装" "$C_GREEN" 3 "源码重建安装" "$C_YELLOW"
+  management_row "部署配置" 10 "修改配置" "$C_CYAN" 18 "依赖安装" "$C_CYAN" 11 "重置管理员密码" "$C_RED"
+  management_row "数据备份" 12 "创建备份" "$C_GREEN" 14 "备份列表" "$C_CYAN" 13 "从备份恢复" "$C_YELLOW"
+  management_row "系统诊断" 20 "环境检查" "$C_CYAN" 21 "冲突排查" "$C_YELLOW" 22 "生产边界校验" "$C_CYAN"
+  management_row "维护帮助" 19 "命令帮助" "$C_CYAN" 23 "候选清单" "$C_CYAN" 25 "磁盘占用与清理" "$C_YELLOW"
+  management_row "ALAS管理" 26 "安装助手" "$C_CYAN" 15 "令牌状态" "$C_CYAN" 16 "导入或轮换令牌" "$C_YELLOW"
+  print_rule
+  management_row "危险操作" 24 "卸载服务" "$C_RED" 17 "清空 ALAS 令牌" "$C_RED"
+  printf '\n  %s[ 0]%s 退出    输入编号后按 Enter\n' "$C_GRAY" "$C_RESET"
+}
+
 show_menu() {
   require_interactive
   while :; do
     load_menu_settings
 
-    panel_top "ScrcpyGate 安装与管理面板"
-    panel_line "状态" "$(service_status_line)"
-    panel_line "访问地址" "$(display_url "$PUBLIC_BASE_URL")"
-    panel_line "监听" "${WEB_SCRCPY_BIND}:${WEB_SCRCPY_PORT}"
-    panel_line "数据目录" "$WEB_SCRCPY_DATA_HOST"
-    panel_line "最近备份" "$(latest_backup_summary)"
-    print_rule
-
-    menu_group "安装与更新"
-    menu_item 1 "引导配置并安装（预构建镜像）" "$C_GREEN"
-    menu_item 2 "使用当前配置安装/更新（预构建镜像）" "$C_GREEN"
-    menu_item 3 "源码构建并重新安装（刷新基础镜像）" "$C_YELLOW"
-    menu_item 4 "更新到已发布镜像（GHCR，不重建源码）" "$C_YELLOW"
-
-    menu_group "服务管理"
-    menu_item 5 "启动服务" "$C_GREEN"
-    menu_item 6 "停止服务" "$C_RED"
-    menu_item 7 "重启服务" "$C_YELLOW"
-    menu_item 8 "查看状态" "$C_CYAN"
-    menu_item 9 "查看最近日志" "$C_CYAN"
-
-    menu_group "配置与账号"
-    menu_item 10 "修改部署配置" "$C_CYAN"
-    menu_item 11 "重置管理员密码" "$C_RED"
-
-    menu_group "备份与凭据"
-    menu_item 12 "备份数据目录" "$C_GREEN"
-    menu_item 13 "从备份恢复" "$C_YELLOW"
-    menu_item 14 "查看已有备份" "$C_CYAN"
-    menu_item 15 "查看 ALAS 令牌迁移状态" "$C_CYAN"
-    menu_item 16 "导入/轮换 ALAS 令牌" "$C_YELLOW"
-    menu_item 17 "清空 ALAS 令牌（密钥丢失时的恢复出口）" "$C_RED"
-    menu_group "诊断与帮助"
-    menu_item 18 "检查/安装 Docker 与 Compose" "$C_CYAN"
-    menu_item 19 "查看命令帮助" "$C_GRAY"
-    menu_item 20 "环境检查" "$C_CYAN"
-    menu_item 21 "检测端口占用和旧容器" "$C_YELLOW"
-    menu_item 22 "生产边界校验" "$C_CYAN"
-    menu_item 23 "生成候选清单（文件哈希 + 镜像 digest）" "$C_GRAY"
-
-    menu_group "卸载"
-    menu_item 24 "卸载 ScrcpyGate（保留数据 / 彻底清理）" "$C_RED"
-
-    menu_group "磁盘维护"
-    menu_item 25 "磁盘占用与清理" "$C_CYAN"
-    menu_item 26 "ALAS 初始化助手（手动检测与安装）" "$C_CYAN"
-    printf '\n'
-    print_rule
-    menu_item 0 "退出" "$C_GRAY"
-
-    printf '\n%s>%s 请选择 [0-26] / Choose: ' "$C_YELLOW" "$C_RESET"
+    management_panel
+    printf '%s>%s 请选择 [0-26]: ' "$C_YELLOW" "$C_RESET"
     IFS= read -r choice || exit 1
     choice=$(printf '%s' "$choice" | tr -d '\r')
     case "$choice" in

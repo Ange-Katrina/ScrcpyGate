@@ -5,18 +5,19 @@
   - status：管理员只读查询；
   - respond（是否参与）/ upload（上传自己那份完整记录）：任意有该设备观看权限的登录用户
     （被邀请者通常是普通用户），同样要求 CSRF。
-服务端不落盘；/upload 短时暂存记录，由原发起端通过 /receive 拉取并确认。
+多端诊断摘要限期保存在服务端；/upload 短时暂存记录，由原发起端通过 /receive 拉取并确认。
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
-from .. import i18n, security, storage
+from .. import i18n, record_history, security, storage
 from ..http_helpers import parse_body, parse_bool
-from ..mirror_record import record_registry
+from ..mirror_record import RECORD_MAX_PARTICIPANTS, record_registry
 from ..services.audit_service import audit_request
 from ..services.mirror_service import resolve_device_or_404
 
@@ -70,6 +71,102 @@ async def _viewer_or_403(request: Request, device_id: str) -> tuple[dict, str]:
     return user, real_device_id
 
 
+async def _online(device):
+    from ..mirror_manager import event_users_with_view_access, manager
+
+    names = {c.username for c in manager.events.values() if c.ready}
+    return await asyncio.to_thread(event_users_with_view_access, names, device)
+
+
+@router.get("/api/devices/{device_id}/mirror/record/online")
+async def api_record_online(device_id: str, request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    security.require_admin(request)
+    device = await asyncio.to_thread(resolve_device_or_404, device_id)
+    accounts = await _online(device)
+    viewers = record_registry.online(device)
+    return {"viewers": [{"id": c.id, "username": c.username, "ip": security.client_ip(c.websocket)} for c in viewers],
+            "accounts": sorted(accounts - {c.username for c in viewers}), "limit": RECORD_MAX_PARTICIPANTS}
+
+
+@router.post("/api/devices/{device_id}/mirror/record/invite")
+async def api_record_invite(device_id: str, request: Request):
+    from ..mirror_manager import manager
+
+    security.verify_csrf(request)
+    admin = security.require_admin(request)
+    device = await asyncio.to_thread(resolve_device_or_404, device_id)
+    body = await parse_body(request)
+    ids, users = body.get("targets", []), body.get("accounts", [])
+    if (not isinstance(ids, list) or not isinstance(users, list) or not 0 < len(ids)+len(users) <= RECORD_MAX_PARTICIPANTS
+            or not all(isinstance(i, str) and 0 < len(i) <= 128 for i in ids + users)):
+        _raise_for_error("record_invalid_payload")
+    allowed = await _online(device) if users else set()
+    result = record_registry.invite(device, str(body.get("session")), str(body.get("client_id")), admin["username"],
+                                    request.cookies.get(security.session_cookie_name(), ""), ids,
+                                    [u for u in users if u in allowed])
+    if result.get("error"):
+        _raise_for_error(result["error"])
+    pending = result.pop("pending")
+    public_id = await asyncio.to_thread(storage.public_device_id, device)
+
+    async def notify(client):
+        async with client.send_lock:
+            await client.websocket.send_json({"type": "record_request", "device_id": public_id,
+                                              "initiator": admin["username"], "expires_at": result["session"]["expires_at"]})
+            return client.username
+
+    sent = await asyncio.gather(*(asyncio.wait_for(notify(c), 1) for c in manager.events.values()
+                                  if c.username in pending and c.ready), return_exceptions=True)
+    notified = {name for name in sent if isinstance(name, str)}
+    record_registry.release_pending(result["session"]["session"], set(pending) - notified)
+    result["notified"] = len(notified)
+    audit_request(request, admin, "mirror_record_invite", target_type="device", target_id=device,
+                  metadata={"delivered": result["delivered"], "notified": result["notified"]})
+    return result
+
+
+@router.post("/api/devices/{device_id}/mirror/record/checkpoint")
+async def api_record_checkpoint(device_id: str, request: Request):
+    security.verify_csrf(request)
+    user, device = await _viewer_or_403(request, device_id)
+    body = await parse_body(request)
+    stream = body.get("stream")
+    status = body.get("status", "recording")
+    if not isinstance(stream, str) or not re.fullmatch("[a-zA-Z0-9_-]{1,64}", stream) or status not in (
+            "recording", "paused", "finished"):
+        _raise_for_error("record_invalid_payload")
+    meta = record_registry.checkpoint(device, str(body.get("session")), str(body.get("client_id")), user["username"],
+                                      request.cookies.get(security.session_cookie_name(), ""))
+    if not meta:
+        _raise_for_error("record_not_accepted")
+    try:
+        rows = record_history.project(body.get("entries"))
+        return await asyncio.to_thread(record_history.append, meta, security.client_ip(request), stream, rows, status)
+    except ValueError:
+        _raise_for_error("record_invalid_payload")
+
+
+@router.get("/api/devices/{device_id}/mirror/record/history")
+async def api_record_history(device_id: str, request: Request, response: Response, session: str = "", offset: int = 0):
+    response.headers["Cache-Control"] = "no-store"
+    security.require_admin(request)
+    device = await asyncio.to_thread(resolve_device_or_404, device_id)
+    return await asyncio.to_thread(record_history.history, device, session, max(0, offset))
+
+
+@router.post("/api/devices/{device_id}/mirror/record/delete")
+async def api_record_delete(device_id: str, request: Request):
+    security.verify_csrf(request)
+    admin = security.require_admin(request)
+    device = await asyncio.to_thread(resolve_device_or_404, device_id)
+    sid = str((await parse_body(request)).get("session", ""))
+    if not await asyncio.to_thread(record_history.delete, device, sid):
+        _raise_for_error("record_window_closed")
+    audit_request(request, admin, "mirror_record_delete", target_type="device", target_id=device)
+    return {"ok": True}
+
+
 @router.post("/api/devices/{device_id}/mirror/record/start")
 async def api_mirror_record_start(device_id: str, request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
@@ -80,6 +177,7 @@ async def api_mirror_record_start(device_id: str, request: Request, response: Re
     client_id = str((payload or {}).get("client_id") or "").strip()
     result = await asyncio.to_thread(
         record_registry.start, real_device_id, client_id, str(admin.get("username") or ""),
+        selective=payload.get("selective") is True,
         actor_session=request.cookies.get(security.session_cookie_name(), ""),
     )
     audit_request(
@@ -123,6 +221,8 @@ async def api_mirror_record_stop(device_id: str, request: Request):
     if not result.get("ok"):
         _raise_for_error(str(result.get("error") or "record_session_missing"))
     record_registry.notify_resume_waiters_stopped(real_device_id, session_id)
+    if result.get("session", {}).get("selective"):
+        await asyncio.to_thread(record_history.finish, session_id)
     return result
 
 
@@ -189,6 +289,8 @@ async def api_mirror_record_respond(device_id: str, request: Request, response: 
     )
     if not result.get("ok"):
         _raise_for_error(str(result.get("error") or "record_session_missing"))
+    if not accept and result.get("selective"):
+        await asyncio.to_thread(record_history.finish, session_id, result["participant"]["participant_id"])
     return result
 
 
