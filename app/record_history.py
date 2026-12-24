@@ -16,6 +16,9 @@ METRICS = frozenset("""
 seconds receivedMbps receivedFps decodedFps presentedFps browserDropped rtcDropped rttMs
 lossPercent rtpPacketsLost jitterMs bufferMs freezes freezeMs decodeMs pli nack targetMs
 elapsed_ms fps mbps sequence last_fed retry bytes width height waited_ms count
+displayGapMs nominalMs receiveGapMs publishGapMs processMs mseAheadMs callbackLagMs
+gatewayFrames gatewayAgeMs gatewayGapMs gatewayGapAgeMs gatewayWorkMs gatewaySeq sourcePtsGapMs
+probeRttMs windowMs ageMs statsAgeMs openGapMs
 """.split())
 TAGS = {"stage", "route", "reason", "media", "rtc_route", "rtc_fallback_reason", "issue", "event",
         "phase", "device_to_gateway_video", "transport", "ice_path"}
@@ -124,9 +127,13 @@ def _finish(sid, seat):
             db.execute("UPDATE seats SET status='left',updated=? WHERE sid=? AND seat=?", (time.time(), sid, seat))
 
 
-def history(device, sid="", offset=0):
+def history(device, sid="", offset=0, *, snapshot=False):
     now = time.time()
     with closing(connect()) as db:
+        # sqlite3 does not start a transaction for SELECT by default. Pin the
+        # session, per-seat counts and events to the same committed revision.
+        if sid:
+            db.execute("BEGIN")
         sessions = [dict(row) for row in db.execute(
             """SELECT id,owner,started,expires,stopped FROM sessions WHERE device=? AND started>=?
                AND (?='' OR id=?) ORDER BY started DESC LIMIT 100""", (device, now-KEEP, sid, sid))]
@@ -141,14 +148,28 @@ def history(device, sid="", offset=0):
             item["duration"] = max(0, int((item["stopped"] or item["last"]) - item["started"]))
         result = {"sessions": sessions}
         if sid and sessions:
+            # append() already caps one session at 8 MiB. An export reads it in
+            # one pass, even if a peer concurrently backfills earlier timestamps.
+            limit, start = (-1, 0) if snapshot else (301, offset)
             events = [dict(row) for row in db.execute(
                 """SELECT seat,stamp AS t,kind,level,data FROM events WHERE sid=?
-                   ORDER BY stamp,rowid LIMIT 301 OFFSET ?""", (sid, offset))]
-            result["more"] = len(events) > 300
-            result["events"] = events[:300]
-            for event in result["events"]:
-                event["data"] = json.loads(event["data"])
-        return result
+                   ORDER BY stamp,rowid LIMIT ? OFFSET ?""", (sid, limit, start))]
+            result["more"] = not snapshot and len(events) > 300
+            result["events"] = events if snapshot else events[:300]
+    # Release the read transaction before decoding or serializing the response.
+    for event in result.get("events", ()):
+        event["data"] = json.loads(event["data"])
+    return result
+
+
+def export_json(device, sid):
+    if not sid:
+        return None
+    result = history(device, sid, snapshot=True)
+    if not result["sessions"]:
+        return None
+    return json.dumps({"session": result["sessions"][0], "events": result["events"]},
+                      ensure_ascii=False, separators=(",", ":")).encode()
 
 
 def delete(device, sid):

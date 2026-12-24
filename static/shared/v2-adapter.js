@@ -2025,6 +2025,7 @@
   }
 
   function destroyPlayer(keepElement) {
+    stopCadence();
     cancelTouchCadence();
     stopVideoLatencyGuard();
     state.videoPlaying = false;
@@ -2095,6 +2096,7 @@
     if (canvas) canvas.style.display = 'none';
     if (unavailable) unavailable.style.display = 'none';
     recordMediaRoute('frame_ready');
+    startCadence();
     emitVideoLifecycle('scrcpygate:videoplaying');
   }
 
@@ -2385,6 +2387,7 @@
   var RAW_V2_FLAG_DISCONTINUITY = 0x04;
 
   function resetRawV2State(clearTransport) {
+    stopCadence();
     state.rawV2Sequence = 0;
     state.rawV2SequenceSeen = false;
     state.rawV2KeyframeSeen = false;
@@ -2439,6 +2442,7 @@
     return {
       sequence: rawV2U32(bytes, 8),
       configGeneration: rawV2U32(bytes, 12),
+      publishedMs: (rawV2U32(bytes, 16) * 4294967296 + rawV2U32(bytes, 20)) / 1000,
       width: rawV2U16(bytes, 24),
       height: rawV2U16(bytes, 26),
       keyframe: !!(flags & RAW_V2_FLAG_KEYFRAME),
@@ -2694,6 +2698,32 @@
   var VIDEO_RATE_WINDOW_MS = 1000;
   var VIDEO_RATE_HISTORY_MS = 5000;
 
+  var cadence = null;
+  function stopCadence(discard) {
+    var old = cadence;
+    cadence = null;
+    if (old) old.stop(discard);
+  }
+
+  function startCadence() {
+    var capture = recordCapture, el = state.videoEl, ws = state.videoSocket;
+    function current() {
+      return capture === recordCapture && capture.device === mirrorRecordDeviceId() && videoRecordAllowed() &&
+        state.videoEl === el && state.videoSocket === ws && ws.readyState === 1 && state.watchActive && state.videoFrameReady;
+    }
+    if (cadence || !capture || !el || !ws || document.hidden || !window.ScrcpyGateCadence || !current()) return;
+    cadence = window.ScrcpyGateCadence.start({
+      element:el, socket:ws, current:current,
+      route:function () {
+        var r = mediaRouteSnapshot();
+        return {media:r.media, device_to_gateway_video:r.device_to_gateway_video, rtc_route:r.rtc_route, ice_path:r.ice_path};
+      },
+      emit:function (kind, level, text, data, stamp) {
+        if (capture === recordCapture && capture.device === mirrorRecordDeviceId()) videoRecord(kind, level, text, data, stamp);
+      }
+    });
+  }
+
   var playbackSample = null;
   function mediaDelta(value, previous) {
     return Number.isFinite(value) && Number.isFinite(previous) && value >= previous ? value - previous : null;
@@ -2750,6 +2780,7 @@
   }
 
   function emitVideoStats(sample, status) {
+    if (cadence) cadence.stats(sample);
     recordVideoHealth(sample);
     var el = state.videoFrameReady && state.videoEl;
     // Measurements and the last target supplied by the server have different
@@ -3128,6 +3159,10 @@
         }
         // 原始层：控制面消息原文（派生事件只保留结论，原文才能看到被摘要掉的字段）。
         // SDP contains ephemeral ICE credentials. Keep it out of diagnostic exports.
+        if (msg.type === 'video_cadence') {
+          if (cadence) cadence.reply(msg);
+          return;
+        }
         if (msg.type === 'video_pong') {
           var probe = ws.sgProbe;
           if (probe && !state.rtcActive && !document.hidden && probe.token === msg.token && probe.rtt === null) {
@@ -3298,6 +3333,7 @@
       try {
         var packet = parseRawV2Packet(bytes);
         if (!acceptRawV2Packet(packet)) return;
+        if (cadence) cadence.packet(packet);
         if (touchProbe) touchProbe(packet);
         noteVideoBytes(packet.payload.byteLength);
         // 原始层：每个 Raw v2 包的包头（序号/类型/长度/代数/帧间隔），不含像素数据。
@@ -3609,7 +3645,7 @@
     return null;
   }
 
-  function videoRecord(kind, level, text, data) {
+  function videoRecord(kind, level, text, data, stamp) {
     // In addition to the default admin diagnostics, only the explicitly
     // accepted, still-open capture can produce entries for a participant.
     if (!videoRecordAllowed()) return null;
@@ -3617,7 +3653,7 @@
     if (!state.videoRecord) state.videoRecord = [];
     var entry = {
       seq: (state.videoRecordSeq = (state.videoRecordSeq || 0) + 1),
-      t: Date.now(),
+      t: Number.isFinite(stamp) ? stamp : Date.now(),
       kind: String(kind || 'event'),
       level: level === 'warn' || level === 'error' ? level : 'info',
       text: String(text == null ? '' : text),
@@ -3652,6 +3688,7 @@
   }
 
   function videoRecordClear() {
+    stopCadence(true);
     cancelTouchCadence();
     state.videoRecord = [];
     state.videoRecordSeq = 0;
@@ -3660,6 +3697,7 @@
     state.videoRecordLastRateMbps = null;
     lastHealth = null;
     state.recordedRouteKey = '';
+    startCadence();
     return true;
   }
 
@@ -3670,6 +3708,7 @@
       warn: 0,
       error: 0,
       kinds: {},
+      maxDisplayGapMs: 0,
       since: state.videoRecordFirstAt || 0,
       until: 0,
       duration_ms: 0,
@@ -3681,7 +3720,10 @@
       if (entry.level === 'warn') stats.warn += 1;
       else if (entry.level === 'error') stats.error += 1;
       stats.kinds[entry.kind] = (stats.kinds[entry.kind] || 0) + 1;
-      stats.until = entry.t;
+      if (entry.kind === 'frame_gap' && entry.data && Number.isFinite(entry.data.displayGapMs)) {
+        stats.maxDisplayGapMs = Math.max(stats.maxDisplayGapMs, entry.data.displayGapMs);
+      }
+      stats.until = Math.max(stats.until, entry.t);
     }
     stats.duration_ms = stats.since && stats.until ? stats.until - stats.since : 0;
     return stats;
@@ -4082,6 +4124,7 @@
     'rttMs lossPercent rtpPacketsLost jitterMs bufferMs freezes freezeMs decodeMs pli nack targetMs elapsed_ms ' +
     'fps mbps sequence last_fed retry bytes width height waited_ms count stage route reason media rtc_route ' +
     'rtc_fallback_reason issue event phase device_to_gateway_video transport ice_path').split(' '));
+  if (window.ScrcpyGateCadence) window.ScrcpyGateCadence.measurements.forEach(function (key) { recordFields.add(key); });
 
   function queueRecordEvent(entry) {
     var sync = recordCapture && recordCapture.sync;
@@ -4161,11 +4204,14 @@
   }
 
   function backgroundRecordFlush() {
+    stopCadence();
     if (recordCapture) flushRecord(recordCapture.sync,'paused');
   }
   window.addEventListener('pagehide',backgroundRecordFlush);
+  window.addEventListener('pageshow',startCadence);
   document.addEventListener('visibilitychange',function () {
     if (document.hidden) backgroundRecordFlush();
+    else startCadence();
   });
 
   function recordRequest(action, body, query, selected) {
@@ -4191,23 +4237,37 @@
     });
   }
 
-  function beginRecordCapture(deviceId, sessionId, role) {
+  function beginRecordCapture(deviceId, sessionId, role, archiveLocal) {
     if (role !== 'local' && (!sessionId || recordClosedCaptures.has(captureKey(deviceId, sessionId)))) return false;
     if (matchingRecordCapture(deviceId, sessionId) && recordCapture.role === role) return true;
+    if (recordCapture && recordCapture.role === 'local') {
+      // Only a confirmed invitation may replace a live local capture. Drain
+      // pending cadence samples before taking the page's private snapshot.
+      if (role !== 'participant' || recordCapture.device !== deviceId || typeof archiveLocal !== 'function') return false;
+      stopCadence();
+      try {
+        if (!archiveLocal(videoRecordJson())) throw new Error('本机记录归档失败，请先导出当前记录');
+      } catch (error) {
+        startCadence();
+        throw error;
+      }
+    }
     // Never send a previous device's data, pre-consent traffic or an earlier
     // session's live entries as diagnostics for a new accepted capture.
+    stopRecordCapture();
     videoRecordClear();
     videoRecordRawClear();
-    endRecordSync(recordCapture);
     recordCapture = { device: deviceId, session: sessionId, role: role,
       captureId: role === 'local' ? 'local-' + Date.now() + '-' + (++recordLocalSerial) : sessionId };
     recordLiveScope = recordCapture;
     recordCapturePaused = true;
     state.recordArmed = role !== 'local';
+    startCadence();
     return true;
   }
 
   function stopRecordCapture() {
+    stopCadence();
     endRecordSync(recordCapture);
     recordCapture = null;
     recordCapturePaused = true;
@@ -4656,6 +4716,7 @@
   }
 
   function startMirrorRecord(selective) {
+    if (recordCapture && recordCapture.role === 'local') return Promise.reject(new Error('请先停止本机记录'));
     // 发起多端记录：需要本端已经在看这台设备（服务端按 client_id 认发起端）。
     var clientId = currentRecordClientId();
     var deviceId = mirrorRecordDeviceId();
@@ -4681,10 +4742,14 @@
     });
   }
 
-  function respondMirrorRecord(sessionId, accept, clientId) {
+  function respondMirrorRecord(sessionId, accept, clientId, archiveLocal) {
     var targetClient = String(clientId || state.recordInviteClientId || currentRecordClientId());
     var deviceId = mirrorRecordDeviceId();
     var id = String(sessionId || '');
+    if (accept && recordCapture && recordCapture.role === 'local' &&
+        (recordCapture.device !== deviceId || typeof archiveLocal !== 'function')) {
+      return Promise.reject(new Error('请先停止并归档本机记录'));
+    }
     var response = recordConsentAttempt = { device: deviceId, session: id, accept: !!accept, capture: recordCapture };
     if (!accept && matchingRecordCapture(deviceId, id) && recordCapture.sync) {
       recordCapture.sync.closed = true;
@@ -4698,12 +4763,14 @@
       var data = unwrapRecordPayload(payload), token = data.resume_token;
       delete data.resume_token;
       if (recordConsentAttempt !== response || mirrorRecordDeviceId() !== deviceId
-          || (recordCapture && recordCapture !== response.capture && !matchingRecordCapture(deviceId, id))) return data;
+          || (recordCapture && recordCapture !== response.capture && !matchingRecordCapture(deviceId, id))) {
+        return Object.assign({}, data, { capture_superseded: true });
+      }
       if (accept) {
         // Preserve the already-authorized reconnect claim even if stop won the
         // race. It must never re-open collection for the closed session.
         writeParticipantClaim(deviceId, id, token);
-        if (!beginRecordCapture(deviceId, id, 'participant')) {
+        if (!beginRecordCapture(deviceId, id, 'participant', archiveLocal)) {
           return Object.assign({}, data, { capture_closed: true });
         }
         state.recordRole = 'participant';
@@ -7968,6 +8035,7 @@
       subscribe: videoRecordSubscribe,
       clear: videoRecordClear,
       startLocal: startLocalRecordCapture,
+      markStutter: function () { return !!(cadence && videoRecordAllowed() && cadence.mark()); },
       stopLocal: stopLocalRecordCapture,
       stats: videoRecordStats,
       text: videoRecordText,
@@ -7998,6 +8066,7 @@
       online: function (device) { return recordRequest('online',null,null,device); },
       invite: inviteViewers,
       history: function (session,offset,device) { return recordRequest('history',null,{session:session||'',offset:offset||0},device); },
+      exportHistory: function (session,device) { return recordRequest('history/export',null,{session:session},device); },
       removeHistory: function (session,device) { return recordRequest('delete',{session:session},null,device); },
       stop: stopMirrorRecord,
       respond: respondMirrorRecord,

@@ -21,9 +21,9 @@ function fixture({admin = true, frameApi = true, request} = {}) {
     const el = Object.assign(new EventTarget(), {style:{}, videoWidth:160, videoHeight:96, readyState:2,
       setAttribute:noop, removeAttribute:noop, play:async () => {}, frames,
       getVideoPlaybackQuality: () => ({droppedVideoFrames:drops}),
-      fire(presentationTime = ms, n = 1) {
+      fire(presentationTime = ms, n = 1, meta = {}) {
         presented += n;
-        for (const [id, fn] of Array.from(frames)) { if (frames.delete(id)) fn(ms,{presentationTime,presentedFrames:presented}); }
+        for (const [id, fn] of Array.from(frames)) { if (frames.delete(id)) fn(ms,{presentationTime,presentedFrames:presented,...meta}); }
       }
     });
     if (frameApi) {
@@ -68,6 +68,7 @@ function fixture({admin = true, frameApi = true, request} = {}) {
   };
   class ClockDate extends Date { static now(){return origin+ms;} }
   const context = {window,document,performance:window.performance,CustomEvent,Date:ClockDate,ArrayBuffer,Uint8Array,console};
+  vm.runInNewContext(fs.readFileSync(require.resolve('../static/shared/record-cadence.js'),'utf8'),context);
   vm.runInNewContext(src,context);
   const {videoRecord, state, videoRecordRaw, mirrorRecord} = window.ScrcpyGateV2;
   const call = (name,opts) => window.ScrcpyGateApi.configured(name,opts);
@@ -80,10 +81,11 @@ function fixture({admin = true, frameApi = true, request} = {}) {
       rtc_fallback_reason:fallbackReason,rtc:supportsRTC,rtc_epoch:1,session:{running:true},client_id:clientId});
     return v;
   }
-  function raw(v,seq,key=false) {
+  function raw(v,seq,key=false,publishedUs=0) {
     const bytes = new Uint8Array(37), data = new DataView(bytes.buffer);
     bytes.set([83,71,86,50,1,key?1:0,0,32]);
     data.setUint32(8,seq); data.setUint32(12,1); data.setUint16(24,160); data.setUint16(26,96);
+    data.setUint32(20,publishedUs);
     data.setUint32(28,5); bytes.set([0,0,1,key?0x65:0x41,0x80],32);
     v.recv(bytes.buffer);
   }
@@ -112,6 +114,97 @@ function fixture({admin = true, frameApi = true, request} = {}) {
     rtc:()=>rtc, display(){const el=createVideo(); rtc.opts.mount(el); rtc.opts.present(el); return el},
     dropped:n=>drops+=n, now:()=>ms, flushRate:()=>flushRate()};
 }
+
+function cadenceRequests(v) {
+  return v.out.filter(x=>typeof x==='string').map(x=>JSON.parse(x)).filter(x=>x.type==='video_cadence');
+}
+function warmFrames(f,el,interval=33) {
+  for(let i=0;i<9;i++) {f.advance(interval);el.fire(f.now(),1,{receiveTime:f.now()-10});}
+}
+
+test('an explicit recording pairs an observed gap with a bounded gateway probe and one stats window', async()=>{
+  const f=fixture(), v=await f.open(), el=f.display();
+  assert.equal(el.frames.size,0);
+  assert.equal(f.videoRecord.markStutter(),false);
+  assert.equal(f.videoRecord.startLocal(),true);
+  warmFrames(f,el);
+  f.advance(210);el.fire(f.now(),1,{receiveTime:f.now()-10,processingDuration:.006});
+  const probes=cadenceRequests(v);
+  assert.equal(probes.length,1);
+  assert.equal(f.videoRecord.markStutter(),true);
+  assert.equal(cadenceRequests(v).length,1);
+  f.advance(18);
+  v.recv({type:'video_cadence',token:probes[0].token+1,sample:{gatewayGapMs:999}});
+  v.recv({type:'video_cadence',token:probes[0].token,sample:{gatewayGapMs:201,sourcePtsGapMs:200,
+    gatewayGapAgeMs:40,gatewaySeq:54,unlisted:5,sdp:'private'}});
+  f.advance(500);
+  f.rtc().opts.rate(2,26,{packetsReceived:98,packetsLost:2,jitter:.03,nackCount:2},true,
+    {previous:{packetsReceived:0,packetsLost:0,nackCount:0},intervalMs:1000,fresh:true,rttSeconds:.03});
+  f.advance(600);
+  const rows=f.entries().filter(e=>['frame_gap','stutter_mark'].includes(e.kind));
+  assert.deepEqual(rows.map(e=>e.kind),['frame_gap','stutter_mark']);
+  for(const e of rows){
+    const d=e.data;
+    assert.deepEqual([d.displayGapMs,d.nominalMs,d.processMs,d.receiveGapMs,d.gatewayGapMs,d.sourcePtsGapMs,
+      d.probeRttMs,d.lossPercent,d.statsAgeMs,d.unlisted],[210,33,6,210,201,200,18,2,518,undefined]);
+    assert.match(e.text,/源视频时间戳/);assert.match(e.text,/丢包/);
+  }
+  assert.equal(f.videoRecord.stats().maxDisplayGapMs,210);
+  assert.doesNotMatch(JSON.stringify(f.exportJson()),/private|video_cadence/);
+  f.videoRecord.stopLocal();assert.equal(el.frames.size,0);
+});
+
+test('Raw v2 diagnosis uses server intervals, not a wall-clock offset, and retains the last mark on stop',async()=>{
+  const f=fixture(), v=await f.open({supportsRTC:false});
+  f.raw(v,1,true);const el=f.state.videoEl;el.fire();
+  f.videoRecord.startLocal();warmFrames(f,el);
+  el.currentTime=10;el.buffered={length:2,start:i=>[0,11][i],end:i=>[10.035,13][i]};
+  f.raw(v,2,false,8000000);f.advance(190);f.raw(v,3,false,8033000);el.fire();
+  assert.ok(f.videoRecord.markStutter());f.videoRecord.stopLocal();f.advance(2000);
+  const row=f.entries().find(e=>e.kind==='stutter_mark');
+  assert.deepEqual([row.data.receiveGapMs,row.data.publishGapMs,row.data.mseAheadMs,row.data.sequence],[190,33,35,3]);
+  assert.match(row.text,/下行/);
+  assert.equal(f.videoRecord.stats().kinds.frame_gap,1);
+  assert.equal(f.videoRecord.stats().kinds.stutter_mark,1);
+});
+
+test('sparse frames, hidden tabs, skipped callbacks and seek boundaries do not create false incidents',async()=>{
+  const f=fixture(), v=await f.open(), el=f.display();
+  f.videoRecord.startLocal();warmFrames(f,el,160);f.advance(510);el.fire();
+  f.videoRecord.clear();warmFrames(f,el);f.advance(240);el.fire(f.now(),4);
+  el.dispatchEvent(new Event('seeking'));f.advance(500);el.fire();
+  f.document.hidden=true;f.document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(f.videoRecord.markStutter(),false);assert.equal(el.frames.size,0);
+  f.advance(4000);f.document.hidden=false;f.document.dispatchEvent(new Event('visibilitychange'));
+  warmFrames(f,el);assert.equal(cadenceRequests(v).length,0);
+  f.advance(160);el.fire();const req=cadenceRequests(v)[0];
+  f.videoRecord.clear();v.recv({type:'video_cadence',token:req.token,sample:{gatewayGapMs:900}});
+  f.advance(1500);assert.equal(f.entries().filter(e=>e.kind==='frame_gap').length,0);
+  f.videoRecord.stopLocal();assert.equal(el.frames.size,0);
+});
+
+test('manual marks work during an unfinished stall and without video callbacks',async()=>{
+  for(const frameApi of [true,false]){
+    const f=fixture({frameApi}), v=await f.open(), el=f.display();f.videoRecord.startLocal();warmFrames(f,el);
+    f.advance(320);assert.ok(f.videoRecord.markStutter());
+    const req=cadenceRequests(v)[0];v.recv({type:'video_cadence',token:req.token,sample:{gatewayAgeMs:305}});
+    f.videoRecord.stopLocal();const e=f.entries().find(e=>e.kind==='stutter_mark');
+    assert.equal(e.data.openGapMs,frameApi?320:undefined);
+    assert.equal(e.data.displayGapMs,undefined);
+    assert.match(e.text,frameApi?/网关也在等帧/:/样本不足/);
+  }
+});
+
+test('browser decode clues stay separate from gateway transport clues, probes are rate limited',async()=>{
+  const f=fixture(), v=await f.open(), el=f.display();f.videoRecord.startLocal();warmFrames(f,el);
+  f.advance(170);el.fire(f.now(),1,{processingDuration:.135});
+  f.advance(160);el.fire();
+  assert.equal(cadenceRequests(v).length,1);
+  f.videoRecord.stopLocal();const rows=f.entries().filter(e=>e.kind==='frame_gap');
+  assert.equal(rows.length,2);assert.match(rows[0].text,/浏览器解码/);assert.match(rows[1].text,/证据不足/);
+  const user=fixture({admin:false});await user.open();const viewer=user.display();
+  assert.equal(user.videoRecord.startLocal(),false);assert.equal(viewer.frames.size,0);
+});
 
 test('a long-lived socket without a playable frame cannot replenish retries',async()=>{
   for(const mode of ['empty','late','stable']){
@@ -538,6 +631,66 @@ test('an earlier session receipt or delayed roster cannot disarm a legitimate ne
   assert.equal(f.mirrorRecord.state().armed,false);
 });
 
+test('accepted invitations archive the complete local capture only after consent succeeds', async () => {
+  let confirm, submitted=0;
+  const f=fixture({request:async path=>{
+    if(path.endsWith('/record/respond')){
+      submitted++;
+      return new Promise(resolve=>{confirm=resolve;});
+    }
+    return {ok:true,viewer_token:'local'};
+  }});
+  const v=await f.open({supportsRTC:false});
+  f.videoRecord.startLocal();
+  f.videoRecord.push('mark','info','before-invite',{});
+  f.videoRecordRaw.push('state','private-local',{});
+  v.recv({type:'record_invite',session:'pair',client_id:'client-a'});
+  const archived=[];
+  await assert.rejects(f.mirrorRecord.respond('pair',true));
+  assert.equal(submitted,0);
+  const pending=f.mirrorRecord.respond('pair',true,'client-a',payload=>archived.push(payload));
+  f.videoRecord.push('mark','info','during-consent',{});
+  assert.equal(archived.length,0);
+  assert.equal(f.exportJson().record_scope,'local');
+  confirm({ok:true,session:{session:'pair',participants:[]}});
+  await pending;
+  assert.equal(archived.length,1);
+  assert.equal(archived[0].record_scope,'local');
+  assert.match(JSON.stringify(archived[0]),/before-invite/);
+  assert.match(JSON.stringify(archived[0]),/during-consent/);
+  assert.match(JSON.stringify(archived[0].raw),/private-local/);
+  assert.equal(f.exportJson().record_scope,'participant');
+  assert.equal(f.mirrorRecord.state().armed,true);
+  assert.doesNotMatch(JSON.stringify(f.exportJson()),/before-invite|during-consent|private-local/);
+});
+
+test('failed, declined or expired invitations cannot replace live local data', async () => {
+  for(const outcome of ['failed','declined','expired','new-local','archive-error']){
+    let finish, calls=0;
+    const f=fixture({request:async path=>{
+      if(!path.endsWith('/record/respond')) return {ok:true,viewer_token:'local'};
+      if(outcome==='failed') throw new Error('offline');
+      return new Promise(resolve=>{finish=resolve;});
+    }});
+    const v=await f.open({supportsRTC:false});
+    f.videoRecord.startLocal();
+    f.videoRecord.push('mark','info','preserved',{});
+    const pending=f.mirrorRecord.respond('pair',outcome!=='declined','client-a',()=>{calls++;return false;});
+    if(outcome==='expired') v.recv({type:'record_stopped',session:'pair',client_id:'client-a'});
+    if(outcome==='new-local'){
+      f.videoRecord.stopLocal();f.videoRecord.startLocal();
+      f.videoRecord.push('mark','info','preserved',{});
+    }
+    if(finish) finish({ok:true,session:{session:'pair',participants:[]}});
+    if(outcome==='failed'||outcome==='archive-error') await assert.rejects(pending);
+    else await pending;
+    assert.equal(calls,outcome==='archive-error'?1:0,outcome);
+    assert.equal(f.exportJson().record_scope,'local',outcome);
+    assert.ok(f.videoRecord.push('mark','info','still-active',{}),outcome);
+    assert.match(JSON.stringify(f.exportJson()),/preserved/,outcome);
+  }
+});
+
 test('default admin diagnostics and intentional local restart work without granting local permission to a guest', async () => {
   const f=fixture(), v=await f.open({supportsRTC:false});
   assert.ok(f.videoRecord.push('fixture','info','ambient-admin',{}));
@@ -737,12 +890,22 @@ test('selective recording drains all pending batches in order without raw fields
     if(path.endsWith('/record/checkpoint')) batches.push(body);
     return path.endsWith('/start')?{ok:true,viewer_token:'local'}:{ok:true};
   }});
-  await f.open({supportsRTC:false});
+  const v=await f.open({supportsRTC:false});
+  f.raw(v,1,true);const el=f.state.videoEl;el.fire();
   await f.mirrorRecord.start(true);
+  warmFrames(f,el);f.advance(220);el.fire();
+  const probe=cadenceRequests(v)[0];
+  v.recv({type:'video_cadence',token:probe.token,sample:{gatewayGapMs:200,gatewayGapAgeMs:22,sourcePtsGapMs:32,secret:'private'}});
+  assert.ok(f.videoRecord.markStutter());
   for(let i=0;i<77;i++) f.videoRecord.push('fixture','info','private',{rttMs:i,sdp:'private'});
   await f.mirrorRecord.stop();
   await new Promise(resolve=>setImmediate(resolve));
   const samples=batches.flatMap(b=>b.entries).filter(e=>e.kind==='fixture');
+  const events=batches.flatMap(b=>b.entries).filter(e=>['stutter_mark','frame_gap'].includes(e.kind));
+  assert.equal(events.length,2);
+  assert.equal(events[0].data.sourcePtsGapMs,32);
+  assert.equal(events[1].data.displayGapMs,220);
+  assert.doesNotMatch(JSON.stringify(events),/private|secret/);
   assert.deepEqual(samples.map(e=>e.data.rttMs),Array.from({length:77},(_,i)=>i));
   assert.ok(batches.every(b=>b.entries.length<=32));
   assert.equal(batches.at(-1).status,'finished');

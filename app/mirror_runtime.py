@@ -4,6 +4,7 @@ import struct
 import threading
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
@@ -614,6 +615,9 @@ class MirrorSession:
         self._last_published_frame_gap_ms: float | None = None
         self._max_published_frame_gap_ms = 0.0
         self._published_frame_count = 0
+        # Numeric observations only. WebRTC viewers use a separate Go sender, so
+        # these describe the gateway's mirror copy, never its per-peer send time.
+        self._cadence = deque(maxlen=384)
         self._video_width = 0
         self._video_height = 0
         # 起流时设备所处的显示方向（0..3；读不到就是 None）。跟随设备转屏的基线。
@@ -672,6 +676,7 @@ class MirrorSession:
         self._deferred_rtc_refresh = None
         with self._video_generation_lock:
             self._clear_join_cache()
+            self._cadence.clear()
             self._video_generation += 1
             return self._video_generation
 
@@ -1642,8 +1647,9 @@ class MirrorSession:
             for packet in demuxer.feed(data):
                 if generation is not None and not self._generation_is_current(generation):
                     return
+                received_at = time.monotonic()
                 if assembler is None:
-                    self._process_packet(packet, generation)
+                    self._process_packet(packet, generation, received_at=received_at)
                     continue
                 # A scrcpy packet ends at a codec output boundary, unlike a
                 # TCP read. Flush there even when no later frame will arrive.
@@ -1651,12 +1657,14 @@ class MirrorSession:
                 units = assembler.feed(normalize_h264_payload(packet.payload))
                 units.extend(assembler.flush())
                 for access_unit in units:
-                    self._process_access_unit(access_unit, generation)
+                    self._process_access_unit(access_unit, generation, received_at=received_at,
+                                              pts_us=packet.pts if len(units) == 1 and not packet.config else None)
             return
         for nal in self.video_parser.feed(data):
             self._process_nal(nal, generation)
 
-    def _process_packet(self, packet: ScrcpyPacket, generation: int | None = None) -> None:
+    def _process_packet(self, packet: ScrcpyPacket, generation: int | None = None,
+                        *, received_at: float | None = None) -> None:
         packet_width = int(getattr(packet, "width", 0) or 0)
         packet_height = int(getattr(packet, "height", 0) or 0)
         if 0 < packet_width <= 0xFFFF and 0 < packet_height <= 0xFFFF:
@@ -1725,6 +1733,8 @@ class MirrorSession:
         self.loop.call_soon_threadsafe(
             lambda: self.publish_access_unit(
                 payload_to_send,
+                received_at=received_at,
+                pts_us=packet.pts,
                 keyframe=keyframe,
                 contains_config=bool(config),
                 discontinuity=discontinuity,
@@ -1734,7 +1744,8 @@ class MirrorSession:
             )
         )
 
-    def _process_access_unit(self, access_unit: H264AccessUnit, generation: int | None = None) -> None:
+    def _process_access_unit(self, access_unit: H264AccessUnit, generation: int | None = None,
+                             *, received_at: float | None = None, pts_us: int | None = None) -> None:
         payload = access_unit.payload
         contains_sps = False
         contains_pps = False
@@ -1775,6 +1786,8 @@ class MirrorSession:
         self.loop.call_soon_threadsafe(
             lambda: self.publish_access_unit(
                 payload,
+                received_at=received_at,
+                pts_us=pts_us,
                 keyframe=access_unit.keyframe and bool(config),
                 contains_config=contains_config,
                 discontinuity=discontinuity,
@@ -1906,6 +1919,24 @@ class MirrorSession:
         self._replay_raw_tail(client)
         return not client.needs_keyframe
 
+    def frame_cadence(self, now: float, window_ms: int) -> dict:
+        """Report the largest ingress gap with its own PTS delta, on the video loop."""
+        start = now - min(3000, max(100, window_ms)) / 1000
+        rows = [row for row in self._cadence if start <= row[0] <= now]
+        result = {"gatewayFrames": len(rows)}
+        if not rows:
+            return result
+        result["gatewayAgeMs"] = round((now - rows[-1][0]) * 1000, 1)
+        result["gatewayWorkMs"] = round(1000 * max(row[1] - row[0] for row in rows), 1)
+        if len(rows) >= 2:
+            a, b = max(zip(rows, rows[1:]), key=lambda pair: pair[1][0] - pair[0][0])
+            result["gatewayGapMs"] = round((b[0] - a[0]) * 1000, 1)
+            result["gatewayGapAgeMs"] = round((now - b[0]) * 1000, 1)
+            result["gatewaySeq"] = b[3]
+            if a[2] is not None and b[2] is not None and 0 < b[2] - a[2] <= 3_000_000:
+                result["sourcePtsGapMs"] = round((b[2] - a[2]) / 1000, 1)
+        return result
+
     def publish_access_unit(
         self,
         payload: bytes,
@@ -1916,6 +1947,8 @@ class MirrorSession:
         generation: int | None = None,
         width: int = 0,
         height: int = 0,
+        received_at: float | None = None,
+        pts_us: int | None = None,
     ) -> None:
         if generation is not None and not self._generation_is_current(generation):
             return
@@ -1929,6 +1962,10 @@ class MirrorSession:
         self._last_published_frame_at = now
         self._published_frame_count += 1
         self._raw_frame_sequence = (self._raw_frame_sequence + 1) & 0xFFFFFFFF or 1
+        if discontinuity:
+            self._cadence.clear()
+        if received_at is not None and received_at <= now:
+            self._cadence.append((received_at, now, pts_us, self._raw_frame_sequence))
         packet_width = int(width or self._video_width)
         packet_height = int(height or self._video_height)
         packet_width = packet_width if 0 <= packet_width <= 0xFFFF else 0

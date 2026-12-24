@@ -190,6 +190,16 @@ async def api_record_history(device_id: str, request: Request, response: Respons
     return await asyncio.to_thread(record_history.history, device, session, max(0, offset))
 
 
+@router.get("/api/devices/{device_id}/mirror/record/history/export")
+async def api_record_history_export(device_id: str, request: Request, session: str):
+    security.require_admin(request)
+    device = await asyncio.to_thread(resolve_device_or_404, device_id)
+    payload = await asyncio.to_thread(record_history.export_json, device, session)
+    if payload is None:
+        _raise_for_error("record_session_missing")
+    return Response(content=payload, media_type="application/json", headers={"Cache-Control": "no-store"})
+
+
 @router.post("/api/devices/{device_id}/mirror/record/delete")
 async def api_record_delete(device_id: str, request: Request):
     security.verify_csrf(request)

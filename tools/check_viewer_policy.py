@@ -18,6 +18,22 @@ class PolicyChecks(unittest.TestCase):
     def setUp(self):
         self.policy = dict(storage.viewer_stop_settings(storage.DEFAULT_SETTINGS), viewer_focus_enabled=False)
 
+    def test_countdown_never_exceeds_initial_or_renewed_limit(self):
+        viewer = ClientSession("a", "user", Mock())
+        viewer.watch_policy = dict(self.policy, max_session_minutes=2, viewer_control_renew_enabled=True)
+        # (8.002 + 120) - 8.002 is 120.00000000000001 on a binary64 clock.
+        for renewed in (False, True):
+            viewer.watch_since = 0.0 if renewed else 8.002
+            viewer.renewed_at = 8.002 if renewed else None
+            for elapsed, expected in ((0, 120), (1.3, 119), (119.9, 1)):
+                with self.subTest(renewed=renewed, elapsed=elapsed), patch.object(
+                    ws.time, "monotonic", return_value=8.002 + elapsed
+                ):
+                    self.assertEqual(ws._remaining_limit(viewer), expected)
+                    self.assertEqual(ws._watch_deadline(viewer), 8.002 + 120)
+        viewer.watch_policy["max_session_minutes"] = 0
+        self.assertEqual(ws._remaining_limit(viewer), 0)
+
     def test_focus_pause_and_stable_reset(self):
         policy = storage.viewer_stop_settings(storage.DEFAULT_SETTINGS)
         self.assertTrue(policy["viewer_focus_enabled"])
@@ -165,6 +181,75 @@ class ConnectionChecks(unittest.IsolatedAsyncioTestCase):
         ws._renew_control_viewer(session, lease, "user", "wrong", time.monotonic())
         ws._renew_control_viewer(session, lease, "other", "ctrl", time.monotonic())
         self.assertIsNone(viewer.renewed_at)
+
+    async def test_real_demux_preserves_source_frame_spacing_without_retaining_frame_payloads(self):
+        with patch.object(storage, 'get_settings', return_value={}):
+            session = MirrorSession('d', 'test', asyncio.get_running_loop())
+        session._reset_video_state('raw', '5.1')
+        payload = bytes.fromhex('000000014180')
+        for pts in (901000, 936000):
+            packet = pts.to_bytes(8, 'big') + len(payload).to_bytes(4, 'big') + payload
+            session.publish_video(packet[:6])
+            session.publish_video(packet[6:])
+            await asyncio.sleep(0)
+        result = session.frame_cadence(time.monotonic(), 3000)
+        self.assertEqual(result['gatewayFrames'], 2)
+        self.assertEqual(result['sourcePtsGapMs'], 35)
+        self.assertTrue(all(type(value) in (int, float) for row in session._cadence for value in row))
+
+    async def test_gateway_gap_uses_the_same_pts_pair_and_resets(self):
+        with patch.object(storage, 'get_settings', return_value={}):
+            session = MirrorSession('d', 'test', asyncio.get_running_loop())
+        now = time.monotonic()
+        def feed(age, pts, reset=False):
+            with patch('app.mirror_runtime.time.monotonic', return_value=now-age+0.003):
+                session.publish_access_unit(b'video', keyframe=False, received_at=now-age, pts_us=pts, discontinuity=reset)
+        feed(4, 900)
+        feed(.35, 1000)
+        feed(.15, 34000)
+        feed(.12, 200000)
+        self.assertEqual(session.frame_cadence(now, 3000), dict(gatewayFrames=3, gatewayAgeMs=120,
+                         gatewayWorkMs=3, gatewayGapMs=200, gatewayGapAgeMs=150, gatewaySeq=3, sourcePtsGapMs=33))
+        self.assertEqual(session.frame_cadence(now, 100), {'gatewayFrames': 0})
+        feed(.1, 200, True)
+        feed(.05, 100)
+        result = session.frame_cadence(now, 3000)
+        self.assertEqual(result['gatewayFrames'], 2)
+        self.assertNotIn('sourcePtsGapMs', result)
+        session._advance_video_generation()
+        self.assertEqual(session.frame_cadence(now, 3000), {'gatewayFrames': 0})
+
+    async def test_cadence_probe_never_displaces_video_or_refreshes_activity(self):
+        for mode in ('rtc', 'raw', 'busy', 'grid', 'stopped', 'tiny'):
+            socket = AsyncMock()
+            client = ClientSession('a', 'user', socket, grid_view=mode == 'grid', rtc_active=mode == 'rtc')
+            client.watch_policy = storage.viewer_stop_settings(storage.DEFAULT_SETTINGS)
+            if mode == 'busy':
+                client.queue.put_nowait(b'video')
+            if mode == 'tiny':
+                client.queue_limit = 1
+            session = Mock(running=mode != 'stopped')
+            session._current_video_generation.return_value = 4
+            session.frame_cadence.return_value = {'gatewayFrames': 2}
+            def probe(token, window):
+                return json.dumps(dict(type='video_cadence', token=token, windowMs=window))
+            def receive():
+                yield probe(True, 3000)
+                yield probe(1, 3001)
+                yield probe('bad', 200)
+                yield probe(2, 3000)
+                if mode in ('rtc', 'raw'):
+                    self.assertEqual(client.queue.get_nowait().payload, dict(type='video_cadence', token=2,
+                                     epoch=4, sample={'gatewayFrames': 2}))
+                yield probe(3, 500)
+                yield json.dumps({'type': 'viewer_end', 'mode': 'hidden'})
+            socket.receive_text.side_effect = receive()
+            await ws._video_receiver(socket, client, session, 'd', 'user', None, ws._VideoStreamState())
+            self.assertEqual(session.frame_cadence.call_count, int(mode in ('rtc', 'raw')))
+            if mode == 'busy':
+                self.assertEqual(client.queue.get_nowait(), b'video')
+            self.assertIsNone(client.renewed_at)
+            self.assertTrue(client.queue.empty())
 
     async def test_video_ping_is_bounded_and_never_displaces_frames(self):
         for busy in (False, True):

@@ -465,6 +465,9 @@ async def _video_sender(
                 continue
             if isinstance(frame, StreamNotice):
                 kind = frame.payload.get("type")
+                if kind == "video_cadence" and (session is None or
+                        frame.payload.pop("epoch", None) != session._current_video_generation()):
+                    continue
                 if kind == "rtc_turn" and (
                     not state.turn_requested or state.epoch != frame.payload.get("rtc_epoch")
                     or session is None or state.epoch != session._current_video_generation()
@@ -529,7 +532,11 @@ def _watch_deadline(client: ClientSession) -> float | None:
 
 def _remaining_limit(client: ClientSession) -> int:
     deadline = _watch_deadline(client)
-    return max(1, math.ceil(deadline - time.monotonic())) if deadline is not None else 0
+    if deadline is None:
+        return 0
+    # Adding the duration to a fractional monotonic clock can round up by one ULP.
+    maximum = client.watch_policy["max_session_minutes"] * 60
+    return max(1, min(maximum, math.ceil(deadline - time.monotonic())))
 
 
 def _renew_control_viewer(session, lease, username, control_id, now):
@@ -559,6 +566,7 @@ async def _video_receiver(
 ) -> None:
     activity = ViewerActivity()
     next_video_ping = 0.0
+    next_cadence = 0.0
     policy = client.watch_policy or await connection_policy(websocket)
     client.watch_policy = policy
     next_policy = time.monotonic() + 5
@@ -634,6 +642,19 @@ async def _video_receiver(
                 continue
             # Evaluate the old state before accepting a late focus or activity message.
             if activity.expired(policy, client.grid_view, time.monotonic()):
+                continue
+            if msg.get("type") == "video_cadence":
+                # On-demand summary for this viewer's stream. No timers, DB reads,
+                # viewer activity renewal or eviction of queued media.
+                token, window = msg.get("token"), msg.get("windowMs")
+                now = time.monotonic()
+                if (type(token) is int and 0 < token <= 0x7FFFFFFF and type(window) is int
+                        and 100 <= window <= 3000 and now >= next_cadence and not client.grid_view
+                        and not client.terminated and client.queue.empty() and client.soft_limit() > 1 and session.running):
+                    next_cadence = now + 1
+                    client.push_notice({"type": "video_cadence", "token": token,
+                                        "epoch": session._current_video_generation(),
+                                        "sample": session.frame_cadence(now, window)})
                 continue
             if msg.get("type") == "video_ping":
                 # Best effort only. Never displace a frame or refresh viewer activity.

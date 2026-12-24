@@ -366,6 +366,10 @@
         <button class="vp-close" id="tl-close" type="button" aria-label="关闭"><i data-lucide="x"></i></button>
       </header>
       <div class="tl-stats" id="tl-stats"></div>
+      <details class="tl-recent" id="tl-recent" hidden>
+        <summary id="tl-recent-title"></summary>
+        <div id="tl-recent-evidence"></div>
+      </details>
       <div class="tl-toolbar">
         <button class="tl-btn" id="tl-copy" type="button"><i data-lucide="clipboard-copy"></i>复制</button>
         <button class="tl-btn" id="tl-export" type="button"><i data-lucide="download"></i>导出 JSON</button>
@@ -483,6 +487,7 @@
         <b id="tl-float-title">投屏记录中</b>
         <span class="tl-float-meta" id="tl-float-meta">0 条 · 0 错误</span>
       </button>
+      <button class="tl-float-mark" id="tl-float-mark" type="button" title="标记最近 3 秒的画面停顿" hidden>刚才卡了</button>
       <button class="tl-float-stop" id="tl-float-stop" type="button" title="停止记录" aria-label="停止记录"><i data-lucide="square"></i></button>
     </div>
     <div class="vp-backdrop" id="vp-backdrop" aria-hidden="true"></div>
