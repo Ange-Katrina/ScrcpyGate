@@ -206,12 +206,18 @@ func TestMirrorSockets(t *testing.T) {
 	}
 	inject(ctrl, touch(0, 1, 50))
 	inject(ctrl, touch(0, 2, 80))
+	inject(ctrl, touch(0, 3, 110))
+	// Lifting the middle finger must leave both other drags active and allow its ID to be reused.
+	inject(ctrl, touch(2, 2, 85))
+	inject(ctrl, touch(1, 2, 85))
+	inject(ctrl, touch(2, 3, 120))
 	inject(ctrl, touch(2, 1, 60))
+	inject(ctrl, touch(0, 2, 90))
 	wsjson.Write(ctx, other, M{"type": "takeover_control"})
 	if receive(other, "control_lock")["ok"] != true {
 		t.Fatal("takeover failed")
 	}
-	releases := map[byte][]byte{1: touch(1, 1, 60), 2: touch(1, 2, 80)}
+	releases := map[byte][]byte{1: touch(1, 1, 60), 2: touch(1, 2, 90), 3: touch(1, 3, 120)}
 	for len(releases) > 0 {
 		got := next()
 		if len(got) != 32 || !bytes.Equal(got, releases[got[3]]) {
