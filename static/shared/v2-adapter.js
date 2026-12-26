@@ -938,9 +938,9 @@
     if (d.enabled === false || raw === 'disabled') return result('disabled', '已禁用');
     if (['device', 'connected', 'online', 'ready'].includes(raw)) return result('online', '在线');
     if (['checking', 'connecting'].includes(raw)) return result('connecting', '检查中');
-    if (['network_unreachable', 'unreachable', 'timeout'].includes(raw)) return result('offline', '无法连接');
+    if (['network_unreachable', 'unreachable', 'timeout'].includes(raw)) return result('offline', '网络不可达');
     if (['disconnected', 'offline', 'missing'].includes(raw)) return result('offline', '离线');
-    if (raw === 'unauthorized') return result('check-fail', 'ADB 未授权');
+    if (raw === 'unauthorized') return result('check-fail', '等待设备授权');
     if (raw === 'unknown' && !d.last_checked_at && !d.last_error) return result('unknown', '未检查');
     return result('check-fail', '检测失败');
   }
@@ -7533,7 +7533,7 @@
     var settings = data.settings || {};
     return {
       ok: true,
-      enabled: settings.accessLogEnabled !== false,
+      enabled: settings.accessLogEnabled === true,
       retentionDays: settings.accessRetentionDays == null ? null : Number(settings.accessRetentionDays)
     };
   }

@@ -178,7 +178,7 @@
     if (!els.health) return;
     var observation = (state.summary && state.summary.observation) || {};
     var settings = (state.summary && state.summary.settings) || {};
-    var enabled = observation.enabled !== undefined ? observation.enabled : settings.accessLogEnabled !== false;
+    var enabled = observation.enabled !== undefined ? observation.enabled : settings.accessLogEnabled === true;
     var sampled = observation.sampled === true;
     var pieces = [enabled ? '记录中' : '已停止记录'];
     if (observation.retention_days === 0) pieces.push('不清理');
@@ -201,7 +201,7 @@
     var settings = (state.summary && state.summary.settings) || {};
     var observation = (state.summary && state.summary.observation) || {};
     if (els.enabled) {
-      els.enabled.setAttribute('aria-checked', settings.accessLogEnabled === false ? 'false' : 'true');
+      els.enabled.setAttribute('aria-checked', String(settings.accessLogEnabled === true));
     }
     if (els.retention) {
       var days = settings.accessRetentionDays;

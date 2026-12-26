@@ -182,7 +182,7 @@
         包含未登录访客；不记录查询参数、正文或 Cookie。
        </span>
       </div>
-      <button aria-checked="true" aria-label="记录访问" class="guard-switch sg-switch" data-field="access_log_enabled" id="vis-enabled" role="switch" type="button">
+      <button aria-checked="false" aria-label="记录访问" class="guard-switch sg-switch" data-field="access_log_enabled" id="vis-enabled" role="switch" type="button">
        <i>
        </i>
       </button>
@@ -220,21 +220,24 @@
       </div>
      </div>
     </details>
-    <ul aria-label="访问统计" class="vis-stats" id="vis-stats">
-    </ul>
-    <div class="vis-hints" hidden="" id="vis-hints">
-     <div class="vis-hints-head">
-      <i data-lucide="scan-search">
-      </i>
-      <b>
-       可疑访问线索
-      </b>
-      <span id="vis-hints-note">
-      </span>
-     </div>
-     <ul id="vis-hints-list">
+    <details class="sec-disclosure" id="vis-analysis" data-start-closed>
+     <summary>访问统计与线索<i aria-hidden="true" data-lucide="chevron-down"></i></summary>
+     <ul aria-label="访问统计" class="vis-stats" id="vis-stats">
      </ul>
-    </div>
+     <div class="vis-hints" hidden="" id="vis-hints">
+      <div class="vis-hints-head">
+       <i data-lucide="scan-search">
+       </i>
+       <b>
+        可疑访问线索
+       </b>
+       <span id="vis-hints-note">
+       </span>
+      </div>
+      <ul id="vis-hints-list">
+      </ul>
+     </div>
+    </details>
     <div aria-label="访问记录筛选" class="vis-filters" role="group">
      <label class="vis-filter">
       <span>

@@ -66,3 +66,19 @@ test('each language change emits once and persists the same locale as ALAS', () 
   assert.equal(storage.get('scrcpygate:locale'), 'en-US');
   assert.match(document.cookie, /^scrcpygate_locale=en-US;/);
 });
+
+// Keep the action implied by each ADB state visible in both locales.
+test('device status distinguishes network failure from a pending authorization', () => {
+  const adapter = fs.readFileSync(require.resolve('../static/shared/v2-adapter.js'), 'utf8');
+  const code = adapter.slice(adapter.indexOf('function deviceConnection('), adapter.indexOf('function lockUsername('));
+  const connection = vm.runInNewContext(code + 'deviceConnection');
+  const {i18n} = boot('en-US');
+  for (const [adb_state, status, label] of [
+    ['network_unreachable', 'offline', 'Network unreachable'],
+    ['unauthorized', 'check-fail', 'Waiting for device authorization']
+  ]) {
+    const result = connection({adb_state});
+    assert.equal(result.status, status);
+    assert.equal(i18n.t(result.connectionLabel), label);
+  }
+});

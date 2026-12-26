@@ -10,6 +10,7 @@
 
       /* ===== 全局状态 ===== */
       var selectedId = null;
+      var alasEnabled = false;
       var query = '';
       var filter = 'all';
       var mirrorFilter = 'all';
@@ -104,11 +105,10 @@
       function normalizeDeviceStatus(d) {
         d = d || {};
         if (d.enabled === false) return 'disabled';
-        var raw = String(d.status || d.state || d.health || '').trim().toLowerCase();
+        var raw = String(d.status || d.adb_state || d.state || d.health || '').trim().toLowerCase();
         if (!raw && typeof d.online === 'boolean') return d.online ? 'online' : 'offline';
-        if (['online', 'healthy', 'connected', 'running', 'ready', 'ok'].indexOf(raw) >= 0) return 'online';
+        if (['online', 'device', 'healthy', 'connected', 'running', 'ready', 'ok'].indexOf(raw) >= 0) return 'online';
         if (['offline', 'disconnected', 'network_unreachable'].indexOf(raw) >= 0) return 'offline';
-        if (raw === 'unauthorized') return 'unauthorized';
         if (['connecting', 'pending'].indexOf(raw) >= 0) return 'connecting';
         if (['check-fail', 'check_failed', 'error', 'failed', 'unreachable'].indexOf(raw) >= 0) return 'check-fail';
         return 'unknown';
@@ -123,10 +123,8 @@
           codec: d.codec || null,
           quality: d.quality || null,
           adb: d.adb || d.address || d.endpoint || '',
-          note: d.note || d.description || '',
           enabled: d.enabled !== false,
           status: status,
-          adbState: d.adb_state || d.state || '',
           connectionLabel: d.connectionLabel,
           latency: d.latency == null ? null : d.latency,
           heartbeat: d.heartbeat || d.lastSeen || '—',
@@ -211,7 +209,7 @@
         drawer.removeAttribute('inert');
         mask.hidden = false;
         refreshIcons();
-        setTimeout(function () { $('devFormName').focus(); }, 60);
+        setTimeout(function () { $('devFormAdb').focus(); }, 60);
       }
       function closeDrawer() {
         var drawer = $('devDrawer'), mask = $('devDrawerMask');
@@ -225,6 +223,12 @@
       }
 
       var accessState = { permissions: [], permissionBaseline: {}, users: [], alas: [], configs: [], activeTab: 'users', grantContext: '' };
+      // Mirror the gateway switch without hiding the navigation entry used for setup.
+      window.addEventListener('scrcpygate:workbench-alas-availability', function (event) {
+        alasEnabled = event.detail.enabled;
+        document.querySelectorAll('[data-alas-only]').forEach(function (el) { el.hidden = !alasEnabled; });
+        if (!alasEnabled && accessState.activeTab === 'alas') switchAccessTab('users');
+      });
       function closeAccessDrawer() {
         var drawer = $('devAccessDrawer'), mask = $('devAccessMask');
         if (!drawer || !drawer.classList.contains('open')) return;
@@ -296,10 +300,10 @@
         var bindings = accessBindingsForDevice().length;
         $('devAccessUsersCount').textContent = String(granted);
         $('devAccessAlasCount').textContent = String(bindings);
-        $('devAccessDeviceMeta').textContent = granted + ' 位用户可观看 · ' + bindings + ' 个 ALAS 关联';
+        $('devAccessDeviceMeta').textContent = granted + ' 位用户可观看' + (alasEnabled ? ' · ' + bindings + ' 个 ALAS 关联' : '');
       }
       function switchAccessTab(tab, focus) {
-        accessState.activeTab = tab === 'alas' ? 'alas' : 'users';
+        accessState.activeTab = alasEnabled && tab === 'alas' ? 'alas' : 'users';
         document.querySelectorAll('[data-access-tab]').forEach(function (button) {
           var active = button.getAttribute('data-access-tab') === accessState.activeTab;
           button.setAttribute('aria-selected', active ? 'true' : 'false');
@@ -409,8 +413,8 @@
       function loadAccessData() {
         return Promise.all([
           window.ScrcpyGateApi.configured('permissions.catalog', { method: 'GET' }),
-          window.ScrcpyGateApi.configured('alas.permissions.catalog', { method: 'GET' }),
-          window.ScrcpyGateApi.configured('alas.catalog', { method: 'GET' })
+          alasEnabled ? window.ScrcpyGateApi.configured('alas.permissions.catalog', { method: 'GET' }) : {},
+          alasEnabled ? window.ScrcpyGateApi.configured('alas.catalog', { method: 'GET' }) : {}
         ]).then(function (items) {
           accessState.permissions = items[0].permissions || [];
           accessState.users = items[0].users || items[1].users || [];
@@ -595,14 +599,10 @@
       /* ===== 状态模型 ===== */
       function statusMeta(d) {
         var st = d.status;
-        var text = st === 'unauthorized' ? '等待设备授权' : (st === 'offline' && d.adbState === 'network_unreachable' ? '网络不可达' : (dashboard.statusLabel ? dashboard.statusLabel(st) : (
-          st === 'disabled' ? '已禁用' : (st === 'online' ? '在线' : (st === 'offline' ? '离线' : (st === 'connecting' ? '连接中' : (st === 'check-fail' ? '检测失败' : '未检查'))))
-        )));
-        if (d.connectionLabel) text = tr(d.connectionLabel);
+        var text = d.connectionLabel ? tr(d.connectionLabel) : (dashboard.statusLabel ? dashboard.statusLabel(st) : tr('未检查'));
         if (st === 'disabled') { return { chip: 'dev-chip-disabled', text: text }; }
         if (st === 'online') { return { chip: 'dev-chip-online', text: text }; }
         if (st === 'offline') { return { chip: 'dev-chip-offline', text: text }; }
-        if (st === 'unauthorized') { return { chip: 'dev-chip-offline', text: text }; }
         if (st === 'connecting') { return { chip: 'dev-chip-connecting', text: text }; }
         if (st === 'check-fail') { return { chip: 'dev-chip-checkfail', text: text }; }
         return { chip: 'dev-chip-unknown', text: text };
@@ -663,10 +663,10 @@
           if (mirrorFilter === 'mirroring' && !d.streaming) { continue; }
           if (mirrorFilter === 'idle' && d.streaming) { continue; }
           if (q) {
-            var hay = ((d.name || '') + ' ' + (d.adb || '') + ' ' + (d.note || '')).toLowerCase();
+            var hay = ((d.name || '') + ' ' + (d.adb || '')).toLowerCase();
             if (hay.indexOf(q) === -1) { continue; }
           }
-          var sub = (d.note || '未设置备注') + ' · ' + (d.adb || '未配置 ADB');
+          var sub = d.adb || '未配置 ADB';
           var sel = selectedId === d.id ? ' active' : '';
           var metaExtra = (d.status === 'online' && d.latency != null) ? '<span class="ping">' + esc(d.latency) + ' ms</span>' : '';
           out += '<button class="alas-list-button' + sel + '" type="button" data-did="' + esc(d.id) + '">'
@@ -892,7 +892,6 @@
         $('devFormSaveBtn').innerHTML = icon('check') + '<span>保存设备</span>';
         $('devFormName').value = '';
         $('devFormAdb').value = '';
-        $('devFormNote').value = '';
         $('devFormEnabled').checked = true;
         clearFormError();
         openDrawer();
@@ -907,7 +906,6 @@
         $('devFormSaveBtn').innerHTML = icon('check') + '<span>保存修改</span>';
         $('devFormName').value = d.name;
         $('devFormAdb').value = d.adb || '';
-        $('devFormNote').value = d.note || '';
         $('devFormEnabled').checked = !!d.enabled;
         clearFormError();
         openDrawer();
@@ -923,12 +921,10 @@
       function saveForm() {
         var name = $('devFormName').value.trim();
         var adb = $('devFormAdb').value.trim();
-        var ok = true;
-        if (!adb) { $('devFormAdb').classList.add('err'); ok = false; }
-        if (!ok) { showFormError('请填写 ADB 地址'); return; }
+        if (!adb) { $('devFormAdb').classList.add('err'); showFormError('请填写 ADB 地址'); return; }
         var btn = $('devFormSaveBtn');
         setLoading(btn, true, '保存中…');
-        var body = { name: name, address: adb, note: $('devFormNote').value.trim(), enabled: $('devFormEnabled').checked };
+        var body = { name: name, address: adb, enabled: $('devFormEnabled').checked };
         var request = modalMode === 'add'
           ? window.ScrcpyGateApi.configured('devices.create', { method: 'POST', body: body })
           : window.ScrcpyGateApi.configured('devices.update', { params: { id: editingId }, method: 'PUT', body: body });

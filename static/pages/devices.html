@@ -166,7 +166,7 @@
                 <div class="dev-fact"><span>控制权</span><strong id="devFactController">—</strong></div>
                 <div class="dev-fact"><span>投屏状态</span><strong id="devFactStreaming">—</strong></div>
                 <div class="dev-fact"><span>启用状态</span><strong id="devFactEnabled">—</strong></div>
-                <div class="dev-fact"><span>关联 ALAS</span><strong id="devFactAlas">—</strong></div>
+                <div class="dev-fact" data-alas-only hidden><span>关联 ALAS</span><strong id="devFactAlas">—</strong></div>
                 <div class="dev-fact"><span id="devFactErrorLabel">最近错误</span><strong id="devFactError">无错误</strong></div>
               </div>
 
@@ -184,7 +184,7 @@
                   <div class="dev-card-head"><div><h3>关联入口</h3><span>快速跳转到相关管理</span></div></div>
                   <div class="dev-link-list">
                     <div class="dev-link-row"><div><strong>用户权限</strong><span>查看可观看和可控制用户</span></div><a class="btn-ghost dev-btn-sm" id="devUsersLinkBtn" href="/users">打开</a></div>
-                    <div class="dev-link-row"><div><strong>ALAS 关联</strong><span id="devAlasLinkCopy">当前未绑定 ALAS 配置</span></div><a class="btn-ghost dev-btn-sm" id="devAlasLinkBtn" href="/alas">打开</a></div>
+                    <div class="dev-link-row" data-alas-only hidden><div><strong>ALAS 关联</strong><span id="devAlasLinkCopy">当前未绑定 ALAS 配置</span></div><a class="btn-ghost dev-btn-sm" id="devAlasLinkBtn" href="/alas">打开</a></div>
                     <div class="dev-link-row"><div><strong>设备日志</strong><span>连接、投屏和控制事件</span></div><a class="btn-ghost dev-btn-sm" id="devLogsLinkBtn" href="/logs">打开</a></div>
                   </div>
                 </article>
@@ -218,17 +218,13 @@
     </div>
     <div class="alas-drawer-body">
       <div class="alas-field">
-        <label for="devFormName">设备显示名称</label>
-        <input class="alas-input" type="text" id="devFormName" placeholder="留空时使用 ADB 地址" spellcheck="false" autocomplete="off">
-      </div>
-      <div class="alas-field">
         <label for="devFormAdb">ADB 地址 <span class="dev-required">*</span></label>
-        <input class="alas-input dev-mono" type="text" id="devFormAdb" placeholder="IP、主机:端口或 USB 序列号" spellcheck="false" autocomplete="off">
+        <input class="alas-input dev-mono" type="text" id="devFormAdb" required placeholder="IP、主机:端口或 USB 序列号" spellcheck="false" autocomplete="off">
         <small>仅填写 IP 时自动使用端口 5555，显式端口和 IPv6 会保留</small>
       </div>
       <div class="alas-field">
-        <label for="devFormNote">备注</label>
-        <input class="alas-input" type="text" id="devFormNote" placeholder="用途 / 位置等补充说明" spellcheck="false" autocomplete="off">
+        <label for="devFormName">设备显示名称</label>
+        <input class="alas-input" type="text" id="devFormName" placeholder="留空时使用 ADB 地址" spellcheck="false" autocomplete="off">
       </div>
       <div class="alas-toggle-row">
         <div><strong>启用设备</strong><p>停用时设备将标记为禁用，不可投屏</p></div>
@@ -246,7 +242,7 @@
   <div class="alas-drawer-mask" id="devAccessMask" hidden></div>
   <section class="alas-drawer dev-access-drawer" id="devAccessDrawer" role="dialog" aria-modal="true" aria-labelledby="devAccessTitle" aria-hidden="true" inert>
     <div class="alas-drawer-head">
-      <div><h2 id="devAccessTitle">权限与绑定</h2><p id="devAccessSubtitle">分别管理用户访问和 ALAS 关联</p></div>
+      <div><h2 id="devAccessTitle">权限与绑定</h2><p id="devAccessSubtitle" data-alas-only hidden>分别管理用户访问和 ALAS 关联</p></div>
       <button class="alas-row-action" type="button" id="devAccessClose" aria-label="关闭弹窗" title="关闭"><i data-lucide="x"></i></button>
     </div>
     <div class="alas-drawer-body">
@@ -256,7 +252,7 @@
       </div>
       <div class="dev-access-tabs" role="tablist" aria-label="权限与绑定类型">
         <button class="dev-access-tab" id="devAccessUsersTab" type="button" role="tab" aria-selected="true" aria-controls="devAccessUsersPanel" data-access-tab="users"><i data-lucide="users"></i>用户访问<span class="dev-access-count" id="devAccessUsersCount">0</span></button>
-        <button class="dev-access-tab" id="devAccessAlasTab" type="button" role="tab" aria-selected="false" aria-controls="devAccessAlasPanel" data-access-tab="alas"><i data-lucide="bot"></i>ALAS 关联<span class="dev-access-count" id="devAccessAlasCount">0</span></button>
+        <button class="dev-access-tab" id="devAccessAlasTab" data-alas-only hidden type="button" role="tab" aria-selected="false" aria-controls="devAccessAlasPanel" data-access-tab="alas"><i data-lucide="bot"></i>ALAS 关联<span class="dev-access-count" id="devAccessAlasCount">0</span></button>
       </div>
       <section id="devAccessUsersPanel" role="tabpanel" aria-labelledby="devAccessUsersTab">
         <div class="dev-access-panel-head">

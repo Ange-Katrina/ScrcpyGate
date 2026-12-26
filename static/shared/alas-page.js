@@ -308,6 +308,7 @@
          alasLastRefreshAt = Date.now();
          overviewRequest = window.ScrcpyGateApi.configured('alas.overview', { query: { include: 'users,devices,configs,relations', refresh: !autoRefresh }, background: !!(autoRefresh && background) }).then(function (payload) {
            applyOverview(payload);
+           if (serviceEnabled) startAlasHeartbeat(); else stopAlasHeartbeat();
            if (showMessage) { toast('ALAS 数据已刷新', 'success'); }
            return payload;
          }).catch(function (error) {
@@ -1382,7 +1383,6 @@
         setup.close();
         $('setupSecret').value = '';
         loadOverview(false).catch(function () {});
-        startAlasHeartbeat();
       }
       function setupAction(action) {
         if (setupBusy) return;
