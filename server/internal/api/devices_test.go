@@ -48,6 +48,9 @@ func TestDevicesAndGrants(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &resp) != nil || !strings.HasPrefix(resp.ID, "device_") {
 		t.Fatal(w.Code, w.Body)
 	}
+	if w := call(s, "PUT", devices, `{"address":"usb-secret","name":"duplicate"}`, admin, key); w.Code != 409 {
+		t.Fatalf("duplicate address status %d: %s", w.Code, w.Body)
+	}
 	public := db.PublicID(resp.ID)
 	read := func(visible bool) {
 		t.Helper()

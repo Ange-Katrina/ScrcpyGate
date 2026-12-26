@@ -80,7 +80,7 @@ func (m *Manager) Forget(id string) {
 }
 
 // probe only attempts network auto-connect for TCP targets, never USB serials.
-func (m *Manager) probe(ctx context.Context, d Device) Status {
+func (m *Manager) probe(ctx context.Context, d Device, connect bool) Status {
 	out := Status{State: "offline", address: d.Address}
 	if !d.Enabled {
 		out.State = "disabled"
@@ -103,7 +103,7 @@ func (m *Manager) probe(ctx context.Context, d Device) Status {
 		out.Latency = &latency
 	}
 	state, _ := m.ADB.Command(ctx, d.Address, timeout, "get-state")
-	if state != "device" && split == nil && m.cfg.Bool("ADB_AUTOCONNECT", true) {
+	if state != "device" && split == nil && (connect || m.cfg.Bool("ADB_AUTOCONNECT", true)) {
 		m.ADB.Command(ctx, "", timeout, "connect", d.Address)
 		state, _ = m.ADB.Command(ctx, d.Address, timeout, "get-state")
 	}
@@ -129,16 +129,21 @@ func (m *Manager) probe(ctx context.Context, d Device) Status {
 
 // Check leaves passive heartbeats read-only when automatic connections are off.
 func (m *Manager) Check(ctx context.Context, id string, force bool) Status {
-	return m.check(ctx, id, force, false)
+	return m.check(ctx, id, force, false, false)
+}
+
+// CheckConnect actively connects a selected network device regardless of heartbeat settings.
+func (m *Manager) CheckConnect(ctx context.Context, id string) Status {
+	return m.check(ctx, id, true, false, true)
 }
 
 // CheckCapture permits encoder discovery for an explicitly requested stream.
 func (m *Manager) CheckCapture(ctx context.Context, id string) Status {
-	return m.check(ctx, id, false, true)
+	return m.check(ctx, id, false, true, false)
 }
 
 // check serializes probes and discards results if the target changed during I/O.
-func (m *Manager) check(ctx context.Context, id string, force, capture bool) Status {
+func (m *Manager) check(ctx context.Context, id string, force, capture, connect bool) Status {
 	m.mu.Lock()
 	for m.busy[id] != nil {
 		done := m.busy[id]
@@ -178,7 +183,7 @@ func (m *Manager) check(ctx context.Context, id string, force, capture bool) Sta
 	if !force && !discover && probe == old.probeEnabled && old.OK && d.Enabled && old.Checked != nil && now-*old.Checked < int64(max(1, m.cfg.Int("ADB_RECONNECT_BACKOFF", 5))) {
 		return old
 	}
-	st := m.probe(ctx, d)
+	st := m.probe(ctx, d, connect)
 	st.probeEnabled = probe
 	if st.OK && probe {
 		if old.OK {

@@ -114,6 +114,62 @@ func TestValidDeviceAddress(t *testing.T) {
 	}
 }
 
+// TestNormalizeAddress adds the default ADB port only to bare IP addresses.
+func TestNormalizeAddress(t *testing.T) {
+	for input, want := range map[string]string{
+		"192.0.2.10":          "192.0.2.10:5555",
+		"2001:db8::10":        "[2001:db8::10]:5555",
+		"[2001:db8::10]:6000": "[2001:db8::10]:6000",
+		"emulator-5554":       "emulator-5554",
+		"USB01":               "USB01",
+	} {
+		if got := NormalizeAddress(input); got != want {
+			t.Fatalf("NormalizeAddress(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+// TestExplicitConnectionIgnoresPassiveAutoconnectSetting keeps manual checks active.
+func TestExplicitConnectionIgnoresPassiveAutoconnectSetting(t *testing.T) {
+	db, err := storage.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if _, err = db.Exec("INSERT INTO devices(id,name,address,created_at) VALUES ('manual','Manual',?,'now')", listener.Addr().String()); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ADB_AUTOCONNECT", "false")
+	t.Setenv("SCRCPY_CODEC_PROBE", "false")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(db, cfg, ".")
+	attempts := 0
+	m.ADB.Run = func(_ context.Context, args ...string) (string, error) {
+		if args[0] == "connect" {
+			attempts++
+			return "connected", nil
+		}
+		if args[0] == "-s" && args[len(args)-1] == "get-state" && attempts > 0 {
+			return "device", nil
+		}
+		return "offline", nil
+	}
+	if st := m.Check(context.Background(), "manual", false); st.OK || attempts != 0 {
+		t.Fatalf("passive check connected: status=%+v attempts=%d", st, attempts)
+	}
+	if st := m.CheckConnect(context.Background(), "manual"); !st.OK || attempts != 1 {
+		t.Fatalf("explicit check did not connect: status=%+v attempts=%d", st, attempts)
+	}
+}
+
 // TestCodecLimits does not extrapolate from one unsupported screen orientation.
 func TestCodecLimits(t *testing.T) {
 	codec := parseCodec(`{"name":"c2.encoder","min":1000,"max":8000000,"cbr":true,"sizes":{"1920x1080@60":false,"1280x720@30":true}}`)

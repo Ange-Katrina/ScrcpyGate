@@ -139,7 +139,7 @@ func (s *Server) saveDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.Name = strings.TrimSpace(p.Name)
-	p.Address = strings.TrimSpace(p.Address)
+	p.Address = device.NormalizeAddress(strings.TrimSpace(p.Address))
 	d := device.Device{ID: strings.TrimSpace(p.ID), Enabled: true}
 	create := d.ID == ""
 	if create {
@@ -162,7 +162,7 @@ func (s *Server) saveDevice(w http.ResponseWriter, r *http.Request) {
 		d.Address = p.Address
 	}
 	if d.Name == "" {
-		d.Name = "Device"
+		d.Name = d.Address
 	}
 	if p.Enabled != nil {
 		d.Enabled = *p.Enabled
@@ -177,6 +177,15 @@ func (s *Server) saveDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	var duplicate int
+	if e = tx.QueryRow("SELECT count(*) FROM devices WHERE address=? AND id<>?", d.Address, d.ID).Scan(&duplicate); e != nil {
+		fail(w, 503, "device lookup failed")
+		return
+	}
+	if duplicate > 0 {
+		fail(w, 409, "device address already exists")
+		return
+	}
 	if create {
 		_, e = tx.Exec("INSERT INTO devices(id,name,address,enabled,created_at) VALUES(?,?,?,?,?)", d.ID, d.Name, d.Address, d.Enabled, time.Now().Format("2006-01-02 15:04:05"))
 	} else {
@@ -205,7 +214,7 @@ func (s *Server) saveDevice(w http.ResponseWriter, r *http.Request) {
 		s.retireDevice(d.ID)
 		s.devices.Forget(d.ID)
 	}
-	s.devices.Check(r.Context(), d.ID, true)
+	s.devices.CheckConnect(r.Context(), d.ID)
 	items, e := s.deviceList(current(r), true)
 	if e != nil {
 		fail(w, 503, "devices unavailable")
@@ -263,7 +272,7 @@ func (s *Server) adbStatus(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "device not found")
 		return
 	}
-	st := s.devices.Check(r.Context(), id, true)
+	st := s.devices.CheckConnect(r.Context(), id)
 	current(r).action = "device_adb_reconnect"
 	if strings.HasSuffix(r.URL.Path, "/test") {
 		current(r).action = "device_adb_test"

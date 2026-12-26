@@ -107,7 +107,8 @@
         var raw = String(d.status || d.state || d.health || '').trim().toLowerCase();
         if (!raw && typeof d.online === 'boolean') return d.online ? 'online' : 'offline';
         if (['online', 'healthy', 'connected', 'running', 'ready', 'ok'].indexOf(raw) >= 0) return 'online';
-        if (['offline', 'disconnected'].indexOf(raw) >= 0) return 'offline';
+        if (['offline', 'disconnected', 'network_unreachable'].indexOf(raw) >= 0) return 'offline';
+        if (raw === 'unauthorized') return 'unauthorized';
         if (['connecting', 'pending'].indexOf(raw) >= 0) return 'connecting';
         if (['check-fail', 'check_failed', 'error', 'failed', 'unreachable'].indexOf(raw) >= 0) return 'check-fail';
         return 'unknown';
@@ -125,6 +126,7 @@
           note: d.note || d.description || '',
           enabled: d.enabled !== false,
           status: status,
+          adbState: d.adb_state || d.state || '',
           connectionLabel: d.connectionLabel,
           latency: d.latency == null ? null : d.latency,
           heartbeat: d.heartbeat || d.lastSeen || '—',
@@ -593,13 +595,14 @@
       /* ===== 状态模型 ===== */
       function statusMeta(d) {
         var st = d.status;
-        var text = dashboard.statusLabel ? dashboard.statusLabel(st) : (
+        var text = st === 'unauthorized' ? '等待设备授权' : (st === 'offline' && d.adbState === 'network_unreachable' ? '网络不可达' : (dashboard.statusLabel ? dashboard.statusLabel(st) : (
           st === 'disabled' ? '已禁用' : (st === 'online' ? '在线' : (st === 'offline' ? '离线' : (st === 'connecting' ? '连接中' : (st === 'check-fail' ? '检测失败' : '未检查'))))
-        );
+        )));
         if (d.connectionLabel) text = tr(d.connectionLabel);
         if (st === 'disabled') { return { chip: 'dev-chip-disabled', text: text }; }
         if (st === 'online') { return { chip: 'dev-chip-online', text: text }; }
         if (st === 'offline') { return { chip: 'dev-chip-offline', text: text }; }
+        if (st === 'unauthorized') { return { chip: 'dev-chip-offline', text: text }; }
         if (st === 'connecting') { return { chip: 'dev-chip-connecting', text: text }; }
         if (st === 'check-fail') { return { chip: 'dev-chip-checkfail', text: text }; }
         return { chip: 'dev-chip-unknown', text: text };
@@ -921,15 +924,8 @@
         var name = $('devFormName').value.trim();
         var adb = $('devFormAdb').value.trim();
         var ok = true;
-        if (!name) { $('devFormName').classList.add('err'); ok = false; }
         if (!adb) { $('devFormAdb').classList.add('err'); ok = false; }
-        if (!ok) { showFormError(tr('带 * 的字段为必填项')); return; }
-        // 网络 ADB 地址必须带端口：只有点号没有冒号通常是漏写端口。
-        if (adb.indexOf(':') < 0 && adb.indexOf('.') >= 0) {
-          $('devFormAdb').classList.add('err');
-          showFormError(tr('ADB 地址需为 主机:端口 格式，例如 192.0.2.10:5555（USB 设备直接填序列号）'));
-          return;
-        }
+        if (!ok) { showFormError('请填写 ADB 地址'); return; }
         var btn = $('devFormSaveBtn');
         setLoading(btn, true, '保存中…');
         var body = { name: name, address: adb, note: $('devFormNote').value.trim(), enabled: $('devFormEnabled').checked };
@@ -938,10 +934,15 @@
           : window.ScrcpyGateApi.configured('devices.update', { params: { id: editingId }, method: 'PUT', body: body });
         request.then(function (payload) {
           var result = payload && (payload.device || payload.data || payload);
+          var saved = payload && Array.isArray(payload.devices) ? payload.devices.filter(function (item) { return item.id === payload.device_id; })[0] : null;
+          if (saved) result = saved;
           var normalized = normalizeDevice(result);
+          if (!normalized.id && payload) normalized.id = payload.device_id;
           if (modalMode === 'add' && normalized.id) { DEVICES.push(normalized); selectedId = normalized.id; }
           else { var existing = devById(editingId); if (existing && result) Object.assign(existing, normalized); }
-          closeDrawer(); renderAll(); toast('设备信息已保存', 'success');
+          closeDrawer(); renderAll();
+          var current = devById(selectedId);
+          toast(current && current.status !== 'online' ? statusMeta(current).text : '设备已连接', current && current.status !== 'online' ? 'error' : 'success');
         }).catch(function (error) { showFormError(apiError(error)); toast('设备保存失败', 'error'); }).finally(function () { setLoading(btn, false); });
       }
 

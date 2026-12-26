@@ -218,13 +218,13 @@
     </div>
     <div class="alas-drawer-body">
       <div class="alas-field">
-        <label for="devFormName">设备显示名称 <span class="dev-required">*</span></label>
-        <input class="alas-input" type="text" id="devFormName" placeholder="输入设备名称" spellcheck="false" autocomplete="off">
+        <label for="devFormName">设备显示名称</label>
+        <input class="alas-input" type="text" id="devFormName" placeholder="留空时使用 ADB 地址" spellcheck="false" autocomplete="off">
       </div>
       <div class="alas-field">
         <label for="devFormAdb">ADB 地址 <span class="dev-required">*</span></label>
-        <input class="alas-input dev-mono" type="text" id="devFormAdb" placeholder="host:port" spellcheck="false" autocomplete="off">
-        <small>填写设备服务要求的连接地址</small>
+        <input class="alas-input dev-mono" type="text" id="devFormAdb" placeholder="IP、主机:端口或 USB 序列号" spellcheck="false" autocomplete="off">
+        <small>仅填写 IP 时自动使用端口 5555，显式端口和 IPv6 会保留</small>
       </div>
       <div class="alas-field">
         <label for="devFormNote">备注</label>
