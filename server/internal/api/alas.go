@@ -54,7 +54,9 @@ func (s *Server) runtimeSettings() (runtimeSettings, error) {
 		v.token, e = s.db.Unseal("v1:", raw)
 		v.keyFailed = e != nil
 	}
-	v.client, e = alas.NewClient(v.base, v.token)
+	if v.enabled {
+		v.client, e = alas.NewClient(v.base, v.token)
+	}
 	return v, e
 }
 
@@ -180,7 +182,7 @@ func (s *Server) alasCheck(w http.ResponseWriter, r *http.Request) {
 	if raw == "" {
 		raw = v.base
 	}
-	reply(w, 200, probeRuntime(r.Context(), alas.Candidates(raw), v.client.Base, v.token))
+	reply(w, 200, probeRuntime(r.Context(), alas.Candidates(raw), v.base, v.token))
 }
 
 // updateRuntime serializes credential replacement and partial settings changes.
@@ -226,8 +228,8 @@ func (s *Server) updateRuntime(w http.ResponseWriter, r *http.Request) bool {
 		}
 		changes["alas_current_config"] = n
 	}
-	candidates := []string{v.client.Base}
-	dest := v.client.Base
+	candidates := []string{v.base}
+	dest := v.base
 	if p.URL != nil {
 		raw := strings.TrimSpace(*p.URL)
 		if raw == "" {
@@ -252,7 +254,7 @@ func (s *Server) updateRuntime(w http.ResponseWriter, r *http.Request) bool {
 			return false
 		}
 		return true
-	case dest != v.client.Base && (v.token != "" || v.keyFailed):
+	case dest != v.base && (v.token != "" || v.keyFailed):
 		fail(w, 400, "Enter a token for the new ALAS address")
 		return false
 	}

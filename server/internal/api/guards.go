@@ -208,21 +208,43 @@ func (s *Server) enforceExpiry(ctx context.Context) {
 
 // MonitorALAS runs the two opt-in policies independently of ADB, streaming and push workers.
 func (s *Server) MonitorALAS(ctx context.Context) {
-	done := make(chan struct{})
-	go func() { defer close(done); s.monitorHealth(ctx) }()
-	defer func() { <-done }()
-	expiry := time.NewTicker(time.Minute)
-	defer expiry.Stop()
-	exits := time.NewTicker(time.Second)
-	defer exits.Stop()
 	for {
-		select {
-		case <-ctx.Done():
+		if s.db.Setting("alas_enabled", "false") != "true" {
+			timer := time.NewTimer(time.Minute)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+				continue
+			}
+		}
+		workerCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); s.monitorHealth(workerCtx) }()
+		expiry := time.NewTicker(time.Minute)
+		exits := time.NewTicker(time.Second)
+		check := time.NewTicker(10 * time.Second)
+		active := true
+		for active {
+			select {
+			case <-ctx.Done():
+				active = false
+			case <-expiry.C:
+				s.enforceExpiry(workerCtx)
+			case now := <-exits.C:
+				s.runExits(workerCtx, now)
+			case <-check.C:
+				active = s.db.Setting("alas_enabled", "false") == "true"
+			}
+		}
+		check.Stop()
+		exits.Stop()
+		expiry.Stop()
+		cancel()
+		<-done
+		if ctx.Err() != nil {
 			return
-		case <-expiry.C:
-			s.enforceExpiry(ctx)
-		case now := <-exits.C:
-			s.runExits(ctx, now)
 		}
 	}
 }

@@ -59,6 +59,7 @@
     var alasLastAttempt = 0;
     var alasGeneration = 0;
     var alasVisible = true;
+    var alasEnabled = false;
     var lastTileWidth = 0;          // 最近一次实际生效的卡片宽度
     var lastTileRequestedWidth = 0; // 滑块请求的宽度
     var batchToken = 0;             // 批量操作令牌（一键全部投屏/停止/刷新）
@@ -66,7 +67,7 @@
     function refreshAlas(force) {
       var list = document.getElementById('mg-alas-list');
       var summary = document.getElementById('mg-alas-summary');
-      if (!list || !summary || !active || !alasVisible || document.hidden) return Promise.resolve(true);
+      if (!list || !summary || !active || !alasVisible || !alasEnabled || document.hidden) return Promise.resolve(true);
       if (alasBusy) return alasPromise || Promise.resolve(true);
       if (force !== true && Date.now() - alasLastAttempt < 5000) return Promise.resolve(true);
       alasLastAttempt = Date.now();
@@ -115,13 +116,19 @@
       if (alasTimer) global.clearInterval(alasTimer);
       alasTimer = null;
       var panel = document.getElementById('mg-alas');
-      if (panel) panel.hidden = !alasVisible;
-      if (!active || !alasVisible || document.hidden) return;
+      if (panel) panel.hidden = !alasVisible || !alasEnabled;
+      if (!active || !alasVisible || !alasEnabled || document.hidden) return;
       refreshAlas();
       alasTimer = global.setInterval(refreshAlas, 30000);
     }
     function onAlasVisibility(event) {
       alasVisible = !event.detail || event.detail.visible !== false;
+      alasGeneration += 1;
+      alasBusy = false;
+      updateAlasPolling();
+    }
+    function onAlasAvailability(event) {
+      alasEnabled = !!(event.detail && event.detail.enabled);
       alasGeneration += 1;
       alasBusy = false;
       updateAlasPolling();
@@ -1038,6 +1045,7 @@
       alasBusy = false;
       document.removeEventListener('scrcpygate:auth-invalid', destroy);
       global.removeEventListener('scrcpygate:workbench-alas-visibility', onAlasVisibility);
+      global.removeEventListener('scrcpygate:workbench-alas-availability', onAlasAvailability);
       global.removeEventListener('pagehide', stopAll);
       batchToken += 1;
       stopAll();
@@ -1095,8 +1103,12 @@
     document.addEventListener('scrcpygate:auth-invalid', destroy);
     global.addEventListener('pagehide', stopAll);
     global.addEventListener('scrcpygate:workbench-alas-visibility', onAlasVisibility);
+    global.addEventListener('scrcpygate:workbench-alas-availability', onAlasAvailability);
     if (global.ScrcpyGateV2 && typeof global.ScrcpyGateV2.getWorkbenchAlasVisible === 'function') {
       alasVisible = global.ScrcpyGateV2.getWorkbenchAlasVisible() !== false;
+    }
+    if (global.ScrcpyGateV2 && global.ScrcpyGateV2.state) {
+      alasEnabled = global.ScrcpyGateV2.state.alasEnabled === true;
     }
     return api;
   }

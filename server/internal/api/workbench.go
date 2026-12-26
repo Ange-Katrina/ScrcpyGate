@@ -215,6 +215,7 @@ func (s *Server) workbench(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	reply(w, 200, M{"user": u.Public(), "devices": devices, "sessions": deviceSessions(devices), "selected_device_id": selected, "alas": status,
+		"alas_enabled":           s.db.Setting("alas_enabled", "false") == "true",
 		"workbench_alas_visible": u.Visible && s.db.Setting("workbench_alas_visible", "true") == "true",
 		"workbench_features":     layout["features"].(M)[u.Role], "workbench_layout": layout["layout"].(M)[u.Role],
 		"admin_devices": adminDevices, "admin_sessions": s.viewers(adminDevices), "alas_assignments": all, "quality": q.payload(false), "updated_at": time.Now().Unix()})

@@ -3,7 +3,10 @@ package api
 import (
 	"encoding/json"
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/audit"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -96,5 +99,51 @@ func TestDashboardAndAudit(t *testing.T) {
 	}
 	if read("POST", "logs/integrity-check", "{}")["error"] != "event_hash_mismatch" {
 		t.Fatal("missed changed row")
+	}
+}
+
+// TestDisabledAlasIsHiddenAndCanBeEnabledDynamically checks workbench visibility and runtime gating.
+func TestDisabledAlasIsHiddenAndCanBeEnabledDynamically(t *testing.T) {
+	s, db := fixture(t)
+	sid, _ := adminSession(t, s)
+	var requests atomic.Int32
+	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.URL.Path == "/api/gyre/configs" {
+			_, _ = w.Write([]byte(`{"configs":["demo"]}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer runtime.Close()
+	if err := db.Provision(); err != nil {
+		t.Fatal(err)
+	}
+	token, err := db.Seal("v1:", "demo-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Save(map[string]string{"alas_base_url": runtime.URL, "alas_token": token}); err != nil {
+		t.Fatal(err)
+	}
+
+	workbench := call(s, "GET", "/api/workbench/snapshot", "", sid, "")
+	var snapshot M
+	if workbench.Code != 200 || json.Unmarshal(workbench.Body.Bytes(), &snapshot) != nil || snapshot["alas_enabled"] != false {
+		t.Fatal(workbench.Code, workbench.Body)
+	}
+	if got := call(s, "GET", "/api/admin/overview/alas?runtime=1", "", sid, ""); got.Code != 200 || requests.Load() != 0 {
+		t.Fatal(got.Code, requests.Load(), got.Body)
+	}
+
+	if err := db.Save(map[string]string{"alas_enabled": "true"}); err != nil {
+		t.Fatal(err)
+	}
+	workbench = call(s, "GET", "/api/workbench/snapshot", "", sid, "")
+	if workbench.Code != 200 || json.Unmarshal(workbench.Body.Bytes(), &snapshot) != nil || snapshot["alas_enabled"] != true {
+		t.Fatal(workbench.Code, workbench.Body)
+	}
+	if got := call(s, "GET", "/api/admin/overview/alas?runtime=1", "", sid, ""); got.Code != 200 || requests.Load() == 0 {
+		t.Fatal(got.Code, requests.Load(), got.Body)
 	}
 }

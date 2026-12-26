@@ -728,7 +728,7 @@ document.addEventListener('DOMContentLoaded',function(){
         var block=document.getElementById('mirror-alas-status-block');
         var sep=document.getElementById('mirror-alas-sep');
         if(!block||!sep) return;
-        var show=workbenchAlasVisible!==false && !!configName;
+        var show=workbenchAlasVisible!==false && workbenchAlasEnabled && !!configName;
         block.hidden=!show;
         sep.hidden=!show;
         if(!show) return;
@@ -3573,40 +3573,51 @@ document.addEventListener('DOMContentLoaded',function(){
       var apCache=Object.create(null);
       var AP_CACHE_TTL=120000;
       var workbenchAlasVisible=true;
-      function syncWorkbenchAlasVisibility(visible){
+      var workbenchAlasEnabled=false;
+      function syncWorkbenchAlasVisibility(visible, enabled){
         workbenchAlasVisible=visible!==false;
+        if(enabled!==undefined) workbenchAlasEnabled=enabled!==false;
+        var showAlas=workbenchAlasVisible&&workbenchAlasEnabled;
         var targets=[
           document.getElementById('alas-item'),
           document.getElementById('sidebar-exit-guard'),
           document.getElementById('cb-alas'),
+          document.getElementById('mirror-alas-status-block'),
+          document.getElementById('mirror-alas-sep'),
           document.getElementById('mirror-alas-dock-sep-before'),
           document.getElementById('mirror-alas-dock-sep-after')
         ];
         targets.forEach(function(el){
           if(!el) return;
-          el.hidden=!workbenchAlasVisible;
-          el.setAttribute('aria-hidden',workbenchAlasVisible?'false':'true');
-          if(workbenchAlasVisible) el.removeAttribute('inert');
+          el.hidden=!showAlas;
+          el.setAttribute('aria-hidden',showAlas?'false':'true');
+          if(showAlas) el.removeAttribute('inert');
           else el.setAttribute('inert','');
         });
-        if(!workbenchAlasVisible){
+        if(!showAlas){
           apClose();
           alasFloatClose();
         }
         normalizeDockSeparators();
         scheduleDockDensity();
         renderAlasPill(apConfig&&apConfig.name,apStateData.state);
-        if(workbenchAlasVisible){
+        if(showAlas){
           apRefreshStatus();
           if(window.ScrcpyGateSession&&window.ScrcpyGateSession.current()) apLoadExitGuard();
         }
         else apStopPolling();
       }
       window.addEventListener('scrcpygate:workbench-alas-visibility',function(e){
-        syncWorkbenchAlasVisibility(e.detail&&e.detail.visible);
+        syncWorkbenchAlasVisibility(e.detail&&e.detail.visible,workbenchAlasEnabled);
+      });
+      window.addEventListener('scrcpygate:workbench-alas-availability',function(e){
+        syncWorkbenchAlasVisibility(workbenchAlasVisible,e.detail&&e.detail.enabled);
       });
       if(window.ScrcpyGateV2&&typeof window.ScrcpyGateV2.getWorkbenchAlasVisible==='function'){
         syncWorkbenchAlasVisibility(window.ScrcpyGateV2.getWorkbenchAlasVisible());
+      }
+      if(window.ScrcpyGateV2&&window.ScrcpyGateV2.state){
+        syncWorkbenchAlasVisibility(workbenchAlasVisible,window.ScrcpyGateV2.state.alasEnabled===true);
       }
       /* ---------- 投屏管理：按角色下发的工作台功能开关 + 底部菜单编排 ---------- */
       // 只控制显示与可用性；权限判定仍在服务端。缺省（未下发/未知）一律启用。
@@ -5463,7 +5474,7 @@ document.addEventListener('DOMContentLoaded',function(){
             if(id==='more'&&moreBtn) moreBtn.setAttribute('data-dock-feature',id);
             if(level) el.removeAttribute('data-feature-off');
             else el.setAttribute('data-feature-off','');
-            el.hidden=id==='@alas'&&workbenchAlasVisible===false;
+            el.hidden=id==='@alas'&&(workbenchAlasVisible===false||!workbenchAlasEnabled);
             if(el.tagName==='BUTTON'){
               var toggle=el.hasAttribute('aria-pressed')||el.hasAttribute('aria-checked');
               var pressed=el.getAttribute('aria-checked')||el.getAttribute('aria-pressed')||'false';
@@ -5695,18 +5706,18 @@ document.addEventListener('DOMContentLoaded',function(){
       }
       function apSchedulePolling(){
         apStopPolling();
-        if(apPageHidden||document.hidden||workbenchAlasVisible===false||!apDevice()) return;
+        if(apPageHidden||document.hidden||!workbenchAlasVisible||!workbenchAlasEnabled||!apDevice()) return;
         apPollTimer=window.setTimeout(apRefreshStatus,alasStateIsTransient(apStateData.state)?2000:AP_POLL_MS);
       }
       function apRefreshStatus(){
         apStopPolling();
-        if(apPageHidden||document.hidden||workbenchAlasVisible===false||!apDevice()) return Promise.resolve(null);
+        if(apPageHidden||document.hidden||!workbenchAlasVisible||!workbenchAlasEnabled||!apDevice()) return Promise.resolve(null);
         if(apBusy){ apSchedulePolling(); return Promise.resolve(null); }
         return apLoadConfigs(false);
       }
       function apLoadConfigs(force){
         var deviceId=apDevice();
-        if(!deviceId||workbenchAlasVisible===false) return Promise.resolve(null);
+        if(!deviceId||!workbenchAlasVisible||!workbenchAlasEnabled) return Promise.resolve(null);
         if(apLastKnownDevice!==deviceId){
           apLastKnownDevice=deviceId;
           apLastKnownState='unknown';
@@ -5906,6 +5917,7 @@ document.addEventListener('DOMContentLoaded',function(){
         apExitGuard.disabled=!!apExitGuardBusy;
       }
       function apLoadExitGuard(){
+        if(!workbenchAlasEnabled) return Promise.resolve();
         if(!apExitGuard) return Promise.resolve();
         if(!(window.ScrcpyGateApi&&window.ScrcpyGateApi.isConfigured('alas.exitGuard'))){ apRenderExitGuard(false); return Promise.resolve(); }
         var requestSeq=++apExitGuardSeq;
@@ -5944,7 +5956,7 @@ document.addEventListener('DOMContentLoaded',function(){
         });
       }
       function apOpen(){
-        if(!workbenchAlasVisible) return;
+        if(!workbenchAlasVisible||!workbenchAlasEnabled) return;
         rememberPanelOpener(apPanel);
         apRefreshStatus();
         apLoadExitGuard();
@@ -6080,7 +6092,7 @@ document.addEventListener('DOMContentLoaded',function(){
         alasFloatAnimation.finished.then(finish,function(){});
       }
       function alasFloatOpen(url,trigger){
-        if(!workbenchAlasVisible) return false;
+        if(!workbenchAlasVisible||!workbenchAlasEnabled) return false;
         if(!alasFloatWindow||!alasFloatFrame) return false;
         if(typeof alasFloatWindow.show!=='function'){
           window.location.href=url;
@@ -6171,7 +6183,7 @@ document.addEventListener('DOMContentLoaded',function(){
       });
       document.getElementById('alas-item').addEventListener('click',function(e){
         e.preventDefault();
-        if(!workbenchAlasVisible) return;
+        if(!workbenchAlasVisible||!workbenchAlasEnabled) return;
         apOpen();
       });
       document.getElementById('ap-close').addEventListener('click',apClose);
@@ -6432,7 +6444,7 @@ document.addEventListener('DOMContentLoaded',function(){
         }
         watchAutoControl=savedWatchAutoControl();
         renderWatchAutoControlToggle();
-        if(workbenchAlasVisible) apLoadExitGuard();
+        if(workbenchAlasVisible&&workbenchAlasEnabled) apLoadExitGuard();
         loadMirrorDevices();
         mirrorRefreshTimer=window.setInterval(function(){
           if(document.visibilityState==='visible' && !document.hidden) loadMirrorDevices({silent:true});
