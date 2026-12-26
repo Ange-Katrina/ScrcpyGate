@@ -45,7 +45,6 @@ Open **Quality & transfer → Transport link → WebRTC settings**. This opens t
 
 - `transport.SG_RTC_ENABLED` defaults to `true` and respects each device's opt-in and any deployment restriction in `SG_RTC_TARGET`. Turning it off sends new viewers over WebSocket and starts new captures over standard ADB. Existing peers keep playing. Turning it back on preserves the device choices.
 - Standard mirroring and WebRTC both use the bundled scrcpy 5.1. WebRTC requires Raw v2. An exact `SG_RTC_TARGET` enables that device by default and restricts WebRTC to that address. With no target, enable WebRTC per device.
-- Upgrades ignore the retired `SCRCPY_SERVER_VERSION` key in environment variables, YAML and stored settings. Remove it from deployment files when convenient.
 
 ## Automatic bitrate feedback
 

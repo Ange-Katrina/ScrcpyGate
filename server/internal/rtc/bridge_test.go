@@ -82,7 +82,7 @@ func TestBridge(t *testing.T) {
 		if e != nil {
 			t.Fatal("offer", restart, e)
 		}
-		reply, e := a.Answer(ctx, "watch", msg.SDP, restart, nil)
+		reply, e := a.Answer(ctx, "watch", msg.SDP, restart)
 		if e != nil || !strings.Contains(reply, "m=video") {
 			t.Fatal("viewer answer", restart, e)
 		}
@@ -94,7 +94,7 @@ func TestBridge(t *testing.T) {
 		t.Fatal("ICE restart", e)
 	}
 	a.Detach("watch")
-	if _, e = a.Answer(ctx, "peer", "invalid", false, nil); e == nil {
+	if _, e = a.Answer(ctx, "peer", "invalid", false); e == nil {
 		t.Fatal("invalid offer")
 	}
 	a.Close()
@@ -150,7 +150,7 @@ func TestBridgeOptions(t *testing.T) {
 			p.pending[m["id"].(string)] <- event{Type: "answer", Peer: "watch", SDP: "ok"}
 			p.mu.Unlock()
 		}()
-		if _, err := s.Answer(t.Context(), "watch", "test", false, nil); err != nil {
+		if _, err := s.Answer(t.Context(), "watch", "test", false); err != nil {
 			t.Fatal(err)
 		}
 		out.Close()

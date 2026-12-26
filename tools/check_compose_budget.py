@@ -101,7 +101,6 @@ class ComposeBudgetTests(unittest.TestCase):
                 self.assertEqual(rt.environment_value("SG_RTC_ENABLED"), "false")
                 self.assertEqual(rt.environment_value("SG_RTC_PUBLIC_HOST"), "")
                 self.assertEqual(rt.environment_value("SG_RTC_TARGET"), "192.0.2.11:5555" if variant == LAB else "other")
-                self.assertNotIn("SCRCPYGATE_COMPOSE_SCRCPY_SERVER_VERSION", env)
 
     @unittest.skipIf(os.name == "nt", "POSIX shell deployment")
     def test_deploy_compose_loads_project_first(self):

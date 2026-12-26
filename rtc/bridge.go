@@ -99,7 +99,7 @@ func (h *hub) offer(ctx context.Context, m message) {
 		return
 	}
 	h.close(m.Peer)
-	pc, err := newPeer(false, h.mux, m.Turn)
+	pc, err := peer(false, h.mux)
 	if err != nil {
 		emit(message{Type: "error", ID: m.ID, Error: "could not create peer"})
 		return
@@ -183,13 +183,10 @@ func (h *hub) answer(vctx context.Context, m message, v *viewer, capability webr
 				if vctx.Err() != nil {
 					return
 				}
-				if m.Turn == nil {
-					// The mailbox frame is shared by TURN, MSE and other viewers.
-					local := *f
-					local.Timestamp = clock.stamp(f.Timestamp, time.Now())
-					f = &local
-				}
-				if err := writer.write(track, f, 4*time.Millisecond); err != nil {
+				// Keep each viewer's clock local to its copy of the shared frame.
+				local := *f
+				local.Timestamp = clock.stamp(f.Timestamp, time.Now())
+				if err := writer.write(track, &local, 4*time.Millisecond); err != nil {
 					return
 				}
 			case <-vctx.Done():
@@ -201,17 +198,15 @@ func (h *hub) answer(vctx context.Context, m message, v *viewer, capability webr
 	ok = true
 }
 
+// viewerAnswer applies the same bounded negotiation to offers and restarts.
 func (h *hub) viewerAnswer(ctx context.Context, pc *webrtc.PeerConnection, m message) (string, error) {
-	if m.Turn == nil {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 2500*time.Millisecond)
-		defer cancel()
-	}
+	ctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
 	if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: m.SDP}); err != nil {
 		return "", err
 	}
 	sdp, err := description(ctx, pc, false)
-	if err == nil && m.Turn == nil {
+	if err == nil {
 		sdp = advertise(ctx, sdp, m, h.mux)
 	}
 	return sdp, err
@@ -221,7 +216,7 @@ func (h *hub) viewerAnswer(ctx context.Context, pc *webrtc.PeerConnection, m mes
 func (h *hub) restart(ctx context.Context, m message) {
 	h.mu.Lock()
 	v := h.viewers[m.Peer]
-	if v == nil || !v.live || v.restarted || len(m.SDP) > 128*1024 || m.Turn != nil || v.pc.GetConfiguration().ICETransportPolicy == webrtc.ICETransportPolicyRelay {
+	if v == nil || !v.live || v.restarted || len(m.SDP) > 128*1024 {
 		h.mu.Unlock()
 		emit(message{Type: "error", ID: m.ID, Error: "ICE restart unavailable"})
 		return

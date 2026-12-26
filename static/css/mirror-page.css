@@ -2020,9 +2020,6 @@
     .app .sidebar-prefs #record-item svg { width:17px; height:17px; flex-basis:17px; }
     .app .sidebar-prefs .sidebar-pref-icon { display:none; }
     .app .sidebar-prefs .sg-switch { height:36px; }
-    .app #rtc-route-row[hidden] { display:none; }
-    .app #rtc-route-row { justify-content:space-between; font-size:12px; color:var(--c-text); }
-    .app #rtc-route { min-width:0; max-width:65%; padding:5px; border:1px solid var(--c-border); border-radius:7px; background:var(--c-surface); color:inherit; font:inherit; }
     .sidebar-pref-expiry { flex:none; padding:5px 10px; }
     .sidebar-pref-expiry .sidebar-pref-icon { display:flex; }
     .up-expiry[data-state="ok"] { color:var(--c-text); background:rgba(40,200,120,.16); }

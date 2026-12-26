@@ -157,27 +157,24 @@ class RuntimeSettingsTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 rt.validate({key: value}, device=True)
         for invalid in ({"SG_RTC_ENABLED": "false"}, {"SG_RTC_ENABLED": 1},
-                        {"SCRCPY_SERVER_VERSION": "5.1"}):
+                        {"unknown_setting": "unsupported"}):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 rt.validate(invalid)
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True), \
                 patch.multiple(rt, _live={}, _sources={}, _inherited={}, shadowed=[]):
             path = Path(directory) / "test.yaml"
-            path.write_text('transport: {SG_RTC_ENABLED: false, SCRCPY_SERVER_VERSION: "5.1"}', encoding="utf-8")
+            path.write_text('transport: {SG_RTC_ENABLED: false}', encoding="utf-8")
             os.environ["SCRCPYGATE_CONFIG_FILE"] = str(path)
             rt.load_defaults()
             rt.install({})
             self.assertFalse(rt.webrtc_enabled())
-            self.assertNotIn("SCRCPY_SERVER_VERSION", rt._live)
-            os.environ.update(SG_RTC_ENABLED="true", SCRCPY_SERVER_VERSION="obsolete")
+            os.environ["SG_RTC_ENABLED"] = "true"
             rt.load_defaults()
-            rt.install_saved(json.dumps({**valid, "SCRCPY_SERVER_VERSION": "obsolete"}))
+            rt.install_saved(json.dumps(valid))
             self.assertFalse(rt.webrtc_enabled())
-            self.assertNotIn("SCRCPY_SERVER_VERSION", rt._live)
             rt.install({})
             self.assertTrue(rt.webrtc_enabled())
             fields = {f["name"]: f for f in rt.describe("", "", area="quality")["fields"]}
-            self.assertNotIn("SCRCPY_SERVER_VERSION", fields)
             self.assertEqual(fields["SG_RTC_ENABLED"]["source"], "env")
 
     def test_new_viewer_uses_admin_default_transport_unless_saved_or_unavailable(self):

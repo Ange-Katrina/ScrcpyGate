@@ -38,7 +38,7 @@ SCRCPYGATE_IMAGE=scrcpygate:go-local docker compose -f compose.yaml up -d --no-b
 3. 检查登录、设备、多人观看、控制权、推送与 ALAS。原生面板仅转发选定配置及界面选项，任务操作使用工作台和受限的面板连接。
 4. 回退时先停止 Go 服务，再使用原镜像、原始快照和对应密钥启动旧服务。隔离预览使用独立数据卷，直接停止预览即可。
 
-已在 Linux AMD64 的 ReDroid 和 ALAS 上验证投屏与状态联动。实际手机、跨网 TURN 和原生 ARM64 部署仍需在目标环境验收。
+已在 Linux AMD64 的 ReDroid 和 ALAS 上验证投屏与状态联动。实际手机、跨网 WebRTC 直连和原生 ARM64 部署仍需在目标环境验收。
 
 ## English
 
@@ -48,4 +48,4 @@ Windows keeps GeoIP downloads off by default. Set `GEO_UPDATE_ENABLED=true` befo
 
 On Linux run `docker compose --env-file /dev/null -f compose.go.yaml up --build -d bridge`. Read the initial password in `/app/data/initial_admin_password.txt` inside the container. Stop with `docker compose --env-file /dev/null -f compose.go.yaml --profile bridge stop`. Choose one service at a time. Replace `bridge` with `ws` for WebSocket only, or `host` for host networking on a dedicated Linux machine. Each service has its own volume.
 
-The default image runs Python. The build commands above select the Go target for a separate test deployment using the standard Compose file. Use a writable data copy and complete legacy `data/.env` imports with the original service first. Never share live databases, notification queues or controlled devices. Keep a stopped backup with matching keys. `migrate-alas-token` rotates ALAS and OnePush together. Check `alas-token-status --check` before retiring the previous key. To roll back, stop Go and restore the original image, snapshot and keys. Linux AMD64 tests covered ReDroid and ALAS. Physical devices, cross-network TURN and native ARM64 still require validation.
+The default image runs Python. The build commands above select the Go target for a separate test deployment using the standard Compose file. Use a writable data copy and complete legacy `data/.env` imports with the original service first. Never share live databases, notification queues or controlled devices. Keep a stopped backup with matching keys. `migrate-alas-token` rotates ALAS and OnePush together. Check `alas-token-status --check` before retiring the previous key. To roll back, stop Go and restore the original image, snapshot and keys. Linux AMD64 tests covered ReDroid and ALAS. Physical devices, cross-network WebRTC and native ARM64 still require validation.

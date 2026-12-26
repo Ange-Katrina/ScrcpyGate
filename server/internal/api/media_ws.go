@@ -315,12 +315,12 @@ func (s *Server) mediaSocket(w http.ResponseWriter, r *http.Request) {
 					session.Prime(v)
 					nextReset = now.Add(time.Second)
 				}
-			case "rtc_turn", "rtc_offer", "rtc_connected", "rtc_refresh", "rtc_playing", "rtc_fallback":
+			case "rtc_offer", "rtc_connected", "rtc_refresh", "rtc_playing", "rtc_fallback":
 				if !valid() {
 					reason = "session_revoked"
 					return
 				}
-				answer = s.signal(ctx, &connection, session, v, u, msg)
+				connection.signal(ctx, session, v, msg)
 			case "viewer_activity":
 				activity.update(msg, now, policy)
 			case "viewer_end":

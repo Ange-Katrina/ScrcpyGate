@@ -40,16 +40,16 @@
     spare = null;
   }
   function warm(id) {
-    if (!root.requestIdleCallback || !supported() || preference() !== 'direct') return;
+    if (!root.requestIdleCallback || !supported()) return;
     var generation = preparations;
     root.requestIdleCallback(function () {
       if (generation === preparations && !root.document.hidden && !spare) prepare(id);
     });
   }
   function prepare(id) {
-    if (spare && spare.id === id && supported() && preference() === 'direct') return;
+    if (spare && spare.id === id && supported()) return;
     discard();
-    if (!supported() || preference() !== 'direct') return;
+    if (!supported()) return;
     var slot = spare = {id: id, pc: null};
     slot.timer = root.setTimeout(function () {
       if (spare !== slot) return;
@@ -58,19 +58,7 @@
       slot.timer = root.setTimeout(function () { if (spare === slot) discard(); }, 15000);
     }, 30);
   }
-  function preference() {
-    if (!root.ScrcpyGateConfig || !root.ScrcpyGateConfig.rtcTurn) return 'direct';
-    try {
-      var mode = root.localStorage.getItem('sg.rtc.route');
-      if (mode === 'relay' || mode === 'smooth') return mode;
-    } catch (_) {}
-    return 'direct';
-  }
-  function take(id, relay) {
-    if (relay) {
-      discard();
-      return new root.RTCPeerConnection({iceServers: [], iceTransportPolicy: 'relay'});
-    }
+  function take(id) {
     var pc = null;
     if (spare && spare.id === id) {
       pc = spare.pc;
@@ -80,33 +68,8 @@
     return pc || new root.RTCPeerConnection({iceServers: []});
   }
   function create(opts) {
-    var mode = opts.mode || 'direct';
-    var relay = mode === 'relay' || mode === 'smooth';
-    var pc = take(opts.deviceId, relay);
-    var requested = false, configured = false, receiver = null, target = null, stable = 0;
-    function setTarget(ms) {
-      if (mode !== 'smooth' || !receiver || target === ms) return;
-      try {
-        if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = ms;
-        else if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = ms / 1000;
-        else return;
-        target = ms;
-      } catch (_) { target = null; }
-    }
-    function adjustTarget(b, lost, received) {
-      if (target === null || !b.continuous || !(received > 0)) { stable = 0; return; }
-      var jitter = b.r.jitter * 1000;
-      var loss = lost / (lost + received);
-      if (jitter >= 30 || loss >= 0.02 || b.r.freezeCount > b.last.freezeCount) {
-        stable = 0;
-        setTarget(Math.min(200, target + 25));
-      } else if (jitter < 15 && loss < 0.005) {
-        if (++stable >= 6) {
-          stable = 0;
-          setTarget(Math.max(100, target - 10));
-        }
-      } else stable = 0;
-    }
+    var pc = take(opts.deviceId);
+    var requested = false;
     var probe = root.document.createElement('video');
     probe.muted = true;
     probe.playsInline = true;
@@ -121,15 +84,7 @@
     var latestInbound = null, sourceEpoch = 0, refreshSent = false;
     var stallAt = null, lastIngressAt = null, ingressSamples = 0, visibilityChanged = false;
     var sparseAt = null, lastFrameAt = null, sparseSamples = 0;
-    var turnStage = '';
-    function stage(name) {
-      if (!relay || !valid() || active || turnStage === name) return;
-      turnStage = name;
-      if (opts.turnStage) opts.turnStage(name);
-    }
-    var timer = root.setTimeout(function () {
-      fallback(relay ? 'turn_' + (turnStage || 'credentials') + '_timeout' : 'startup_timeout');
-    }, relay ? 21000 : 6000);
+    var timer = root.setTimeout(function () { fallback('startup_timeout'); }, 6000);
     function valid() { return !closed && opts.current(); }
     function clearProbe() {
       if (revealTimer !== null) root.clearTimeout(revealTimer);
@@ -142,7 +97,6 @@
       if (!valid() || active || !probe.videoWidth || !probe.videoHeight || probe.readyState < 2) return;
       clearProbe();
       root.clearTimeout(timer);
-      stage('ready');
       active = true;
       try {
         opts.present(probe);
@@ -175,7 +129,6 @@
       if (finishIce) finishIce();
       clearProbe();
       pc.onconnectionstatechange = pc.ontrack = null;
-      receiver = null;
       if (videoTrack) videoTrack.onended = null;
       pc.close();
       probe.srcObject = null;
@@ -194,7 +147,6 @@
     }
     function resetEpoch() {
       refreshSent = false;
-      stable = 0;
       latestInbound = null;
       sourceEpoch++;
       resetStall();
@@ -347,13 +299,12 @@
       var local = stats.get(pair.localCandidateId), remote = stats.get(pair.remoteCandidateId);
       // Never retain ICE addresses, credential-bearing URLs or candidate IDs.
       function kind(c) {
-        return c && ['host','srflx','prflx','relay'].includes(c.candidateType) ? c.candidateType : null;
+        return c && ['host','srflx','prflx'].includes(c.candidateType) ? c.candidateType : null;
       }
       return {
         rttSeconds: Number.isFinite(pair.currentRoundTripTime) && pair.currentRoundTripTime >= 0
           ? pair.currentRoundTripTime : undefined,
-        localType: kind(local), remoteType: kind(remote),
-        relayProtocol: local && ['tls','tcp','udp'].includes(local.relayProtocol) ? local.relayProtocol : null
+        localType: kind(local), remoteType: kind(remote)
       };
     }
     async function sample() {
@@ -425,7 +376,6 @@
         if (!valid()) return;
         var lost = Math.max(0, b.r.packetsLost - b.last.packetsLost);
         var received = Math.max(0, b.r.packetsReceived - b.last.packetsReceived);
-        if (checkStall) adjustTarget(b, lost, received);
         // A lost reference can stop the gateway's per-viewer mailbox before
         // Chrome sees a packet gap. The gateway checks for live source frames.
         if (b.frames > 0) refreshSent = false;
@@ -436,7 +386,7 @@
         }
         opts.rate(b.bytes * 8 / (b.elapsed * 1000), b.frames * 1000 / b.elapsed, b.r,
           lost >= 3 && lost > (lost + received) * 0.025,
-          {previous:b.last, intervalMs:b.elapsed, fresh:checkStall && b.continuous, ...selectedPath(result.report, b.r), targetMs:target});
+          {previous:b.last, intervalMs:b.elapsed, fresh:checkStall && b.continuous, ...selectedPath(result.report, b.r)});
         if (decoderStalled(b, checkStall && !restarting)) fallback('decoder_stall');
       } catch (_) {
         statsTrack = freshStatsTrack();
@@ -465,13 +415,12 @@
       root.clearTimeout(disconnected);
       if (pc.connectionState === 'connected' && !active && !notified) {
         notified = true;
-        stage('first_frame');
         opts.send({type:'rtc_connected'});
       }
       if (pc.connectionState === 'connected') recovered();
       else if (pc.connectionState === 'closed') fallback('connection_failed');
       else if (!restarting && (pc.connectionState === 'disconnected' || pc.connectionState === 'failed')) {
-        if (active && !relay && !restarted && pc.signalingState === 'stable') {
+        if (active && !restarted && pc.signalingState === 'stable') {
           disconnected = root.setTimeout(recover, 450);
         } else if (pc.connectionState === 'failed') fallback('connection_failed');
         else disconnected = root.setTimeout(function () { fallback('disconnected'); }, 1800);
@@ -481,8 +430,6 @@
       if (!valid() || active || event.track.kind !== 'video' || probe.srcObject) return;
       try {
         videoTrack = event.track;
-        receiver = event.receiver;
-        setTarget(100);
         statsReceiver = event.receiver && typeof event.receiver.getStats === 'function' ? event.receiver : null;
         useReceiver = !!statsReceiver;
         trackMid = event.transceiver && event.transceiver.mid;
@@ -502,20 +449,6 @@
     function start() {
       if (!valid() || requested) return;
       requested = true;
-      if (relay) {
-        stage('credentials');
-        return opts.send({type:'rtc_turn'});
-      }
-      return offer();
-    }
-    function configure(servers) {
-      if (!valid() || !relay || !requested || configured) return;
-      configured = true;
-      stage('browser_relay');
-      try {
-        if (!Array.isArray(servers) || !servers.length) return fallback('turn_unavailable');
-        pc.setConfiguration({iceServers:servers, iceTransportPolicy:'relay'});
-      } catch (_) { return fallback('turn_unavailable'); }
       return offer();
     }
     async function offer(restart) {
@@ -534,9 +467,9 @@
         if (!valid()) return;
         if (pc.iceGatheringState !== 'complete') await new Promise(function (resolve) {
           var grace = null;
-          var deadline = relay ? null : root.setTimeout(function () { finishIce(); }, 900);
+          var deadline = root.setTimeout(function () { finishIce(); }, 900);
           finishIce = function () {
-            if (deadline !== null) root.clearTimeout(deadline);
+            root.clearTimeout(deadline);
             if (grace !== null) root.clearTimeout(grace);
             pc.onicegatheringstatechange = pc.onicecandidate = null;
             finishIce = null;
@@ -545,12 +478,8 @@
           function checkIce() {
             if (!finishIce) return;
             if (pc.iceGatheringState === 'complete') return finishIce();
-            if (!relay && grace === null && /^a=candidate:\S+ 1 udp \d+ (?:[\d.]+|[\w.-]+\.local) \d+ typ host\b/im.test(pc.localDescription.sdp)) {
+            if (grace === null && /^a=candidate:\S+ 1 udp \d+ (?:[\d.]+|[\w.-]+\.local) \d+ typ host\b/im.test(pc.localDescription.sdp)) {
               grace = root.setTimeout(finishIce, 100);
-            }
-            // The gateway is IPv4-only. Never shortcut gathering on a lone IPv6 relay.
-            if (relay && grace === null && /^a=candidate:\S+ 1 udp \d+ (?:\d+\.){3}\d+ \d+ typ relay\b/im.test(pc.localDescription.sdp)) {
-              grace = root.setTimeout(finishIce, 250);
             }
           }
           pc.onicegatheringstatechange = checkIce;
@@ -558,18 +487,15 @@
           checkIce();
         });
         if (!valid()) return;
-        if (relay && !/ typ relay(?:\s|$)/.test(pc.localDescription.sdp)) return fallback('turn_browser_relay');
-        stage('gateway_relay');
         var message = {type:'rtc_offer', sdp:pc.localDescription.sdp};
         if (restart) message.restart = true;
         opts.send(message);
       } catch (_) { fallback('offer_failed'); }
     }
-    return { pc: pc, start: start, configure: configure, close: close, fallback: fallback,
+    return { pc: pc, start: start, close: close, fallback: fallback,
       inboundSnapshot: function () { return valid() && !root.document.hidden ? latestInbound : null; },
       answer: function (sdp, restart) {
         if (!valid() || !!restart !== restarting || pc.signalingState !== 'have-local-offer') return;
-        stage('ice');
         pc.setRemoteDescription({type:'answer', sdp:sdp}).then(function () {
           if (!valid() || !restart) return;
           restartAnswered = true;
@@ -577,5 +503,5 @@
         }, function () { fallback('answer_failed'); });
       } };
   }
-  root.ScrcpyGateRTC = {supported: supported, preference: preference, warm: warm, prepare: prepare, discard: discard, create: create};
+  root.ScrcpyGateRTC = {supported: supported, warm: warm, prepare: prepare, discard: discard, create: create};
 })(typeof window === 'undefined' ? globalThis : window);

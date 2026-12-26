@@ -21,7 +21,7 @@ func TestHistorySnapshot(t *testing.T) {
 	now := float64(time.Now().Unix())
 	m := Seat{ID: "log", Device: "one", Owner: "admin", Username: "bob", Seat: "first", Started: now, Expires: now + 900}
 	appendRow := func(seq int64) error {
-		return h.Append(m, "::1", "browser", "recording", []Sample{{Seq: seq, T: 1000 - seq, Kind: "cadence", Level: "warn", Data: map[string]any{"sdp": "private", "route": "relay", "gatewayGapMs": 1.5, "sourcePtsGapMs": 12.0, "reason": "https://private"}}})
+		return h.Append(m, "::1", "browser", "recording", []Sample{{Seq: seq, T: 1000 - seq, Kind: "cadence", Level: "warn", Data: map[string]any{"sdp": "private", "route": "direct", "gatewayGapMs": 1.5, "sourcePtsGapMs": 12.0, "reason": "https://private"}}})
 	}
 	if appendRow(0) == nil || appendRow(1) != nil || appendRow(1) != nil {
 		t.Fatal("validation or replay")
@@ -54,7 +54,7 @@ func TestHistorySnapshot(t *testing.T) {
 		t.Fatal(e)
 	}
 	data, _ := json.Marshal(part)
-	if strings.Contains(string(data), "private") || !strings.Contains(string(data), `"data":{"gatewayGapMs":1.5,"route":"relay","sourcePtsGapMs":12}`) {
+	if strings.Contains(string(data), "private") || !strings.Contains(string(data), `"data":{"gatewayGapMs":1.5,"route":"direct","sourcePtsGapMs":12}`) {
 		t.Fatal("unsafe event")
 	}
 	if other, e := h.History("two", "log", 0, true); e != nil || other != nil || h.Delete("one", "log") == nil {

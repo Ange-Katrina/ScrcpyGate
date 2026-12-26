@@ -50,9 +50,6 @@ func Load() (*Config, error) {
 		if !ok || m == nil {
 			return nil, fmt.Errorf("invalid configuration group %q", group)
 		}
-		if group == "transport" {
-			delete(m, "SCRCPY_SERVER_VERSION")
-		}
 		for k, v := range m {
 			if !strings.Contains(" "+names+" ", " "+k+" ") {
 				return nil, fmt.Errorf("invalid setting %q", k)
@@ -71,7 +68,6 @@ func (c *Config) Apply(raw []byte) error {
 	if e := json.Unmarshal(raw, &m); e != nil {
 		return e
 	}
-	delete(m, "SCRCPY_SERVER_VERSION")
 	c.saved.Store(&m)
 	return nil
 }

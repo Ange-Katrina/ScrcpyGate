@@ -193,7 +193,6 @@ func TestTransport(t *testing.T) {
 
 // TestOpenUsesSyncServer starts a raw 5.1 capture with a marked package and requests an IDR.
 func TestOpenUsesSyncServer(t *testing.T) {
-	t.Setenv("SCRCPY_SERVER_VERSION", "obsolete")
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

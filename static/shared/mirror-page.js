@@ -183,9 +183,8 @@ document.addEventListener('DOMContentLoaded',function(){
         var route=document.getElementById('mirror-video-route');
         if(!route) return '';
         route.hidden=watchState!=='playing'||!state||!(state.rtcActive||state.rawV2Transport);
-        var rtc=state&&state.rtcRoute==='smooth'?tr('WebRTC · 海外流畅'):state&&state.rtcRoute==='relay'?tr('WebRTC · 双端中转'):tr('WebRTC · 直连');
-        route.textContent=route.hidden?'':state.rtcActive?rtc:state.rtcFallback?tr('WebSocket · 已回退'):'WebSocket';
-        route.dataset.path=route.hidden?'':state.rtcActive?(state.rtcRoute||'direct'):state.rtcFallback?'fallback':'ws';
+        route.textContent=route.hidden?'':state.rtcActive?tr('WebRTC · 直连'):state.rtcFallback?tr('WebSocket · 已回退'):'WebSocket';
+        route.dataset.path=route.hidden?'':state.rtcActive?'direct':state.rtcFallback?'fallback':'ws';
         route.removeAttribute('title');
         return route.textContent;
       }
@@ -263,16 +262,6 @@ document.addEventListener('DOMContentLoaded',function(){
         if(route) detail.unshift(route+(current&&current!=='webrtc'?' ('+current+')':''));
         if(state&&state.rtcFallback&&!state.rtcActive){
           var reason=state.rtcFallbackReason;
-          if(reason&&reason.indexOf('turn_')===0){
-            var turnSteps={
-              turn_credentials:tr('获取中转凭据'),turn_browser_relay:tr('浏览器获取中转地址'),
-              turn_gateway_relay:tr('网关返回中转应答'),turn_ice:tr('中转连接协商'),
-              turn_first_frame:tr('等待中转首帧')
-            };
-            var step=turnSteps[reason.replace(/_timeout$/,'')];
-            detail.splice(1,0,step?step+' · '+(/_timeout$/.test(reason)?tr('超时'):tr('失败')):
-              tr('中转连接不可用，已切换至兼容播放。'));
-          }
           if(reason==='upstream_ice_timeout') detail.splice(1,0,tr('设备到网关的 WebRTC 连接超时，请检查两端的 UDP 连通性。'));
           else if(reason==='upstream_ice') detail.splice(1,0,tr('设备到网关的 WebRTC 连接失败。'));
           else if(reason==='upstream_video') detail.splice(1,0,tr('设备已连通，但未接通 scrcpy 视频。'));
@@ -284,7 +273,6 @@ document.addEventListener('DOMContentLoaded',function(){
           if(m.freezeMs>0) detail.push(tr('本次采样冻结时长')+' · '+metric(m.freezeMs,'ms'));
           if(Number.isFinite(m.jitterMs)) detail.push(tr('网络抖动')+' · '+metric(m.jitterMs,'ms'));
           if(Number.isFinite(m.bufferMs)) detail.push(tr('平均抖动缓冲')+' · '+metric(m.bufferMs,'ms'));
-          if(state.rtcRoute==='smooth') detail.push(Number.isFinite(state.rtcTargetMs)?tr('缓冲目标')+' · '+metric(state.rtcTargetMs,'ms'):tr('浏览器默认缓冲'));
           detail.push(tr('WebRTC 丢帧')+' · '+metric(m.rtcDropped));
           detail.push(tr('RTP 丢包')+' · '+metric(m.rtpPacketsLost));
         }
@@ -3113,16 +3101,6 @@ document.addEventListener('DOMContentLoaded',function(){
         if(fullscreenAutoControl) autoAcquireControlOnFullscreen();
       }
       if(popAutoControl) popAutoControl.addEventListener('click',toggleFullscreenControl);
-      var rtcRoute=document.getElementById('rtc-route');
-      if(rtcRoute&&window.ScrcpyGateConfig&&window.ScrcpyGateConfig.rtcTurn&&window.ScrcpyGateRTC&&window.ScrcpyGateRTC.supported()){
-        rtcRoute.value=window.ScrcpyGateRTC.preference();
-        document.getElementById('rtc-route-row').hidden=false;
-        rtcRoute.addEventListener('change',function(){
-          try { localStorage.setItem('sg.rtc.route',rtcRoute.value); }
-          catch(e){ rtcRoute.value=window.ScrcpyGateRTC.preference(); showToast('无法保存观看线路'); return; }
-          showToast('下次开始观看时生效');
-        });
-      }
       if(fullscreenAutoControlBtn) fullscreenAutoControlBtn.addEventListener('click',toggleFullscreenControl);
       if(watchAutoControlBtn) watchAutoControlBtn.addEventListener('click',function(){
         watchAutoControl=!watchAutoControl;
@@ -3739,7 +3717,7 @@ document.addEventListener('DOMContentLoaded',function(){
       var TL_KIND_LABEL={
         record_start:'开始记录',record_response:'参与记录',video_health:'播放质量',
         frame_gap:'呈现空档',stutter_mark:'手动标记',
-        media_route:'媒体线路',turn_stage:'中转建连',rtc:'WebRTC',startup_ready:'首帧就绪',
+        media_route:'媒体线路',rtc:'WebRTC',startup_ready:'首帧就绪',
         videoopen:'通道',videohello:'握手',videoplaying:'播放',videodrop:'中断',videofailed:'失败',
         keyframe:'关键帧',keyframe_wait:'等关键帧',gap:'跳号',rebuild:'重建',seek:'回跳',
         reset:'服务端重置',socket_close:'断线',rate:'码率',size:'尺寸',rotate:'旋转',

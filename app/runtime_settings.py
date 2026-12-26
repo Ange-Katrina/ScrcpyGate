@@ -48,7 +48,6 @@ FIELDS = {
     "ADB_ROTATION_RESTART_FALLBACK": ("adb", "转屏重启兼容模式", "Rotation restart fallback", None),
     "ADB_ROTATION_POLL_INTERVAL": ("adb", "转屏轮询 (秒，0 关闭)", "Rotation poll (s, 0 disables)", (0, 60)),
     "SG_RTC_ENABLED": ("transport", "WebRTC 全局开关", "WebRTC master switch", None),
-    "SG_TURN_TRANSPORT": ("transport", "Cloudflare TURN 中转", "Cloudflare TURN relay", ["off", "auto", "tls"]),
     "SG_RTC_LAN_IP": ("transport", "网关内网 IPv4", "Gateway LAN IPv4", 15),
     "SG_RTC_PUBLIC_HOST": ("transport", "WebRTC 公网地址", "WebRTC public address", 253),
     "SG_RTC_PUBLIC_PORT": ("transport", "公网 UDP 端口", "Public UDP port", (1, 65535)),
@@ -117,8 +116,6 @@ def _read_yaml(path):
     for group, entries in groups.items():
         if group not in {field[0] for field in FIELDS.values()} or not isinstance(entries, dict):
             raise ValueError(f"Invalid configuration group: {group}")
-        if group == "transport":
-            entries.pop("SCRCPY_SERVER_VERSION", None)
         for name, value in entries.items():
             if name not in FIELDS or FIELDS[name][0] != group:
                 raise ValueError(f"Unsupported setting: {group}.{name}")
@@ -158,12 +155,6 @@ def get(name, fallback):
 
 def webrtc_enabled():
     return not env_bool("SCRCPYGATE_WS_ONLY", False) and get("SG_RTC_ENABLED", _fallback("SG_RTC_ENABLED"))
-
-
-def turn_transport():
-    # An invalid deployment setting must never silently enable paid relay.
-    name = "SG_TURN_TRANSPORT"
-    return get(name, environment_value(name).lower() or _fallback(name))
 
 
 def rtc_udp_port():
@@ -262,10 +253,7 @@ def health_timeout():
 
 def decode(raw, device=False, *, strict=False):
     try:
-        values = json.loads(raw or "{}")
-        if not device and isinstance(values, dict):
-            values.pop("SCRCPY_SERVER_VERSION", None)
-        return validate(values, device)
+        return validate(json.loads(raw or "{}"), device)
     except (ValueError, TypeError):
         if strict:
             raise ValueError("Saved runtime settings conflict with deployment defaults") from None
@@ -335,9 +323,6 @@ def describe(raw, device_id, address=None, *, area=""):
     if not device_id and area == "quality":
         result["rtc_helpers_available"] = RTCBridge.helpers_available()
         result["ws_only"] = env_bool("SCRCPYGATE_WS_ONLY", False)
-        from . import rtc_turn
-
-        result["turn_configured"] = rtc_turn.configured()
         result["rtc_udp_port"] = rtc_udp_port()
     if area:
         result["area"] = area

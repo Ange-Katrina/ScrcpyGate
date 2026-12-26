@@ -49,24 +49,3 @@ func TestComposeOverrides(t *testing.T) {
 		}
 	}
 }
-
-// TestRetiredVersion keeps unrelated settings when upgrading YAML and database snapshots.
-func TestRetiredVersion(t *testing.T) {
-	t.Setenv("SG_RTC_ENABLED", "")
-	t.Setenv("SCRCPYGATE_COMPOSE_SG_RTC_ENABLED", "")
-	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(path, []byte("transport:\n  SCRCPY_SERVER_VERSION: obsolete\n  SG_RTC_ENABLED: false\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("SCRCPYGATE_CONFIG_FILE", path)
-	c, err := Load()
-	if err != nil || c.Bool("SG_RTC_ENABLED", true) {
-		t.Fatal("transport settings lost", err)
-	}
-	if err = c.Apply([]byte(`{"SCRCPY_SERVER_VERSION":"obsolete","SG_RTC_ENABLED":true}`)); err != nil || !c.Bool("SG_RTC_ENABLED", false) {
-		t.Fatal("saved settings lost", err)
-	}
-	if _, saved := (*c.saved.Load())["SCRCPY_SERVER_VERSION"]; saved || c.file["SCRCPY_SERVER_VERSION"] != "" {
-		t.Fatal("obsolete server selection retained")
-	}
-}

@@ -89,7 +89,7 @@ func (s Sample) project() (string, string, error) {
 	for k, v := range data {
 		switch k {
 		case "seconds", "receivedMbps", "receivedFps", "decodedFps", "presentedFps", "browserDropped", "rtcDropped", "rttMs",
-			"lossPercent", "rtpPacketsLost", "jitterMs", "bufferMs", "freezes", "freezeMs", "decodeMs", "pli", "nack", "targetMs",
+			"lossPercent", "rtpPacketsLost", "jitterMs", "bufferMs", "freezes", "freezeMs", "decodeMs", "pli", "nack",
 			"elapsed_ms", "fps", "mbps", "sequence", "last_fed", "retry", "bytes", "width", "height", "waited_ms", "count",
 			"displayGapMs", "nominalMs", "receiveGapMs", "publishGapMs", "processMs", "mseAheadMs", "callbackLagMs",
 			"gatewayFrames", "gatewayAgeMs", "gatewayGapMs", "gatewayGapAgeMs", "gatewayWorkMs", "gatewaySeq", "sourcePtsGapMs",
@@ -97,7 +97,7 @@ func (s Sample) project() (string, string, error) {
 			if n, ok := v.(float64); ok && n > -1e15 && n < 1e15 {
 				fields[k] = n
 			}
-		case "stage", "route", "reason", "media", "rtc_route", "rtc_fallback_reason", "issue", "event", "phase", "device_to_gateway_video", "transport", "ice_path":
+		case "route", "reason", "media", "rtc_fallback_reason", "issue", "event", "phase", "device_to_gateway_video", "transport", "ice_path":
 			if tag, ok := v.(string); ok && sampleTag.MatchString(tag) {
 				fields[k] = tag
 			}

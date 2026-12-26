@@ -22,8 +22,8 @@ class SignalingPipe:
     """Serialize writes and demultiplex replies without blocking the ASGI event loop."""
 
     def __init__(self, command):
-        # Only the API process issues TURN credentials. Helpers never need the master key.
-        env = {k: v for k, v in os.environ.items() if k not in ("SG_TURN_KEY_ID", "SG_TURN_KEY_API_TOKEN")}
+        # Only pass gateway settings from the application's SG_ namespace.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("SG_") or k.startswith("SG_RTC_")}
         self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL, env=env)
         self.events = queue.Queue()
@@ -332,19 +332,18 @@ class RTCBridge:
         self.agent.expect("connected", 10)
         return self.video
 
-    async def answer(self, peer, sdp, *, turn=None, restart=False):
+    async def answer(self, peer, sdp, *, restart=False):
         if not isinstance(sdp, str) or not 0 < len(sdp) <= 128 * 1024 or self._stopped.is_set():
             raise ValueError("invalid offer")
         waiter = Future()
-        route = {"turn": turn} if turn else rt.rtc_addresses()
         msg = {"type": "restart" if restart else "offer", "id": secrets.token_hex(12),
-               "peer": peer, "sdp": sdp, **route}
+               "peer": peer, "sdp": sdp, **rt.rtc_addresses()}
         host = self.host
         if host is None:
             raise ConnectionError("RTC stream closed")
         try:
             # Leave time for ICE/DTLS and the first IDR inside the browser deadline.
-            async with asyncio.timeout(9 if turn else 3):
+            async with asyncio.timeout(3):
                 await asyncio.to_thread(host.send, msg, waiter)
                 reply = await asyncio.wrap_future(waiter)
         finally:

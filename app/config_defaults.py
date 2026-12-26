@@ -49,7 +49,6 @@ DEFAULTS: Final = MappingProxyType(
         # scrcpy transport and socket settings.
         "SCRCPY_STREAM_MODE": "raw",
         "SG_RTC_ENABLED": True,  # Permit existing device opt-ins, never opt in all devices.
-        "SG_TURN_TRANSPORT": "auto",
         "SG_RTC_LAN_IP": "",
         "SG_RTC_PUBLIC_HOST": "",
         "SG_RTC_PUBLIC_PORT": RTC_DEFAULT_UDP_PORT,

@@ -14,13 +14,13 @@ MAX_BATCH = 64
 MAX_BYTES = 64 * 1024 * 1024
 METRICS = frozenset("""
 seconds receivedMbps receivedFps decodedFps presentedFps browserDropped rtcDropped rttMs
-lossPercent rtpPacketsLost jitterMs bufferMs freezes freezeMs decodeMs pli nack targetMs
+lossPercent rtpPacketsLost jitterMs bufferMs freezes freezeMs decodeMs pli nack
 elapsed_ms fps mbps sequence last_fed retry bytes width height waited_ms count
 displayGapMs nominalMs receiveGapMs publishGapMs processMs mseAheadMs callbackLagMs
 gatewayFrames gatewayAgeMs gatewayGapMs gatewayGapAgeMs gatewayWorkMs gatewaySeq sourcePtsGapMs
 probeRttMs windowMs ageMs statsAgeMs openGapMs
 """.split())
-TAGS = {"stage", "route", "reason", "media", "rtc_route", "rtc_fallback_reason", "issue", "event",
+TAGS = {"route", "reason", "media", "rtc_fallback_reason", "issue", "event",
         "phase", "device_to_gateway_video", "transport", "ice_path"}
 
 

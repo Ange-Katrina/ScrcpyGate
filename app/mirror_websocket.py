@@ -16,7 +16,7 @@ from typing import Any
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
-from . import i18n, rtc_turn, storage
+from . import i18n, storage
 from .rtc_bridge import RTCBridge
 from .booleans import InvalidBooleanValue, parse_bool_strict
 from .mirror_manager import exposed_snapshot, manager
@@ -259,8 +259,6 @@ class _VideoStreamState:
     connected: bool = False
     next_refresh: float = 0.0
     epoch: int | None = None
-    turn_requested: bool = False
-    turn_server: dict | None = None
 
     def bind_rtc(self, client, session, payload):
         # A new viewer can join an older shared capture after WebRTC was disabled.
@@ -284,8 +282,6 @@ class _VideoStreamState:
         was_active, client.rtc_active = client.rtc_active, False
         bridge, self.bridge = self.bridge, None
         epoch, self.epoch = self.epoch, None
-        self.turn_requested = False
-        self.turn_server = None
         self.answered = False
         task, self.negotiation = self.negotiation, None
         sent, self.offered = self.offered, False
@@ -309,50 +305,17 @@ class _VideoStreamState:
                 and bridge is getattr(getattr(session, "scrcpy", None), "rtc", None)
                 and epoch == session._current_video_generation())
 
-    async def allocate_turn(self, client, session):
-        bridge, epoch = self.bridge, self.epoch
-        try:
-            failure_reason = "turn_unavailable"
-            if not rt.webrtc_enabled() or not rtc_turn.available(client.websocket):
-                raise ValueError("TURN unavailable")
-            failure_reason = "turn_credentials"
-            browser, gateway = await rtc_turn.issue_pair()
-        except (OSError, ValueError):
-            if self._rtc_current(client, session, bridge, epoch):
-                if not client.queue.full():
-                    client.push_notice({"type": "rtc_fallback", "rtc_epoch": epoch, "reason": failure_reason})
-                await self.release_rtc(client)
-            return
-        if not self._rtc_current(client, session, bridge, epoch):
-            return
-        self.turn_server = gateway
-        if client.queue.full() or not client.push_notice({"type": "rtc_turn", "rtc_epoch": epoch, "iceServers": [browser]}):
-            await self.release_rtc(client)
-
     async def negotiate(self, client, session, sdp, *, restart=False):
         bridge, epoch = self.bridge, self.epoch
-        failure_reason = None
         try:
-            if self.turn_requested:
-                failure_reason = "turn_browser_relay"
-                if not self.turn_server or not rtc_turn.relay_only(sdp):
-                    raise ValueError("missing TURN relay")
-                server, self.turn_server = self.turn_server, None
-                failure_reason = "turn_gateway_relay"
-                answer = await bridge.answer(client.id, sdp, turn=server)
-                if not rtc_turn.relay_only(answer):
-                    raise ValueError("gateway has no TURN relay")
-            elif restart:
+            if restart:
                 answer = await bridge.answer(client.id, sdp, restart=True)
             else:
                 answer = await bridge.answer(client.id, sdp)
         except (OSError, ValueError):
             if self._rtc_current(client, session, bridge, epoch):
-                failure = {"type": "rtc_fallback", "rtc_epoch": epoch}
-                if failure_reason:
-                    failure["reason"] = failure_reason
                 if not client.queue.full():
-                    client.push_notice(failure)
+                    client.push_notice({"type": "rtc_fallback", "rtc_epoch": epoch})
                 await self.release_rtc(client, resume_session=session)
             return
         if not self._rtc_current(client, session, bridge, epoch):
@@ -371,18 +334,13 @@ class _VideoStreamState:
             await self.release_rtc(client)
             return
         kind = msg["type"]
-        if kind == "rtc_turn" and not self.turn_requested and not self.offered:
-            self.turn_requested = True
-            self.negotiation = asyncio.create_task(self.allocate_turn(client, session))
-        elif kind == "rtc_offer" and msg.get("restart") is True:
-            if (self.restarted or not self.answered or not client.rtc_active or self.turn_requested
+        if kind == "rtc_offer" and msg.get("restart") is True:
+            if (self.restarted or not self.answered or not client.rtc_active
                     or not self._rtc_current(client, session, self.bridge, self.epoch)):
                 return
             self.restarted = True
             self.negotiation = asyncio.create_task(self.negotiate(client, session, msg.get("sdp"), restart=True))
         elif kind == "rtc_offer" and not self.offered:
-            if self.turn_requested and not self.turn_server:
-                return
             self.offered = True
             self.negotiation = asyncio.create_task(self.negotiate(client, session, msg.get("sdp")))
         elif kind in ("rtc_connected", "rtc_refresh") and self.answered:
@@ -467,11 +425,6 @@ async def _video_sender(
                 kind = frame.payload.get("type")
                 if kind == "video_cadence" and (session is None or
                         frame.payload.pop("epoch", None) != session._current_video_generation()):
-                    continue
-                if kind == "rtc_turn" and (
-                    not state.turn_requested or state.epoch != frame.payload.get("rtc_epoch")
-                    or session is None or state.epoch != session._current_video_generation()
-                ):
                     continue
                 if kind == "rtc_upstream_fallback":
                     # A queued notice may outlive the capture it describes.
@@ -670,7 +623,7 @@ async def _video_receiver(
                 if rate and client.id in rate.samples:
                     rate.samples[client.id].ack(msg, time.monotonic(), client.rtc_active)
                 continue
-            if msg.get("type") in ("rtc_turn", "rtc_offer", "rtc_connected", "rtc_refresh", "rtc_playing", "rtc_fallback"):
+            if msg.get("type") in ("rtc_offer", "rtc_connected", "rtc_refresh", "rtc_playing", "rtc_fallback"):
                 await state.signal(msg, client, session)
             elif msg.get("type") == "viewer_activity":
                 activity.update(msg, time.monotonic(), policy)

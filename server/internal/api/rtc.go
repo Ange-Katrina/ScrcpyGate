@@ -8,19 +8,17 @@ import (
 )
 
 type peerResult struct {
-	browser, server M
-	answer          string
-	restart         bool
-	reason          string
+	answer  string
+	restart bool
+	reason  string
 }
 type peer struct {
-	stream                                                  *rtc.Stream
-	epoch                                                   uint64
-	cancel                                                  context.CancelFunc
-	offered, answered, restarted, playing, relay, connected bool
-	refresh                                                 time.Time
-	server                                                  M
-	pending                                                 <-chan peerResult
+	stream                                           *rtc.Stream
+	epoch                                            uint64
+	cancel                                           context.CancelFunc
+	offered, answered, restarted, playing, connected bool
+	refresh                                          time.Time
+	pending                                          <-chan peerResult
 }
 
 // bind advertises an available live helper only for an opted-in single-device viewer.
@@ -85,13 +83,13 @@ func (p *peer) update(session *mirror.Session, v *mirror.Viewer, send func(M) er
 	return nil
 }
 
-// current rejects old SDP and late TURN replies after a quality restart.
+// current rejects stale SDP replies after a quality restart.
 func (p *peer) current(session *mirror.Session) bool {
 	stream, epoch, _ := session.Bridge()
 	return p.stream != nil && p.stream == stream && p.epoch == epoch
 }
 
-// finish sends only browser credentials, never the server half of a TURN pair.
+// finish sends the answer only while the same capture is live.
 func (p *peer) finish(r peerResult, session *mirror.Session, v *mirror.Viewer) M {
 	if p.cancel != nil {
 		p.cancel()
@@ -106,25 +104,21 @@ func (p *peer) finish(r peerResult, session *mirror.Session, v *mirror.Viewer) M
 		p.release(session, v)
 		return msg
 	}
-	if r.browser != nil {
-		p.server = r.server
-		return M{"type": "rtc_turn", "rtc_epoch": p.epoch, "iceServers": []M{r.browser}}
-	}
 	p.answered = true
 	return M{"type": "rtc_answer", "rtc_epoch": p.epoch, "sdp": r.answer, "restart": r.restart}
 }
 
-// signal keeps ICE and external credential latency off the fallback video writer.
-func (s *Server) signal(parent context.Context, p *peer, session *mirror.Session, v *mirror.Viewer, u *request, m mediaMessage) M {
+// signal negotiates ICE without blocking the fallback video writer.
+func (p *peer) signal(parent context.Context, session *mirror.Session, v *mirror.Viewer, m mediaMessage) {
 	if !p.current(session) || p.epoch != m.Epoch {
-		return nil
+		return
 	}
 	switch m.Type {
 	case "rtc_fallback":
 		p.release(session, v)
 	case "rtc_connected", "rtc_refresh":
 		if !p.answered || m.Type == "rtc_connected" && p.connected || m.Type == "rtc_refresh" && (!p.playing || time.Now().Before(p.refresh)) {
-			return nil
+			return
 		}
 		p.connected = true
 		p.refresh = time.Now().Add(2 * time.Second)
@@ -137,57 +131,31 @@ func (s *Server) signal(parent context.Context, p *peer, session *mirror.Session
 			p.playing = true
 			session.Playing(v, p.stream, true)
 		}
-	case "rtc_turn", "rtc_offer":
+	case "rtc_offer":
 		if p.pending != nil {
-			return nil
+			return
 		}
-		if m.Type == "rtc_turn" {
-			if p.offered || p.relay {
-				return nil
+		if m.Restart {
+			if !p.playing || p.restarted {
+				return
 			}
-			p.relay = true
-			if !rtc.TurnEnabled(s.cfg, u.ip) {
-				return p.finish(peerResult{reason: "turn_unavailable"}, session, v)
-			}
-		} else {
-			if m.Restart {
-				if !p.playing || p.restarted || p.relay {
-					return nil
-				}
-				p.restarted = true
-			} else if p.offered || p.relay && p.server == nil {
-				return nil
-			}
-			p.offered = true
+			p.restarted = true
+		} else if p.offered {
+			return
 		}
+		p.offered = true
 		result := make(chan peerResult, 1)
 		ctx, cancel := context.WithCancel(parent)
 		p.cancel = cancel
 		p.pending = result
-		stream, turn := p.stream, p.server
-		p.server = nil
+		stream := p.stream
 		go func() {
-			var r peerResult
-			var e error
-			if m.Type == "rtc_turn" {
-				r.browser, r.server, e = rtc.Allocate(ctx, s.cfg, u.ip)
-				if e != nil {
-					r.reason = "turn_credentials"
-				}
-			} else if turn != nil && !rtc.RelayOnly(m.SDP) {
-				r.reason = "turn_browser_relay"
-			} else {
-				r.answer, e = stream.Answer(ctx, v.ID, m.SDP, m.Restart, turn)
-				r.restart = m.Restart
-				if e != nil {
-					r.reason = "unavailable"
-				}
-				if turn != nil && !rtc.RelayOnly(r.answer) {
-					r.reason = "turn_gateway_relay"
-				}
+			answer, err := stream.Answer(ctx, v.ID, m.SDP, m.Restart)
+			r := peerResult{answer: answer, restart: m.Restart}
+			if err != nil {
+				r.reason = "unavailable"
 			}
 			result <- r
 		}()
 	}
-	return nil
 }

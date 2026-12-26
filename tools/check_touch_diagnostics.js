@@ -240,30 +240,14 @@ test('grid does not renew retries on handshake or late media alone',async()=>{
   }
 });
 
-test('TURN signaling stays out of the raw and regular recording, even for stale epochs',async()=>{
+test('unknown RTC signaling stays out of recordings and only current fallback applies',async()=>{
   const f=fixture(), socket=await f.open();
-  let calls=0;
-  f.rtc().configure=servers=>{calls++;assert.equal(servers[0].username,'ephemeral-example');};
-  for(const epoch of [0,1,2]) socket.recv({type:'rtc_turn',rtc_epoch:epoch,
-    iceServers:[{username:'ephemeral-example',credential:'example-secret'}]});
-  assert.equal(calls,1);
-  assert.doesNotMatch(JSON.stringify([f.exportJson(),f.videoRecordRaw.entries()]),/ephemeral-example|example-secret/);
-});
-
-test('TURN phase durations use the local clock and reject stale or unrecognized reasons', async()=>{
-  const f=fixture(), socket=await f.open();
-  const viewer=f.rtc();
-  viewer.opts.turnStage('credentials');
-  f.advance(125);
-  viewer.opts.turnStage('browser_relay');
-  const records=f.entries().filter(x=>x.kind==='turn_stage');
-  assert.equal(records.at(-1).data.elapsed_ms-records[0].data.elapsed_ms,125);
-  socket.recv({type:'rtc_fallback',rtc_epoch:2,reason:'turn_gateway_relay'});
+  for(const epoch of [0,1,2]) socket.recv({type:'rtc_unknown',rtc_epoch:epoch,sdp:'private-example'});
+  assert.doesNotMatch(JSON.stringify([f.exportJson(),f.videoRecordRaw.entries()]),/private-example|rtc_unknown/);
+  socket.recv({type:'rtc_fallback',rtc_epoch:2,reason:'stale'});
   assert.equal(f.exportJson().media_route.rtc_fallback_reason,null);
   socket.recv({type:'rtc_fallback',rtc_epoch:1,reason:'private-reason'});
   assert.equal(f.exportJson().media_route.rtc_fallback_reason,'server_fallback');
-  viewer.opts.turnStage('first_frame');
-  assert.equal(f.entries().filter(x=>x.kind==='turn_stage').length,2);
 });
 
 test('playback health records interval freezes, recovery and clears ICE on fallback',async()=>{

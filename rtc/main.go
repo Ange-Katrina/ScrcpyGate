@@ -17,19 +17,18 @@ import (
 )
 
 type message struct {
-	Turn       *webrtc.ICEServer `json:"turn,omitempty"`
-	Stream     string            `json:"stream,omitempty"`
-	Token      string            `json:"token,omitempty"`
-	LAN        string            `json:"lan,omitempty"`
-	Public     string            `json:"public,omitempty"`
-	PublicPort int               `json:"public_port,omitempty"`
-	Type       string            `json:"type"`
-	ID         string            `json:"id,omitempty"`
-	Peer       string            `json:"peer,omitempty"`
-	SDP        string            `json:"sdp,omitempty"`
-	Error      string            `json:"error,omitempty"`
-	Port       int               `json:"port,omitempty"`
-	Trace      bool              `json:"trace,omitempty"`
+	Stream     string `json:"stream,omitempty"`
+	Token      string `json:"token,omitempty"`
+	LAN        string `json:"lan,omitempty"`
+	Public     string `json:"public,omitempty"`
+	PublicPort int    `json:"public_port,omitempty"`
+	Type       string `json:"type"`
+	ID         string `json:"id,omitempty"`
+	Peer       string `json:"peer,omitempty"`
+	SDP        string `json:"sdp,omitempty"`
+	Error      string `json:"error,omitempty"`
+	Port       int    `json:"port,omitempty"`
+	Trace      bool   `json:"trace,omitempty"`
 }
 
 var outputMu sync.Mutex
@@ -79,11 +78,8 @@ func messages(ctx context.Context) <-chan message {
 	return ch
 }
 
+// peer creates the device or viewer connection with the gateway ICE configuration.
 func peer(upstream bool, mux ice.UDPMux) (*webrtc.PeerConnection, error) {
-	return newPeer(upstream, mux, nil)
-}
-
-func newPeer(upstream bool, mux ice.UDPMux, turn *webrtc.ICEServer) (*webrtc.PeerConnection, error) {
 	var se webrtc.SettingEngine
 	if mux != nil {
 		se.SetICEUDPMux(mux)
@@ -96,13 +92,6 @@ func newPeer(upstream bool, mux ice.UDPMux, turn *webrtc.ICEServer) (*webrtc.Pee
 	}
 	if names := splitSet(os.Getenv("SG_RTC_INTERFACES")); len(names) > 0 {
 		se.SetInterfaceFilter(func(name string) bool { return names[name] })
-	}
-	// This allocation belongs only to a single downstream viewer. Never
-	// synthesize LAN or DNAT candidates on a relay-only peer.
-	if turn != nil {
-		return webrtc.NewAPI(webrtc.WithSettingEngine(se)).NewPeerConnection(webrtc.Configuration{
-			ICETransportPolicy: webrtc.ICETransportPolicyRelay, ICEServers: []webrtc.ICEServer{*turn},
-		})
 	}
 	var iceServers []webrtc.ICEServer
 	if raw := os.Getenv("SG_RTC_ICE_JSON"); raw != "" {
@@ -118,22 +107,8 @@ func newPeer(upstream bool, mux ice.UDPMux, turn *webrtc.ICEServer) (*webrtc.Pee
 	return webrtc.NewAPI(webrtc.WithSettingEngine(se)).NewPeerConnection(webrtc.Configuration{ICEServers: iceServers})
 }
 
+// description gathers the complete SDP before advertising LAN and mapped candidates.
 func description(ctx context.Context, pc *webrtc.PeerConnection, offer bool) (string, error) {
-	// Direct peers must finish gathering to include LAN and mapped candidates.
-	var ready chan struct{}
-	if !offer && pc.GetConfiguration().ICETransportPolicy == webrtc.ICETransportPolicyRelay {
-		signal := make(chan struct{}, 1)
-		ready = signal
-		pc.OnICECandidate(func(c *webrtc.ICECandidate) {
-			if c != nil && c.Typ == webrtc.ICECandidateTypeRelay && net.ParseIP(c.Address).To4() != nil {
-				select {
-				case signal <- struct{}{}:
-				default:
-				}
-			}
-		})
-		defer pc.OnICECandidate(nil)
-	}
 	var d webrtc.SessionDescription
 	var err error
 	if offer {
@@ -148,23 +123,13 @@ func description(ctx context.Context, pc *webrtc.PeerConnection, offer bool) (st
 	if err = pc.SetLocalDescription(d); err != nil {
 		return "", err
 	}
-	// A blocked alternate TURN port must not hold up a working relay.
-	deadline := time.After(8 * time.Second)
-	var grace <-chan time.Time
-	for {
-		select {
-		case <-complete:
-			return pc.LocalDescription().SDP, nil
-		case <-ready:
-			grace = time.After(250 * time.Millisecond)
-			ready = nil
-		case <-grace:
-			return pc.LocalDescription().SDP, nil
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-deadline:
-			return "", errors.New("ICE gathering timed out")
-		}
+	select {
+	case <-complete:
+		return pc.LocalDescription().SDP, nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-time.After(8 * time.Second):
+		return "", errors.New("ICE gathering timed out")
 	}
 }
 

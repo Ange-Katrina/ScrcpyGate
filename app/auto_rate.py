@@ -45,7 +45,7 @@ class Feedback:
 
     def media_congested(self, media):
         # Only accept short, disjoint browser counter intervals. A consistently
-        # high relay RTT is normal for some routes. Look for a rising delay
+        # high RTT is normal for some routes. Look for a rising delay
         # together with retransmissions, loss or jitter.
         if not isinstance(media, dict):
             return None

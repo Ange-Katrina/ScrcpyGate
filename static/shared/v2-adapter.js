@@ -39,8 +39,6 @@
     rtcStats: null,
     rtcPath: null,
     rtcEpoch: null,
-    rtcRoute: null,
-    rtcTargetMs: null,
     rtcFallbackReason: null,
     videoUpstream: null,
     recordedRouteKey: '',
@@ -2716,7 +2714,7 @@
       element:el, socket:ws, current:current,
       route:function () {
         var r = mediaRouteSnapshot();
-        return {media:r.media, device_to_gateway_video:r.device_to_gateway_video, rtc_route:r.rtc_route, ice_path:r.ice_path};
+        return {media:r.media, device_to_gateway_video:r.device_to_gateway_video, ice_path:r.ice_path};
       },
       emit:function (kind, level, text, data, stamp) {
         if (capture === recordCapture && capture.device === mirrorRecordDeviceId()) videoRecord(kind, level, text, data, stamp);
@@ -2758,7 +2756,7 @@
       return;
     }
     var now = performance.now();
-    var route = state.rtcActive ? state.rtcRoute || 'direct' : state.rawV2Transport;
+    var route = state.rtcActive ? 'direct' : state.rawV2Transport;
     var issues = [];
     if (s.freezes > 0) issues.push('freeze');
     if (s.bufferMs >= 150 && route === 'direct') issues.push('buffer');
@@ -2770,7 +2768,7 @@
     var prev = lastHealth && lastHealth.route === route ? lastHealth : null;
     if (prev && now - prev.at < (reason === prev.reason ? (reason ? 5000 : 15000) : 0)) return;
     lastHealth = {at:now, route:route, reason:reason};
-    var data = {route:route, issue:reason || null, ice_path:state.rtcPath, targetMs:state.rtcTargetMs};
+    var data = {route:route, issue:reason || null, ice_path:state.rtcPath};
     ['seconds','receivedMbps','receivedFps','decodedFps','presentedFps','browserDropped','rtcDropped',
       'rttMs','lossPercent','rtpPacketsLost','jitterMs','bufferMs','freezes','freezeMs','decodeMs','pli','nack'].forEach(function (key) {
       data[key] = Number.isFinite(s[key]) ? Math.round(s[key] * 100) / 100 : null;
@@ -2940,7 +2938,6 @@
     if (state.videoSocket) state.videoSocket.sgMedia = null;
     state.rtcEpoch = null;
     state.rtcPath = null;
-    state.rtcRoute = state.rtcTargetMs = null;
     if (receiver) receiver.close();
     if (state.rtcActive) {
       state.rtcActive = false;
@@ -2970,15 +2967,7 @@
       ws.send(JSON.stringify(Object.assign({rtc_epoch: epoch}, data)));
     }
     try {
-      var mode = window.ScrcpyGateRTC.preference ? window.ScrcpyGateRTC.preference() : 'direct';
       var viewer = window.ScrcpyGateRTC.create({
-        mode: mode,
-        turnStage: function (stage) {
-          if (!current() || state.rtcViewer !== viewer) return;
-          videoRecord('turn_stage', 'info', 'TURN 中转建连', {
-            stage: stage, route: mode, elapsed_ms: Math.round(performance.now() - startedAt)
-          });
-        },
         deviceId: state.deviceId,
         current: function () { return current() && state.rtcViewer === viewer; },
         send: send,
@@ -2994,7 +2983,6 @@
           destroyPlayer();
           resetVideoRateMeter();
           state.rtcActive = true;
-          state.rtcRoute = mode;
           state.rtcFallback = false;
           emitVideoLifecycle('scrcpygate:videoroute');
           var el = ensureVideoElement(element);
@@ -3019,8 +3007,7 @@
             packetsLost: report.packetsLost, freezes: report.freezeCount};
           var previous = windowStats && windowStats.previous;
           var path = windowStats && windowStats.localType && windowStats.remoteType
-            ? windowStats.localType + '/' + windowStats.remoteType +
-              (windowStats.relayProtocol ? ' · ' + windowStats.relayProtocol : '') : null;
+            ? windowStats.localType + '/' + windowStats.remoteType : null;
           if (path !== state.rtcPath) {
             state.rtcPath = path;
             recordMediaRoute('ice_path');
@@ -3030,7 +3017,6 @@
           var frozen = previous && mediaDelta(report.totalFreezesDuration, previous.totalFreezesDuration);
           var delay = previous && mediaDelta(report.jitterBufferDelay, previous.jitterBufferDelay);
           var emitted = previous && mediaDelta(report.jitterBufferEmittedCount, previous.jitterBufferEmittedCount);
-          state.rtcTargetMs = windowStats && Number.isFinite(windowStats.targetMs) ? windowStats.targetMs : null;
           var span = windowStats && windowStats.intervalMs / 1000;
           var received = previous ? mediaDelta(report.framesReceived, previous.framesReceived) : null;
           var packets = previous ? mediaDelta(report.packetsReceived, previous.packetsReceived) : null;
@@ -3079,7 +3065,7 @@
           state.rtcFallbackReason = String(reason || 'unknown').slice(0, 60);
           emitVideoLifecycle('scrcpygate:videoroute');
           videoRecord('rtc', 'warn', 'WebRTC 回退到原播放器', {
-            reason: reason, route: mode, elapsed_ms: Math.round(performance.now() - startedAt)
+            reason: reason, route: 'direct', elapsed_ms: Math.round(performance.now() - startedAt)
           });
           if (active) {
             resetRawV2State(false);
@@ -3197,21 +3183,15 @@
           }
           return;
         }
-        // Short-lived TURN credentials must never reach rawRecord or diagnostic exports.
-        if (msg.type === 'rtc_turn') {
-          if (state.rtcViewer && state.rtcEpoch === msg.rtc_epoch) state.rtcViewer.configure(msg.iceServers);
-          return;
-        }
         if (msg.type === 'rtc_answer' || msg.type === 'rtc_fallback') {
           if (state.rtcViewer && state.rtcEpoch === msg.rtc_epoch) {
             if (msg.type === 'rtc_answer') state.rtcViewer.answer(msg.sdp, msg.restart === true);
-            else {
-              var allowed = ['turn_unavailable','turn_credentials','turn_browser_relay','turn_gateway_relay'];
-              state.rtcViewer.fallback(allowed.includes(msg.reason) ? msg.reason : 'server_fallback');
-            }
+            else state.rtcViewer.fallback('server_fallback');
           }
           return;
         }
+        // Keep unrecognized signaling payloads out of diagnostic recordings.
+        if (typeof msg.type === 'string' && msg.type.startsWith('rtc_')) return;
         if (msg.type === 'record_upload_request' || msg.type === 'record_stopped') {
           handleRecordTerminalNotice(msg, deviceId);
           return;
@@ -3619,7 +3599,6 @@
       compatibility_protocol_version: standby ? state.rawV2ProtocolVersion : null,
       device_to_gateway_video: videoOpen ? state.videoUpstream || null : null,
       rtc_fallback_reason: videoOpen ? state.rtcFallbackReason || null : null,
-      ...(media === 'webrtc' && state.rtcRoute ? {rtc_route:state.rtcRoute} : {}),
       ...(media === 'webrtc' && state.rtcPath ? {ice_path:state.rtcPath} : {}),
       browser_to_gateway_control: controlOpen ? 'websocket' : null,
       gateway_to_device_control: controlOpen ? (ws && ws.sgDirectADB ? 'scrcpy-adb-direct' : 'scrcpy-adb-forward') : null,
@@ -3758,7 +3737,7 @@
       + '  上游视频（设备 → 网关）: ' + (route.device_to_gateway_video || '-')
       + '  控制链路（不代表已送达）: ' + (route.browser_to_gateway_control || '-') + ' → ' + (route.gateway_to_device_control || '-')
       + '  本端有控制权: ' + (typeof route.local_control_lease === 'boolean' ? (route.local_control_lease ? '是' : '否') : '-')
-      + '  线路: ' + (route.rtc_route || route.media || '-') + '  ICE: ' + (route.ice_path || '-')
+      + '  ICE: ' + (route.ice_path || '-')
       + '  WebRTC 回退原因: ' + (route.rtc_fallback_reason || '-');
   }
 
@@ -3779,7 +3758,7 @@
       // Remote timeline fields are data, not trusted formatters or labels.
       var safeRoute = {};
       ['media','phase','compatibility_video','device_to_gateway_video','browser_to_gateway_control',
-        'gateway_to_device_control','rtc_fallback_reason','rtc_route','ice_path'].forEach(function (key) {
+        'gateway_to_device_control','rtc_fallback_reason','ice_path'].forEach(function (key) {
         safeRoute[key] = recordTextScalar(route[key], '');
       });
       if (typeof route.local_control_lease === 'boolean') safeRoute.local_control_lease = route.local_control_lease;
@@ -4122,8 +4101,8 @@
 
   // Checkpoints contain only diagnostic measurements, never the raw ring, input or SDP.
   var recordFields = new Set(('seconds receivedMbps receivedFps decodedFps presentedFps browserDropped rtcDropped ' +
-    'rttMs lossPercent rtpPacketsLost jitterMs bufferMs freezes freezeMs decodeMs pli nack targetMs elapsed_ms ' +
-    'fps mbps sequence last_fed retry bytes width height waited_ms count stage route reason media rtc_route ' +
+    'rttMs lossPercent rtpPacketsLost jitterMs bufferMs freezes freezeMs decodeMs pli nack elapsed_ms ' +
+    'fps mbps sequence last_fed retry bytes width height waited_ms count route reason media ' +
     'rtc_fallback_reason issue event phase device_to_gateway_video transport ice_path').split(' '));
   if (window.ScrcpyGateCadence) window.ScrcpyGateCadence.measurements.forEach(function (key) { recordFields.add(key); });
 

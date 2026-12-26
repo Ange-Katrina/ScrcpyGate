@@ -38,14 +38,14 @@ func (s *Server) deploymentDiagnostics() [][]string {
 
 // runtimePage binds an edit to its device and page while allowing other pages to change.
 func runtimePage(area, id, raw string, values M, fields map[string]config.Field) (M, string) {
-	if area == "" {
-		return values, storage.Digest(raw)
-	}
 	selected := M{}
 	for k, v := range values {
 		if _, ok := fields[k]; ok {
 			selected[k] = v
 		}
+	}
+	if area == "" {
+		return selected, storage.Digest(raw)
 	}
 	b, _ := json.Marshal([]any{area, id, selected})
 	return selected, storage.Digest(string(b))
@@ -105,7 +105,6 @@ func (s *Server) runtimeEditor(w http.ResponseWriter, r *http.Request) {
 		fail(w, 422, "invalid stored settings")
 		return
 	}
-	delete(values, "SCRCPY_SERVER_VERSION")
 	selected, revision := runtimePage(area, id, raw, values, fields)
 	if save {
 		if draft.Values == nil {
@@ -196,7 +195,6 @@ func (s *Server) runtimeEditor(w http.ResponseWriter, r *http.Request) {
 	if area == "quality" && id == "" {
 		out["rtc_helpers_available"] = rtc.Installed(s.cfg, s.root)
 		out["ws_only"] = s.cfg.Bool("SCRCPYGATE_WS_ONLY", false)
-		out["turn_configured"] = rtc.TurnConfigured(s.cfg)
 		out["rtc_udp_port"] = s.cfg.Int("SG_RTC_UDP_PORT", 5001)
 	}
 	reply(w, 200, out)

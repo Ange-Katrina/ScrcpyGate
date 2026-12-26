@@ -99,15 +99,11 @@ function fixture() {
 
 test('workbench route follows live media, fallback and stop',()=>{
   const f=fixture();
-  for (const [rtcRoute,label] of [['direct','直连'],['relay','双端中转'],['smooth','海外流畅']]) {
-    f.showStats('webrtc',{},'webrtc',{rtcRoute});
-    assert.equal(f.route.textContent,'WebRTC · '+label);
-  }
+  f.showStats('webrtc',{},'webrtc');
+  assert.equal(f.route.textContent,'WebRTC · 直连');
   f.showStats('raw-v2',{},'raw-v2',{rtcFallback:true,rtcFallbackReason:'upstream_ice_timeout'});
   assert.equal(f.route.textContent,'WebSocket · 已回退');
   assert.match(f.route.title,/设备到网关/);
-  f.showStats('raw-v2',{},'raw-v2',{rtcFallback:true,rtcFallbackReason:'turn_first_frame_timeout'});
-  assert.match(f.route.title,/等待中转首帧 · 超时/);
   f.idle();
   assert.equal(f.route.hidden,true);
   assert.equal(f.route.textContent,'');

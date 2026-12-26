@@ -34,7 +34,7 @@ type pipe struct {
 
 var unavailable = errors.New("WebRTC helper unavailable")
 
-// launch starts a single stdout reader. No offer, TURN credential or token reaches a log.
+// launch starts a single stdout reader. No offer or token reaches a log.
 func launch(binary string, args ...string) (*pipe, error) {
 	cmd := exec.Command(binary, args...)
 	in, e := cmd.StdinPipe()

@@ -237,7 +237,7 @@ func (s *Stream) Connected(ctx context.Context) error {
 }
 
 // Answer pairs a viewer and request ID across simultaneous negotiations.
-func (s *Stream) Answer(ctx context.Context, peer, offer string, restart bool, turn Message) (string, error) {
+func (s *Stream) Answer(ctx context.Context, peer, offer string, restart bool) (string, error) {
 	if len(offer) == 0 || len(offer) > 128<<10 {
 		return "", unavailable
 	}
@@ -245,16 +245,10 @@ func (s *Stream) Answer(ctx context.Context, peer, offer string, restart bool, t
 	if restart {
 		m["type"] = "restart"
 	}
-	ttl := 3 * time.Second
-	if turn != nil {
-		m["turn"] = turn
-		ttl = 9 * time.Second
-	} else {
-		m["lan"] = s.cfg.String("SG_RTC_LAN_IP", "")
-		m["public"] = s.cfg.String("SG_RTC_PUBLIC_HOST", "")
-		m["public_port"] = s.cfg.Int("SG_RTC_PUBLIC_PORT", s.cfg.Int("SG_RTC_UDP_PORT", 5001))
-	}
-	v, e := s.pipe.request(ctx, m, "answer", ttl)
+	m["lan"] = s.cfg.String("SG_RTC_LAN_IP", "")
+	m["public"] = s.cfg.String("SG_RTC_PUBLIC_HOST", "")
+	m["public_port"] = s.cfg.Int("SG_RTC_PUBLIC_PORT", s.cfg.Int("SG_RTC_UDP_PORT", 5001))
+	v, e := s.pipe.request(ctx, m, "answer", 3*time.Second)
 	if e != nil || v.Peer != peer || v.SDP == "" {
 		return "", unavailable
 	}

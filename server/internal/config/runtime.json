@@ -325,20 +325,6 @@
     "rule": null
   },
   {
-    "name": "SG_TURN_TRANSPORT",
-    "group": "transport",
-    "area": "quality",
-    "kind": "str",
-    "zh": "Cloudflare TURN 中转",
-    "en": "Cloudflare TURN relay",
-    "default": "auto",
-    "rule": [
-      "off",
-      "auto",
-      "tls"
-    ]
-  },
-  {
     "name": "SG_RTC_LAN_IP",
     "group": "transport",
     "area": "quality",
