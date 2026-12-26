@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"go.yaml.in/yaml/v3"
 	"io"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -24,6 +25,14 @@ func Load() (*Config, error) {
 	if c.Bool("SCRCPYGATE_COMPOSE_DEFAULTS", false) {
 		c.file["VIDEO_QUEUE_SOFT_LIMIT"] = "0"
 		c.file["MAX_VIDEO_CONNECTIONS_PER_USER"] = "4"
+		if c.String("PUBLIC_BASE_URL", "") != "" {
+			c.file["TRUST_PROXY"] = "true"
+			if route, err := os.ReadFile("/proc/net/route"); err == nil {
+				if ip := bridgeGateway(string(route)); ip != "" {
+					c.file["TRUSTED_PROXY_IPS"] = ip
+				}
+			}
+		}
 	}
 	path := os.Getenv("SCRCPYGATE_CONFIG_FILE")
 	if path == "" {
@@ -61,6 +70,22 @@ func Load() (*Config, error) {
 }
 
 var fields = map[string]string{}
+
+// bridgeGateway trusts only the host end of the Docker bridge, not sibling containers.
+func bridgeGateway(routes string) string {
+	for line := range strings.Lines(routes) {
+		cols := strings.Fields(line)
+		if len(cols) < 4 || cols[1] != "00000000" {
+			continue
+		}
+		// Linux renders the route in native byte order on the supported amd64 and arm64 images.
+		n, err := strconv.ParseUint(cols[2], 16, 32)
+		if err == nil && n != 0 {
+			return netip.AddrFrom4([4]byte{byte(n), byte(n >> 8), byte(n >> 16), byte(n >> 24)}).String()
+		}
+	}
+	return ""
+}
 
 // Apply publishes an immutable runtime_options_v1 snapshot to concurrent readers.
 func (c *Config) Apply(raw []byte) error {
