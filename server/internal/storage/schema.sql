@@ -262,7 +262,7 @@ CREATE INDEX IF NOT EXISTS idx_ip_ban_events_ip ON ip_ban_events(ip, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_ip_ban_events_ts ON ip_ban_events(ts DESC);
 INSERT OR IGNORE INTO settings(key,value) VALUES('_access_log_dropped_total','0');
 INSERT OR IGNORE INTO settings(key,value) VALUES('_access_log_last_drop_ts','0');
-INSERT OR IGNORE INTO settings(key,value) VALUES('access_log_enabled','true');
+INSERT OR IGNORE INTO settings(key,value) VALUES('access_log_enabled','false');
 INSERT OR IGNORE INTO settings(key,value) VALUES('access_retention_days','7');
 INSERT OR IGNORE INTO settings(key,value) VALUES('alas_base_url','http://127.0.0.1:22267');
 INSERT OR IGNORE INTO settings(key,value) VALUES('alas_current_config','alas');

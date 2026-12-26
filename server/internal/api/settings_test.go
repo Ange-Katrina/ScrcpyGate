@@ -20,6 +20,9 @@ func TestSiteSettings(t *testing.T) {
 		}
 		return out
 	}
+	if got := request("GET", "settings", nil, 200)["settings"].(M)["accessLogEnabled"]; got != false {
+		t.Fatalf("access detail default = %v, want false", got)
+	}
 	request("PUT", "settings", M{"geoAllowCidrs": "0.0.0.0/0"}, 400)
 	request("PUT", "settings", M{"geoMode": "enforce"}, 409)
 	request("PUT", "settings", M{"themeMode": "dark", "systemName": "Preview", "geoMode": "observe", "geoAllowedCountries": "us,cn,US", "geoAllowCidrs": "10.0.1.1/8"}, 200)

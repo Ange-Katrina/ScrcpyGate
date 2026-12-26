@@ -209,8 +209,8 @@ DEFAULT_SETTINGS = {
     # 日志保存时长（天，0 = 永久保留）：同时约束审计日志行与运行日志的轮转段。
     # 运行日志仍保留按体积轮转（LOG_MAX_BYTES / LOG_BACKUP_COUNT）作为上限。
     "log_retention_days": "30",
-    # 访问记录（VIS）：默认开启；明细保留 7 天（0 = 不按时间清理，仍受行数上限约束）。
-    "access_log_enabled": "true",
+    # 访问记录（VIS）：默认关闭；明细保留 7 天（0 = 不按时间清理，仍受行数上限约束）。
+    "access_log_enabled": "false",
     "access_retention_days": "7",
     # 地域限制（GEO）：默认关闭；国家清单默认 CN（HK/MO/TW 是彼此独立的值）。
     "geo_mode": "off",
@@ -1829,7 +1829,7 @@ def access_retention_days() -> int:
 
 
 def access_log_enabled() -> bool:
-    return str(get_setting("access_log_enabled", "true") or "true").strip().lower() in ("1", "true", "yes", "on")
+    return str(get_setting("access_log_enabled", "false") or "false").strip().lower() in ("1", "true", "yes", "on")
 
 
 def access_drop_state() -> dict:
@@ -2579,7 +2579,7 @@ def get_ui_settings() -> dict[str, object]:
         "runtime_retention_days": normalize_log_retention_days(
             settings.get("runtime_retention_days", settings["log_retention_days"])
         ),
-        "access_log_enabled": str(settings.get("access_log_enabled") or "true").lower() in ("1", "true", "yes", "on"),
+        "access_log_enabled": str(settings.get("access_log_enabled") or "false").lower() in ("1", "true", "yes", "on"),
         "access_retention_days": normalize_access_retention_days(settings.get("access_retention_days")),
         "geo_mode": str(settings.get("geo_mode") or DEFAULT_SETTINGS["geo_mode"]).strip().lower(),
         "geo_allowed_countries": str(settings.get("geo_allowed_countries") or DEFAULT_SETTINGS["geo_allowed_countries"]).strip().upper(),

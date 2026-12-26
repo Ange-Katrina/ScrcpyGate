@@ -57,6 +57,9 @@ func (l *Log) Close() { close(l.events); <-l.done }
 
 // append advances the chain and writes its access record in a single immediate transaction.
 func (l *Log) append(e Event) error {
+	if e.Action == "" && (e.Route != "" || e.Kind != "") && l.s.Setting("access_log_enabled", "false") == "false" {
+		return nil
+	}
 	now := time.Now().Unix()
 	tx, err := l.s.Begin()
 	if err != nil {
@@ -71,7 +74,7 @@ func (l *Log) append(e Event) error {
 	}
 	var access bool
 	if e.Route != "" || e.Kind != "" {
-		if err = tx.QueryRow("SELECT coalesce((SELECT value FROM settings WHERE key='access_log_enabled'),'true')!='false'").Scan(&access); err != nil {
+		if err = tx.QueryRow("SELECT coalesce((SELECT value FROM settings WHERE key='access_log_enabled'),'false')!='false'").Scan(&access); err != nil {
 			return err
 		}
 	}

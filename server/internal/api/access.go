@@ -303,7 +303,7 @@ func (s *Server) access(w http.ResponseWriter, r *http.Request) {
 	}
 	start = max(0, start, end-31*86400)
 	window := M{"from_ts": start, "to_ts": end}
-	enabled := s.db.Setting("access_log_enabled", "true") != "false"
+	enabled := s.db.Setting("access_log_enabled", "false") != "false"
 	retention, _ := strconv.Atoi(s.db.Setting("access_retention_days", "7"))
 	where, args := accessWhere(q, start, end)
 	if op == "records" || op == "export" {

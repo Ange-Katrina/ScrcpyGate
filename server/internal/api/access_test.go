@@ -10,6 +10,12 @@ import (
 // TestAccessAdministration checks self-ban confirmation, socket withdrawal and scoped export.
 func TestAccessAdministration(t *testing.T) {
 	s, db := fixture(t)
+	if got := s.db.Setting("access_log_enabled", ""); got != "false" {
+		t.Fatalf("access detail default = %q, want false", got)
+	}
+	if err := db.Save(map[string]string{"access_log_enabled": "true"}); err != nil {
+		t.Fatal(err)
+	}
 	sid, k := adminSession(t, s)
 	op := func(method, path, data string, code int) M {
 		t.Helper()

@@ -17,6 +17,9 @@ func TestFlush(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer s.Close()
+	if e = s.Save(map[string]string{"access_log_enabled": "true"}); e != nil {
+		t.Fatal(e)
+	}
 	log := Start(s)
 	for range 3 {
 		log.Write(Event{User: "demo", Role: "user", Action: "login_success", Route: "/api/auth/login", Method: "POST", Status: 200, Agent: "测试 & <ok>"})
