@@ -1,0 +1,71 @@
+name: scrcpygate-full
+
+services:
+  scrcpygate:
+    extends:
+      file: compose.yaml
+      service: scrcpygate
+    environment:
+      SCRCPYGATE_BUNDLE_CONFIG: /app/link/config.json
+    volumes:
+      - link:/app/link
+
+  alas:
+    image: ghcr.io/neanc/alas-pixi-alpine:latest
+    restart: unless-stopped
+    init: true
+    depends_on:
+      scrcpygate:
+        condition: service_healthy
+      redroid:
+        condition: service_started
+    environment:
+      TZ: Asia/Shanghai
+      SCRCPYGATE_ALAS_CONFIG: /link/config.json
+      PYTHONPATH: /opt/scrcpygate
+    volumes:
+      - alas:/AzurLaneAutoScript
+      - link:/link:ro
+      - ./server/internal/alas/bundle/overlay:/opt/scrcpygate:ro
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        if [ ! -f gui.py ]; then
+          git clone --depth 1 https://github.com/LmeSzinc/AzurLaneAutoScript.git .
+        fi
+        if [ ! -f config/alas.json ]; then
+          sed 's/"Serial": "auto"/"Serial": "redroid:5555"/' config/template.json > config/alas.json.tmp
+          grep -q '"Serial": "redroid:5555"' config/alas.json.tmp
+          mv config/alas.json.tmp config/alas.json
+        fi
+        exec /usr/local/bin/entrypoint.sh start
+    healthcheck:
+      test: ["CMD-SHELL", "test $$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:22267/api/gyre/health) = 401"]
+      interval: 10s
+      timeout: 5s
+      start_period: 5m
+
+  redroid:
+    image: redroid/redroid:12.0.0-latest
+    privileged: true
+    healthcheck:
+      test: ["CMD", "/system/bin/sh", "-c", 'test "$$(getprop sys.boot_completed)" = 1']
+      interval: 5s
+      timeout: 5s
+      start_period: 2m
+    restart: unless-stopped
+    volumes:
+      - redroid:/data
+    command:
+      - androidboot.use_memfd=1
+      - androidboot.redroid_width=1280
+      - androidboot.redroid_height=720
+      - androidboot.redroid_dpi=240
+      - androidboot.redroid_fps=15
+      - androidboot.redroid_gpu_mode=guest
+
+volumes:
+  data:
+  link:
+  alas:
+  redroid:

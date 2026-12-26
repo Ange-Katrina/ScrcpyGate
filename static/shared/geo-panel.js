@@ -674,7 +674,7 @@
         if (result && result.refreshFailed) {
           // 保存成功但状态刷新被拒：说明刚刚把自己锁在外面了，这里必须说清楚怎么恢复。
           setWarning('地域设置已保存，但当前来源已被拒绝访问（这正是自锁）。'
-            + '请在服务器上执行 ./deploy.sh --geo-off，或设置 GEO_ENFORCE_DISABLED=true 后重启容器，即可恢复。');
+            + '请在服务器上执行 docker compose exec scrcpygate /app/bin/scrcpygate geo-off，或设置 GEO_ENFORCE_DISABLED=true 后重启容器，即可恢复。');
           if (els.confirmWrap) els.confirmWrap.hidden = false;
           setStatus('已保存：当前来源已被拒绝，需用服务器侧命令恢复', 'warn');
           return;

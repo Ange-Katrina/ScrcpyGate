@@ -12,7 +12,7 @@ import unittest
 from tools import release_manifest
 
 
-LAN_INPUTS = {"compose.rtc.lan.yaml", "rtc/build.sh", "rtc/check_lab.py", "rtc/env.lan.example"}
+LAN_INPUTS = {"rtc/lab.yaml", "rtc/build.sh", "rtc/check_lab.py", "rtc/env.lan.example"}
 
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("git"), "requires local Git and POSIX")
@@ -57,7 +57,7 @@ class ReleaseManifestChecks(unittest.TestCase):
         return {item["path"] for item in json.loads(self.output.read_text())["files"]}
 
     def test_lan_preset_and_build_tools_are_manifest_inputs(self):
-        self.assertTrue((LAN_INPUTS | {"compose.go.yaml"}) <= self.manifest_paths())
+        self.assertTrue((LAN_INPUTS | {"compose.yaml", "compose.full.yaml"}) <= self.manifest_paths())
 
     def test_clean_status_does_not_admit_ignored_files(self):
         (self.repo / "app/operator.local").write_text("synthetic local-only marker")

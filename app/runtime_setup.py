@@ -2,12 +2,6 @@
 from __future__ import annotations
 
 import http.client
-import json
-import os
-import socket
-import struct
-import sys
-import time
 from urllib.error import HTTPError
 
 from . import alas, alas_secrets, storage
@@ -70,89 +64,3 @@ def connect(url, token, *, replace=False):
     except ValueError:
         return {"state": "configured"}
     return {"state": "connected"}
-
-
-def _address():
-    # Abstract Linux sockets disappear on exit and require no host mounts.
-    return "\0scrcpygate-runtime-" + str(os.getuid()) + "-" + str(os.stat('/proc/self/ns/mnt').st_ino)
-
-
-def _local_peer(sock):
-    return struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1] == os.getuid()
-
-
-def request_host(action, ticket):
-    if sys.platform.startswith("linux"):
-        try:
-            with socket.socket(socket.AF_UNIX) as conn:
-                conn.settimeout(100 if action in ("install", "start") else 20)
-                conn.connect(_address())
-                if not _local_peer(conn):
-                    return {"state": "unavailable"}
-                conn.sendall(json.dumps({"action": action, "ticket": ticket}).encode() + b"\n")
-                return json.loads(conn.makefile("rb").readline(8192))
-        except (ConnectionRefusedError, FileNotFoundError):
-            pass
-        except (OSError, ValueError):
-            return {"state": "interrupted"}
-    return {"state": probe(), "url": DEFAULT} if action == "detect" else {"state": "unavailable"}
-
-
-def assist():
-    """One administrator-started session. Only a fresh detection can authorize install."""
-    import secrets
-
-    ticket = next_action = None
-    with socket.socket(socket.AF_UNIX) as server:
-        server.bind(_address())
-        server.listen(1)
-        print("ready", flush=True)
-        deadline = time.monotonic() + 600
-        while time.monotonic() < deadline:
-            server.settimeout(max(.1, deadline - time.monotonic()))
-            try:
-                conn, _ = server.accept()
-            except TimeoutError:
-                return
-            with conn:
-                conn.settimeout(5)
-                if not _local_peer(conn):
-                    continue
-                try:
-                    msg = json.loads(conn.makefile("rb").readline(1024))
-                except (OSError, ValueError):
-                    continue
-                if not isinstance(msg, dict):
-                    continue
-                action = msg.get("action")
-                if action == "detect" or (ticket and action == next_action and msg.get("ticket") == ticket):
-                    ticket = next_action = None
-                    print(action, flush=True)
-                    result = json.loads(sys.stdin.readline())
-                    if action == "link" and result.get("token"):
-                        result = connect(result["url"], result["token"])
-                    next_action = {"available": "install", "stopped": "start", "managed": "link"}.get(result["state"])
-                    if next_action:
-                        ticket = secrets.token_hex(16)
-                        result["ticket"] = ticket
-                        result["next"] = next_action
-                else:
-                    result = {"state": "unavailable"}
-                result.pop("token", None)
-                try:
-                    conn.sendall(json.dumps(result).encode() + b"\n")
-                except OSError:
-                    pass
-                if action == "link" and result["state"] == "connected":
-                    return
-
-
-if __name__ == "__main__":
-    if sys.argv[1:] == ["assist"]:
-        assist()
-    elif sys.argv[1:] == ["connect"]:
-        data = json.load(sys.stdin)
-        result = connect(data["url"], data["token"])
-        print(json.dumps(result))
-        if result["state"] != "connected":
-            sys.exit(1)

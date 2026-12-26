@@ -201,7 +201,7 @@
     var durationLabel = preset === 'custom' ? String(minutes) + ' 分钟' : String(els.preset.options[els.preset.selectedIndex].text);
     if (els.submit && els.submit.disabled) return;
     var question = '确认封禁 ' + ip + '，时长：' + durationLabel + '？';
-    var detail = '现有连接将断开。如果这是你当前的来源，你也会失去访问权限；可在服务器执行 ./deploy.sh --unban ' + ip + ' 恢复。';
+    var detail = '现有连接将断开。如果这是你当前的来源，你也会失去访问权限；可在服务器执行 docker compose exec scrcpygate /app/bin/scrcpygate unban ' + ip + ' 恢复。';
     if (els.submit) els.submit.disabled = true;
     var accepted = dialog && dialog.open ? true : window.ScrcpyGateSecurity
       ? await window.ScrcpyGateSecurity.confirm({ title: '确认 IP 封禁', message: question, detail: detail, accept: '确认并封禁' })
@@ -216,7 +216,7 @@
         var closed = num(result.closedConnections);
         setStatus('已封禁 ' + ip + (closed ? '，并断开已有连接 ' + closed + ' 条' : ''), 'ok');
         setWarning(result.selfBan
-          ? '注意：你封禁的是当前自己的来源地址 ' + ip + '，本页面马上也会被拒绝。请用服务器上的 ./deploy.sh --unban ' + ip + ' 解除。'
+          ? '注意：你封禁的是当前自己的来源地址 ' + ip + '，本页面马上也会被拒绝。请用服务器上的 docker compose exec scrcpygate /app/bin/scrcpygate unban ' + ip + ' 解除。'
           : '');
         if (submittedRevision === editorRevision) {
           if (els.ip) els.ip.value = '';

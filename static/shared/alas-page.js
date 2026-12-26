@@ -1350,36 +1350,25 @@
       /* ===== 初始化 ===== */
        renderStats();
        renderAll();
-      var setup = $('alasSetup'), setupBusy = false, setupTicket = '', setupInitial = false;
+      var setup = $('alasSetup'), setupBusy = false, setupInitial = false;
       var setupMessages = {
-        available: '已找到 ALAS。安装仅下载并校验 Runtime，不会启动 ALAS。',
-        stopped: 'Runtime 已安装，ALAS 尚未启动。启动后可能恢复原有任务。',
-        managed: '已检测到运行中的托管服务。确认后将使用现有凭据连接。',
-        choose: '找到以下目录。请指定需要接入的目录后重新开启助手。',
         auth: '接口要求认证，请手动填写 Token。若已填写，请检查凭据。',
         other: '端口已被占用，未确认 Runtime API。请检查 ALAS 启动方式。',
-        busy: '该目录已有运行实例或容器。请先检查任务和启动方式。',
-        missing: '指定目录不是完整的 ALAS 源码目录。',
         invalid: '请检查地址、访问白名单和 Token 格式。',
         unprotected: '接口未要求身份验证，请先启用 Token 认证。',
         key_missing: '请先配置 ScrcpyGate 的 Token 加密密钥。',
         configured: '已存在连接设置，未自动覆盖。请使用手动填写。',
-        absent: '未检测到默认端口上的服务。',
         unreachable: '当前环境无法连接此地址。桥接容器内的本机指容器自身。',
-        interrupted: '助手连接中断，请检查服务状态后重新检测。',
-        unavailable: '助手未开启或确认已过期，请重新检测。',
-        failed: '操作失败。请查看宿主机助手输出和 Runtime 日志。'
+        failed: '连接失败，请检查 ALAS 地址和配套包日志。'
       };
       function setupStep(step) {
         $('setupChoices').hidden = step !== 'choose';
-        $('setupResult').hidden = step !== 'result';
         $('setupForm').hidden = $('setupSave').hidden = step !== 'manual';
         $('setupSkip').hidden = step !== 'choose';
         $('setupBack').hidden = step === 'choose';
-        $('setupInstall').hidden = $('setupFill').hidden = true;
-        $('setupNotice').textContent = $('setupSecret').value = setupTicket = '';
+        $('setupNotice').textContent = $('setupSecret').value = '';
         if (step === 'manual') $('setupUrl').focus();
-        else if (step === 'choose' && setup.open) $('setupDetect').focus();
+        else if (step === 'choose' && setup.open) $('setupManual').focus();
       }
       function openSetup(first) {
         setupInitial = first;
@@ -1391,21 +1380,20 @@
       }
       function enterManagement() {
         setup.close();
-        $('setupSecret').value = setupTicket = '';
+        $('setupSecret').value = '';
         loadOverview(false).catch(function () {});
         startAlasHeartbeat();
       }
       function setupAction(action) {
         if (setupBusy) return;
         var body = { action: action };
-        if (setupTicket) body.ticket = setupTicket;
         if (action === 'connect') {
           body.url = $('setupUrl').value.trim();
           body.token = $('setupSecret').value.trim();
         }
         setupBusy = true;
         setup.querySelectorAll('button,input').forEach(function (el) { el.disabled = true; });
-        $('setupNotice').textContent = tr(action === 'detect' ? '正在检测本机…' : '正在处理…');
+        $('setupNotice').textContent = tr('正在处理…');
         window.ScrcpyGateApi.configured('alas.setup', { method: 'POST', body: body }).then(function (payload) {
           var result = unwrapData(payload);
           if (result.state === 'skipped' || result.state === 'connected') {
@@ -1413,21 +1401,9 @@
             if (result.state === 'connected') toast('连接成功', 'success');
             return;
           }
-          if (action !== 'connect') {
-            setupStep('result');
-            setupTicket = result.ticket || '';
-            $('setupInstall').dataset.action = result.next || '';
-            $('setupUrl').value = result.url || '';
-            $('setupAddress').textContent = [result.url].concat(result.roots || []).filter(Boolean).join('\n');
-            $('setupGuide').hidden = !!setupTicket;
-            $('setupInstall').hidden = !setupTicket;
-            $('setupInstall').textContent = tr(result.state === 'managed' ? '确认连接' : result.state === 'stopped' ? '启动 ALAS' : '安装 Runtime');
-            $('setupFill').hidden = !!setupTicket;
-          }
           $('setupNotice').textContent = tr(setupMessages[result.state] || setupMessages.failed);
         }).catch(function (error) {
           $('setupNotice').textContent = apiError(error);
-          if (setupTicket) $('setupInstall').hidden = true;
         }).finally(function () {
           setupBusy = false;
           setup.querySelectorAll('button,input').forEach(function (el) { el.disabled = false; });
@@ -1459,21 +1435,15 @@
       document.querySelectorAll('[data-alas-download]').forEach(function (button) {
         button.addEventListener('click', downloadCompanion);
       });
-      $('setupDetect').onclick = function () { setupAction('detect'); };
-      $('setupManual').onclick = $('setupFill').onclick = function () { setupStep('manual'); };
+      $('setupManual').onclick = function () { setupStep('manual'); };
       $('setupBack').onclick = function () { setupStep('choose'); };
       $('setupSkip').onclick = function () { if (setupInitial) setupAction('skip'); else setup.close(); };
-      $('setupInstall').onclick = function (event) {
-        // A double click must not also confirm the following step.
-        if (event.detail > 1 || !setupTicket || !this.dataset.action) return;
-        setupAction(this.dataset.action);
-      };
       $('setupForm').onsubmit = function (e) { e.preventDefault(); setupAction('connect'); };
       setup.oncancel = function (e) {
         if (setupBusy) e.preventDefault();
         else if (setupInitial) { e.preventDefault(); enterManagement(); }
       };
-      setup.onclose = function () { $('setupSecret').value = setupTicket = ''; };
+      setup.onclose = function () { $('setupSecret').value = ''; };
       $('alasSetupBtn').onclick = function () { closeDrawer('alasConnDrawer'); openSetup(false); };
       $('alasMatchBtn').onclick = function () {
         if (!serviceEnabled || !tokenConfigured) { toast('请先连接 ALAS', 'info'); return; }

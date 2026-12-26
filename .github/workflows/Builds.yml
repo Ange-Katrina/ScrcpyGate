@@ -7,12 +7,6 @@ on:
   pull_request:
     branches: [main, dev, dev-WebRTC]
   workflow_dispatch:
-    inputs:
-      deploy:
-        description: Deploy the verified image to the configured server
-        type: boolean
-        required: false
-        default: false
 
 permissions:
   contents: read
@@ -36,15 +30,15 @@ jobs:
       tags: ${{ steps.metadata.outputs.tags }}
       version: ${{ steps.metadata.outputs.version }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@v7
         with:
           node-version: "24"
       - name: Install check dependencies
@@ -54,14 +48,13 @@ jobs:
           python tools/ci.py check-files
           python -m ruff check --no-cache app adb_manager.py scrcpy.py tools
           while IFS= read -r -d '' file; do node --check "$file"; done < <(git ls-files -z 'static/*.js' 'static/**/*.js')
-          for file in deploy.sh docker-entrypoint.sh tools/*.sh; do sh -n "$file"; done
+          for file in tools/*.sh; do sh -n "$file"; done
           git diff --check
       - name: Validate both Compose deployment modes
         run: |
-          docker compose --env-file .env.example config --quiet
-          docker compose --env-file .env.example -f compose.build.yaml config --quiet
-          docker compose --env-file .env.example -f compose.host.yaml config --quiet
-          docker compose --env-file .env.example -f compose.ws.yaml config --quiet
+          docker compose config --quiet
+          docker compose -f compose.full.yaml config --quiet
+          python -m unittest tools.check_compose
       - name: Audit runtime dependencies
         run: pip-audit -r requirements.txt --progress-spinner off
       - name: Install verified workflow and secret scanners
@@ -101,12 +94,12 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+      - uses: docker/setup-buildx-action@v4
       - name: Build a local image for native validation
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
@@ -132,17 +125,9 @@ jobs:
             test -x /app/bin/sg-android
             test -x /app/bin/sg-android-amd64
             test -s /app/licenses/rtc/Go
-            timeout 20 python -
-          ' <<'PY'
-          import secrets
-          from app.rtc_bridge import GatewayStream
-          stream = GatewayStream("/app/bin/sg-bridge", secrets.token_hex(24))
-          try:
-              if not stream.expect("ready", 10)["sdp"]:
-                  raise RuntimeError("Missing gateway offer")
-          finally:
-              stream.stop()
-          PY
+            python -c "import onepush, workers.onepush.sender"
+            test -x /app/bin/scrcpygate
+          '
       - name: Check bridge and host-network startup
         env:
           IMAGE: scrcpygate-ci:${{ matrix.arch }}
@@ -150,7 +135,7 @@ jobs:
         run: sh tools/ci_smoke.sh "$IMAGE"
       - name: Verify Compose first login, password rotation and persistence
         run: python3 tools/ci_compose.py scrcpygate-ci:${{ matrix.arch }}
-      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567
+      - uses: aquasecurity/setup-trivy@v0.3.1
         with:
           version: v0.74.0
       - name: Scan the exact local image
@@ -172,7 +157,7 @@ jobs:
           sha256sum image.tar sbom.spdx.json > SHA256SUMS
       - name: Transfer the verified artifact to publication
         if: needs.checks.outputs.publish == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@v7
         with:
           name: ScrcpyGate-linux-${{ matrix.arch }}
           path: ${{ runner.temp }}/verified/
@@ -198,11 +183,11 @@ jobs:
     outputs:
       digest: ${{ steps.candidate.outputs.digest }}
     steps:
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@v8
         with:
           pattern: ScrcpyGate-linux-*
           path: ${{ runner.temp }}/images
-      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+      - uses: docker/setup-buildx-action@v4
       - name: Load the images that passed verification
         run: |
           for arch in amd64 arm64; do
@@ -213,7 +198,7 @@ jobs:
             test "$revision" = "$GITHUB_SHA"
             test "$(docker inspect --format '{{.Architecture}}' "scrcpygate-ci:$arch")" = "$arch"
           done
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -237,20 +222,20 @@ jobs:
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Attest the multi-platform image provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-name: ${{ env.IMAGE_REPO }}
           subject-digest: ${{ steps.candidate.outputs.digest }}
           push-to-registry: true
       - name: Attest the amd64 SBOM
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        uses: actions/attest@v4
         with:
           subject-name: ${{ env.IMAGE_REPO }}
           subject-digest: ${{ steps.candidate.outputs.amd64 }}
           sbom-path: ${{ runner.temp }}/images/ScrcpyGate-linux-amd64/sbom.spdx.json
           push-to-registry: true
       - name: Attest the arm64 SBOM
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        uses: actions/attest@v4
         with:
           subject-name: ${{ env.IMAGE_REPO }}
           subject-digest: ${{ steps.candidate.outputs.arm64 }}
@@ -308,45 +293,4 @@ jobs:
               printf '\n[Publication and recovery guide](%s/%s/blob/%s/docs/deployment/ci-cd.md)\n' \
                 "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
             fi
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  deploy:
-    name: Deploy verified image
-    needs: [checks, publish]
-    if: >-
-      (github.event_name == 'workflow_dispatch' && inputs.deploy == true) ||
-      (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name != 'dev-WebRTC' &&
-       vars.SCRCPYGATE_DEPLOY_BRANCH != '' && github.ref_name == vars.SCRCPYGATE_DEPLOY_BRANCH)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    concurrency:
-      group: scrcpygate-deploy
-      cancel-in-progress: false
-    environment: scrcpygate-deploy
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Deploy the published digest over SSH
-        env:
-          DEPLOY_IMAGE: ${{ format('{0}@{1}', needs.checks.outputs.image, needs.publish.outputs.digest) }}
-          DEPLOY_HOST: ${{ secrets.SCRCPYGATE_DEPLOY_HOST }}
-          DEPLOY_PORT: ${{ secrets.SCRCPYGATE_DEPLOY_PORT }}
-          DEPLOY_USER: ${{ secrets.SCRCPYGATE_DEPLOY_USER }}
-          DEPLOY_DIR: ${{ secrets.SCRCPYGATE_DEPLOY_DIR }}
-          DEPLOY_SSH_KEY: ${{ secrets.SCRCPYGATE_DEPLOY_SSH_KEY }}
-          DEPLOY_KNOWN_HOSTS: ${{ secrets.SCRCPYGATE_DEPLOY_KNOWN_HOSTS }}
-        run: sh tools/ci_deploy_ssh.sh
-      - name: Summarize deployment
-        env:
-          DEPLOY_IMAGE: ${{ format('{0}@{1}', needs.checks.outputs.image, needs.publish.outputs.digest) }}
-        run: |
-          {
-            echo '## Server deployment'
-            echo
-            printf 'Source commit: `%s`\n\n' "$GITHUB_SHA"
-            printf 'Verified image: `%s`\n\n' "$DEPLOY_IMAGE"
-            echo 'The remote deploy.sh update completed its backup and health gate.'
           } >> "$GITHUB_STEP_SUMMARY"

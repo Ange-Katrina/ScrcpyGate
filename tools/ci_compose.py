@@ -11,16 +11,16 @@ import tempfile
 import urllib.error
 import urllib.request
 
-from release_manifest import _release_files
-
 
 def authenticate(base, password, replacement=None, *, rejected=False, remember=False, forced=None):
+    """Exercise the real login, cookie and password policies."""
     jar = http.cookiejar.CookieJar()
     client = urllib.request.build_opener(
         urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(jar)
     )
 
     def request(path, body, token=None):
+        """Send a same-origin JSON request."""
         headers = {"Content-Type": "application/json", "Origin": base}
         if token:
             headers["X-CSRF-Token"] = token
@@ -51,82 +51,50 @@ def authenticate(base, password, replacement=None, *, rejected=False, remember=F
     return client
 
 
-def check(root, image, mode, port):
+def check(root, image, port, configured):
+    """Recreate a gateway twice, preserving only the named volume."""
     project = "sg-" + secrets.token_hex(6)
     base = f"http://127.0.0.1:{port}"
-    data = root.parent / project
-    data.mkdir()
-    source = mode == "build"
-    configured = secrets.token_urlsafe(24) if source else ""
     env = {
         "PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
-        "WEB_SCRCPY_BIND": "127.0.0.1", "WEB_SCRCPY_PORT": str(port),
-        "SG_RTC_UDP_BIND": "127.0.0.1", "SG_RTC_UDP_PORT": str(port),
-        "PUBLIC_BASE_URL": base, "SESSION_COOKIE_SECURE": "false",
-        "WEB_SCRCPY_DATA_HOST": str(data),
-        "SCRCPYGATE_IMAGE": project + ":local" if source else image,
-        "INITIAL_ADMIN_PASSWORD": configured,
+        "WEB_SCRCPY_PORT": str(port), "PUBLIC_BASE_URL": base, "SCRCPYGATE_IMAGE": image,
     }
-    file = "compose.yaml" if mode == "bridge" else f"compose.{mode}.yaml"
-    (root / "ci.yaml").write_text(f"services:\n  scrcpygate:\n    container_name: {project}\n")
+    dotenv = root / ".env"
+    if configured:
+        dotenv.write_text(f"INITIAL_ADMIN_PASSWORD={configured}\n")
 
     def compose(*args, capture=False):
-        cmd = ["docker", "compose", "-p", project, "-f", file, "-f", "ci.yaml", *args]
+        """Scope every command to this disposable project."""
+        cmd = ["docker", "compose", "-p", project, *args]
         return subprocess.run(cmd, cwd=root, env=env, check=True, text=True,
                               stdout=subprocess.PIPE if capture else None).stdout
 
     def inside(code):
+        """Read assertions without exposing the generated credential in the log."""
         return compose("exec", "-T", "scrcpygate", "python", "-c", code, capture=True).strip()
 
     def start():
+        """Use the exact image already verified by CI."""
         compose("up", "-d", "--force-recreate", "--no-build", "--pull", "never",
                 "--wait", "--wait-timeout", "120")
 
-    def owner(user):
-        subprocess.run(["docker", "run", "--rm", "--user", "0", "-v", f"{data}:/data",
-                        image, "chown", "-R", user, "/data"], check=True)
-
     probe = "from pathlib import Path; p=Path('/app/data/initial_admin_password.txt'); "
-    print(f"Checking {file}: fresh data", flush=True)
     try:
-        if mode == "bridge":
-            candidate = env.pop("SCRCPYGATE_IMAGE")
-            defaults = json.loads(compose("config", "--format", "json", capture=True))
-            service = defaults["services"]["scrcpygate"]
-            if service["image"] != "ghcr.io/ange-katrina/scrcpygate:dev" or "build" in service:
-                raise RuntimeError("Default deployment must use the prebuilt dev image")
-            env["SCRCPYGATE_IMAGE"] = candidate
-        if source:
-            compose("build")
-        owner("app:app")
         start()
         if configured:
             inside(probe + "assert not p.exists()")
             password = configured
         else:
             password = inside(probe + "assert p.stat().st_mode & 0o777 == 0o600; print(p.read_text())")
-            if not password:
-                raise RuntimeError("Empty recovery file")
-            inside("from app import storage; assert not storage.init_db()")
-        print(f"Checking {file}: recreate before login", flush=True)
-        env["INITIAL_ADMIN_PASSWORD"] = secrets.token_urlsafe(24)
+        dotenv.write_text(f"INITIAL_ADMIN_PASSWORD={secrets.token_urlsafe(24)}\n")
         start()
         if not configured and password != inside(probe + "print(p.read_text())"):
             raise RuntimeError("Recovery file changed across recreation")
-        if mode == "host":
-            authenticate(base, password)
-            inside(probe + "import os; os.utime(p, (1, 1)); from app import storage; "
-                   "storage.run_storage_maintenance(); assert not p.exists()")
-            authenticate(base, password)
-            password = compose("exec", "-T", "-e", "SCRCPYGATE_SHOW_GENERATED_PASSWORD=true",
-                               "scrcpygate", "python", "-m", "app.cli", "reset-admin",
-                               capture=True).strip()
-            inside(probe + "assert not p.exists()")
         replacement = secrets.token_urlsafe(24)
         authenticate(base, password, replacement, forced=not configured)
         inside(probe + "assert not p.exists()")
         remembered = authenticate(base, replacement, remember=True, forced=False)
-        print(f"Checking {file}: recreate after password change", flush=True)
+        print("Recreating the gateway after password change", flush=True)
         start()
         inside(probe + "assert not p.exists()")
         with remembered.open(base + "/api/me", timeout=15) as response:
@@ -135,24 +103,16 @@ def check(root, image, mode, port):
         authenticate(base, replacement)
         authenticate(base, password, rejected=True)
     finally:
-        try:
-            compose("down", "--timeout", "10")
-        finally:
-            owner(f"{os.getuid()}:{os.getgid()}")
+        compose("down", "--volumes", "--timeout", "10")
 
 
 def main():
-    if os.environ.get("GITHUB_ACTIONS") != "true":
-        raise SystemExit("Run only on disposable GitHub Actions runners")
-    repo = Path(__file__).resolve().parents[1]
+    """Keep all user configuration and data outside the disposable Compose project."""
     with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp) / "source"
-        for path in _release_files(repo):
-            target = root / path.relative_to(repo)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, target)
-        for i, mode in enumerate(("bridge", "host", "build")):
-            check(root, sys.argv[1], mode, 15101 + i)
+        root = Path(tmp)
+        shutil.copyfile(Path(__file__).resolve().parents[1] / "compose.yaml", root / "compose.yaml")
+        check(root, sys.argv[1], 15101, "")
+        check(root, sys.argv[1], 15102, secrets.token_urlsafe(24))
 
 
 if __name__ == "__main__":

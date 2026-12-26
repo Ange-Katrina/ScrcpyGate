@@ -1,4 +1,4 @@
-name: Go preview checks
+name: Go gateway checks
 
 on:
   pull_request:
@@ -12,8 +12,7 @@ on:
       - 'app/**'
       - 'tools/**'
       - 'Dockerfile'
-      - 'compose.go.yaml'
-      - 'deploy.sh'
+      - 'compose*.yaml'
       - '.github/workflows/Go-preview.yml'
 
 permissions:
@@ -70,30 +69,24 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Build and exercise the isolated preview
+      - name: Build and exercise the gateway
         run: |
-          # Scope each disposable deployment to the selected preview profile on the CI runner.
+          docker compose -f compose.full.yaml config --quiet
+          export WEB_SCRCPY_PORT=15000
           compose() {
-            docker compose -p sg-go-ci --env-file /dev/null -f compose.go.yaml --profile "$mode" "$@"
+            docker compose -p sg-go-ci "$@"
           }
-          mode=bridge
-          compose build bridge
-          export PREVIEW_TEST_PASSWORD="$(openssl rand -hex 24)"
-          export SG_GO_PREVIEW_INITIAL_PASSWORD="$PREVIEW_TEST_PASSWORD"
-          for mode in bridge host ws; do
-            compose up -d --no-build --pull never --wait --wait-timeout 100 "$mode"
-            python3 -m tools.smoke_go --container-port 15000
-            compose exec -T "$mode" /app/bin/scrcpygate healthcheck
-            compose exec -T "$mode" python -m app.cli alas-token-status --check | python3 -c 'import json,sys; assert json.load(sys.stdin)["current_key_valid"]'
-            if [ "$mode" = bridge ]; then
-              compose exec -T bridge python -c 'import os, onepush, workers.onepush.sender; assert os.geteuid() != 0'
-              compose exec -T bridge test -s /app/app/codec/codec-probe.jar
-              compose exec -T bridge test -x /app/bin/sg-bridge
-              compose cp bridge:/app/build/alas-runtime.zip "$RUNNER_TEMP/alas-runtime.zip"
-            fi
-            compose stop "$mode"
-          done
-          docker run --rm sg-go-preview:local python -m app.cli geo-status | python3 -c 'import json, sys; assert json.load(sys.stdin)["ok"]'
+          trap 'compose down --volumes' EXIT
+          compose up --build -d --wait --wait-timeout 120
+          PREVIEW_TEST_PASSWORD=$(compose exec -T scrcpygate cat /app/data/initial_admin_password.txt)
+          export PREVIEW_TEST_PASSWORD
+          python3 -m tools.smoke_go --container-port 15000
+          compose exec -T scrcpygate /app/bin/scrcpygate healthcheck
+          compose exec -T scrcpygate python -m app.cli alas-token-status --check | python3 -c 'import json,sys; assert json.load(sys.stdin)["current_key_valid"]'
+          compose exec -T scrcpygate python -c 'import os, onepush, workers.onepush.sender; assert os.geteuid() != 0'
+          compose exec -T scrcpygate test -s /app/app/codec/codec-probe.jar
+          compose exec -T scrcpygate test -x /app/bin/sg-bridge
+          compose cp scrcpygate:/app/build/alas-runtime.zip "$RUNNER_TEMP/alas-runtime.zip"
           python3 - "$RUNNER_TEMP/alas-runtime.zip" <<'PY'
           import hashlib, json, pathlib, sys, zipfile
           source = pathlib.Path("server/internal/alas/bundle")

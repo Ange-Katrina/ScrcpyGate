@@ -42,7 +42,7 @@ def compose_model(env_file):
         raise PreflightError("The LAN preset requires local Linux Docker, not a remote Docker context.")
     result = command(
         ["docker", "compose", "--project-name", PROJECT, "--env-file", str(env_file),
-         "-f", "compose.build.yaml", "-f", "compose.rtc.yaml", "-f", "compose.rtc.lan.yaml",
+         "-f", "rtc/lab.yaml",
          "config", "--format", "json"],
         "Cannot render the LAN preset. Check Docker Compose 2.24+ and the two required .env.rtc-lab settings.",
     )

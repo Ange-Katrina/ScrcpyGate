@@ -136,7 +136,6 @@ func (s *Server) alasSetup(w http.ResponseWriter, r *http.Request) {
 		Action string `json:"action"`
 		URL    string `json:"url"`
 		Token  string `json:"token"`
-		Ticket string `json:"ticket"`
 	}
 	if !body(w, r, &p) {
 		return
@@ -153,8 +152,6 @@ func (s *Server) alasSetup(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, M{"state": "skipped"})
 	case "connect":
 		reply(w, 200, s.connectRuntime(r.Context(), alas.Candidates(p.URL), p.Token, map[string]string{"alas_enabled": "true"}))
-	case "detect", "install", "start", "link":
-		reply(w, 200, localSetup(r.Context(), p.Action, p.Ticket))
 	default:
 		fail(w, 400, "Unknown setup action")
 	}

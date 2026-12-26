@@ -56,7 +56,9 @@ class DeploymentTests(unittest.TestCase):
             self.assertNotIn("private-test-value", result.stderr + result.stdout)
 
     def test_example(self):
-        result = self.check_config(SCRCPYGATE_CONFIG_FILE="config.example.yaml", SESSION_MAX_DAYS="5")
+        example = Path(self.enterContext(tempfile.TemporaryDirectory())) / "config.yaml"
+        example.write_text("sessions:\n  SESSION_MAX_DAYS: 7\n", encoding="utf-8")
+        result = self.check_config(SCRCPYGATE_CONFIG_FILE=str(example), SESSION_MAX_DAYS="5")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("YAML → ENV SESSION_MAX_DAYS", result.stdout)
 

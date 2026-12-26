@@ -19,17 +19,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@v7
         with:
           node-version: "24"
           package-manager-cache: false
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+      - uses: actions/setup-go@v6
         with:
           go-version: "1.27.5"
           cache-dependency-path: rtc/go.sum
@@ -40,7 +40,7 @@ jobs:
           python tools/ci.py check-files
           python -m ruff check --no-cache app adb_manager.py scrcpy.py tools rtc/check_lab.py
           while IFS= read -r -d '' file; do node --check "$file"; done < <(git ls-files -z '*.js')
-          for file in deploy.sh docker-entrypoint.sh tools/*.sh rtc/*.sh; do sh -n "$file"; done
+          for file in tools/*.sh rtc/*.sh; do sh -n "$file"; done
       - name: Run backend and browser unit tests
         env:
           WEB_SCRCPY_DATA_DIR: ${{ runner.temp }}/scrcpygate-checks

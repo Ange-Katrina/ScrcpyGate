@@ -1219,8 +1219,7 @@ html, body { margin:0; height:100%; }
 #alasSetup small { display:block; font-size:12px; margin-top:4px; color:var(--admin-muted); line-height:1.55; }
 #alasSetup label { display:block; margin:14px 0 6px; font-weight:600; font-size:13px; }
 #alasSetup input { width:100%; box-sizing:border-box; }
-#alasSetup code, #alasSetup #setupAddress { background:var(--admin-field); border-radius:8px; padding:9px; display:block; margin:5px 0; overflow-wrap:anywhere; white-space:pre-wrap; font-size:12px; user-select:text; }
-#alasSetup #setupAddress:empty, #alasSetup #setupNotice:empty { display:none; }
+#alasSetup #setupNotice:empty { display:none; }
 #alasSetup #setupNotice { margin:14px 0 0; color:var(--admin-brand); }
 #alasSetup .setup-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-top:20px; }
 #alasSetup button:disabled { opacity:.55; cursor:wait; }

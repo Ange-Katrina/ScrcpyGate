@@ -594,7 +594,7 @@
   document.addEventListener('scrcpygate:ban-open-error', function () { setStatus('无法读取封禁状态，请重试。', 'error'); });
   document.addEventListener('scrcpygate:ban-changed', function (event) {
     if (event.detail && event.detail.selfBan) {
-      setStatus('已封禁当前来源。请在服务器执行 ./deploy.sh --unban IP 恢复访问。', 'warn');
+      setStatus('已封禁当前来源。请在服务器执行 docker compose exec scrcpygate /app/bin/scrcpygate unban IP 恢复访问。', 'warn');
     } else {
       setStatus('封禁已生效，访问记录已刷新。', 'ok');
       loadSummary(true);

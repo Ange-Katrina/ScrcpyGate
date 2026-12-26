@@ -726,7 +726,7 @@
      <span>
       我确认：启用后我自己的来源也会被拒绝，我会用服务器上的
       <code>
-       ./deploy.sh --geo-off
+       docker compose exec scrcpygate /app/bin/scrcpygate geo-off
       </code>
       或
       <code>
@@ -1246,7 +1246,7 @@
       </button>
      </div>
      <p class="sec-hint">
-      确认后会立即断开该地址的现有连接。若封禁自己的来源，将失去访问权限；可在服务器执行 ./deploy.sh --unban IP 恢复。本机与可信代理地址受保护。
+      确认后会立即断开该地址的现有连接。若封禁自己的来源，将失去访问权限；可在服务器执行 docker compose exec scrcpygate /app/bin/scrcpygate unban IP 恢复。本机与可信代理地址受保护。
      </p>
     </details>
   <p id="ban-dialog-status" class="guard-status" role="status" aria-live="polite"></p>

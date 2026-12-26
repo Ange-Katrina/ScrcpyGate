@@ -32,7 +32,8 @@ class RuntimeSettingsTests(unittest.TestCase):
                 rt.page_fields(area, device=True)
 
     def test_yaml_inheritance(self):
-        example = Path(__file__).resolve().parents[1] / "config.example.yaml"
+        example = Path(self.enterContext(tempfile.TemporaryDirectory())) / "config.yaml"
+        example.write_text("logs:\n  LOG_LEVEL: INFO\nencoder:\n  max_mbps: 10\n", encoding="utf-8")
         with patch.dict(os.environ, {"SCRCPYGATE_CONFIG_FILE": str(example),
                                     "ADB_HEARTBEAT_INTERVAL": "25",
                                     "SCRCPYGATE_COMPOSE_DEFAULTS": "true"}, clear=True), \

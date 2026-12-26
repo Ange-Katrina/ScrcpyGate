@@ -88,8 +88,6 @@ async def admin_setup_action(request: Request):
         result = {"state": "skipped"}
     elif action == "connect":
         result = await asyncio.to_thread(runtime_setup.connect, data.get("url"), data.get("token"), replace=True)
-    elif action in ("detect", "install", "start", "link"):
-        result = await asyncio.to_thread(runtime_setup.request_host, action, data.get("ticket"))
     else:
         raise HTTPException(status_code=400, detail="Unknown setup action")
     if result.get("state") == "connected":

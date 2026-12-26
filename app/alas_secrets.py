@@ -151,7 +151,7 @@ def _check_database_before_key_creation() -> None:
 
 
 def provision_key_file() -> dict[str, object]:
-    """Create the server-side key file once, mirroring deploy.sh's contract.
+    """Create the server-side key file once.
 
     Returns a redacted summary (never the key). An existing path is reused when
     it already holds a valid key, and rejected when it is a symlink, not a
