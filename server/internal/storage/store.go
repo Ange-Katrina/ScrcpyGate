@@ -277,6 +277,11 @@ func (s *Store) InitAdmin(password string, writeFile bool) (string, error) {
 	if _, e = tx.Exec("INSERT INTO users(username,password_hash,role,created_at,must_change_password) VALUES('admin',?,'admin',?,?)", HashPassword(password), time.Now().Format(time.DateTime), generated); e != nil {
 		return "", e
 	}
+	if path := os.Getenv("SCRCPYGATE_BUNDLE_CONFIG"); path != "" {
+		if e = s.initBundle(tx, path); e != nil {
+			return "", e
+		}
+	}
 	if !generated {
 		return "", tx.Commit()
 	}

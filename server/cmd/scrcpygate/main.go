@@ -87,6 +87,9 @@ func run(args []string) error {
 		if e != nil {
 			return e
 		}
+		if e = s.Provision(); e != nil {
+			slog.Warn("ALAS and notification key unavailable", "error", e)
+		}
 		created, e := s.InitAdmin(pass, c.Bool("SCRCPYGATE_ADMIN_PASSWORD_FILE", true))
 		if e != nil {
 			return e
@@ -103,9 +106,6 @@ func run(args []string) error {
 		}
 		if v := os.Getenv("LOGIN_POW_PROVIDER"); v != "" && v != "builtin" {
 			slog.Warn("LOGIN_POW_PROVIDER 已停用，登录验证统一使用内置 PoW")
-		}
-		if e = s.Provision(); e != nil {
-			slog.Warn("ALAS and notification key unavailable", "error", e)
 		}
 		return serve(s, c)
 	case "reset-admin":
