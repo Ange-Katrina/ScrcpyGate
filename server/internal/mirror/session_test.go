@@ -160,6 +160,60 @@ func TestDecoderRecovery(t *testing.T) {
 	s.manager.readers.Wait()
 }
 
+// TestIdleRejoinWithoutCache models a static ReDroid screen after its last complete GOP overflowed.
+func TestIdleRejoinWithoutCache(t *testing.T) {
+	t.Setenv("VIDEO_QUEUE_MAXSIZE", "2")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(cfg, func(_ context.Context, _ device.Device, o Options) (*Source, error) {
+		in, peer := net.Pipe()
+		go peer.Write(streamFixture("raw"))
+		return &Source{Video: in, Options: o, syncRequests: make(chan struct{}, 1), Close: func() { in.Close(); peer.Close() }}, nil
+	})
+	defer m.Close()
+	d := device.Device{ID: "redroid", Address: "redroid:5555", Enabled: true}
+	o := Options{Mode: "raw"}
+	token, err := m.Start(d, o, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := m.Session(d.ID)
+	v, err := s.Join("a", token, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := s.source
+	for seq := uint32(3); seq <= 4; seq++ {
+		s.publish(first, Frame{Seq: seq, Data: []byte{0, 0, 1, 0x41}})
+	}
+	pending, err := m.Start(d, o, "b")
+	if err != nil || s.source != first {
+		t.Fatal("interrupted a viewer", err)
+	}
+	s.Leave(v)
+	other, err := m.Start(d, o, "c")
+	if err != nil || s.source != first {
+		t.Fatal("interrupted a reservation", err)
+	}
+	s.Disconnect("b", "", pending, false)
+	s.Disconnect("c", "", other, false)
+	token, err = m.Start(d, o, "a")
+	if err != nil || s.source == first {
+		t.Fatal("idle capture has no decodable first frame", err)
+	}
+	v, err = s.Join("a", token, false)
+	if err != nil || len(v.Frames) == 0 {
+		t.Fatal("no initial frame after rejoin", err)
+	}
+	s.Leave(v)
+	next := s.source
+	if _, err = m.Start(d, o, "a"); err != nil || s.source != next {
+		t.Fatal("discarded a usable cache", err)
+	}
+}
+
 // TestSharedCapture exercises parallel starts, reservations, stale token rejection and isolated queue recovery.
 func TestSharedCapture(t *testing.T) {
 	t.Setenv("VIDEO_QUEUE_MAXSIZE", "3")

@@ -140,8 +140,13 @@ func (m *Manager) Start(d device.Device, o Options, user string) (string, error)
 	if len(s.pending) >= 256 {
 		return "", ErrLimit
 	}
-	if s.source != nil && (s.target != strings.ToLower(d.Address) || len(s.viewers)+len(s.pending) == 0 && s.options != o) {
-		s.stopLocked()
+	if s.source != nil {
+		// A static screen may never produce another IDR after the cache overflows.
+		idle := len(s.viewers)+len(s.pending) == 0
+		missingGOP := s.source.RTC == nil && s.lastKey != 0 && len(s.cache) == 0
+		if s.target != strings.ToLower(d.Address) || idle && (s.options != o || missingGOP) {
+			s.stopLocked()
+		}
 	}
 	if s.source == nil {
 		if e := s.launch(d, o); e != nil {
