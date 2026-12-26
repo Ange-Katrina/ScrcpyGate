@@ -43,7 +43,7 @@ its image or GitHub Release has been published.
   so versions can also be used in Docker tags.
 
 Inspect a checkout with `python -m app.version`, or a running container with
-`docker exec scrcpygate python -m app.version`. These commands do not contact
+`docker compose exec scrcpygate python -m app.version`. These commands do not contact
 GitHub or modify the deployment.
 
 ## Publish

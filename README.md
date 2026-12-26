@@ -22,25 +22,37 @@ ScrcpyGate is a self-hosted [scrcpy](https://github.com/Genymobile/scrcpy) gatew
 
 *Captured from a running ScrcpyGate instance with simulated devices and test video. The displayed performance figures are illustrative.*
 
-[Isolated Go preview and rollback](server/PREVIEW.md) · The default deployment remains unchanged.
-
 ## Quick start
 
-Use a Linux host that can reach your Android devices. Install Git, Docker Engine and Docker Compose plugin 2.24.0 or later, then run the installer.
+Use Docker Engine and Compose 2.24 or later from the root of this checkout. **Choose one deployment.** Both work without a `.env` file. The second command in each pair reads the initial password.
+
+### Gateway only
+
+Use [compose.yaml](compose.yaml) with an existing emulator or phone. Only ScrcpyGate starts. ALAS is off by default.
 
 ```sh
-git clone --branch dev --single-branch https://github.com/Ange-Katrina/ScrcpyGate.git
-cd ScrcpyGate
-docker compose version
-./deploy.sh --install
+docker compose up -d --build --wait
+docker compose exec scrcpygate cat /app/data/initial_admin_password.txt
 ```
 
-1. **Sign in.** Save the password printed by the installer. Open [127.0.0.1:5000](http://127.0.0.1:5000) on the host, sign in as `admin` and change the password. For a remote server, use an [SSH tunnel](docs/deployment/guide.md#quick-start).
-2. **Connect a device.** Enable debugging and open **Admin → Devices → Add device**. Enter the ADB address, for example `192.0.2.10:5555`, using the actual connection port. Approve the device prompt if shown. For USB, configure [host networking](docs/deployment/guide.md#host-network-and-usb) first.
-3. **Start viewing.** Select the device in the workbench and start the stream. Choose **Acquire control** to send touch or keyboard input.
+In **Devices → Add device**, enter an ADB address. A bare IP uses port `5555`. The name is optional. For wireless debugging use the device's connection port and accept the authorization prompt. You can [connect ALAS](#connect-alas) later.
 
-> [!NOTE]
-> The installer pulls the published `dev` image. To build the checkout instead, replace the last command with `./deploy.sh --build-from-source`. Before sharing access, configure an [HTTPS proxy with WebSocket support](docs/deployment/guide.md#security-model) and keep ADB on a private network.
+### Gateway, ALAS and ReDroid
+
+Use [compose.full.yaml](compose.full.yaml) on an x86_64 Linux host with BinderFS and PSI. Only ReDroid runs privileged. The first boot downloads [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) from GitHub and runs it with [NEANC's Pixi Docker image](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker).
+
+```sh
+docker compose -f compose.full.yaml up -d --build --wait
+docker compose -f compose.full.yaml exec scrcpygate cat /app/data/initial_admin_password.txt
+```
+
+A fresh installation generates an internal token and binds the `ReDroid` device and default `alas` profile to `admin`. No game is installed or started. The two projects use separate data volumes and the same default host port.
+
+### Sign in and share access
+
+Open [127.0.0.1:5000](http://127.0.0.1:5000) as `admin` and change the password. This removes the initial password file. Use an [SSH tunnel](docs/deployment/guide.md#quick-start) for remote setup. Select a device in the workbench to view it and acquire control for input.
+
+For external access, proxy HTTPS and WebSockets to `127.0.0.1:5000`. Set `PUBLIC_BASE_URL=https://gate.example.com` in `.env` using your own URL and recreate the gateway. Keep ADB, ALAS and UDP ports private. [See the Nginx example](docs/deployment/guide.md#security-model).
 
 ## Screenshots
 
@@ -57,7 +69,7 @@ docker compose version
 
 ## Connect ALAS
 
-Download the offline ZIP from **ALAS management**. Extract it beside an existing [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) installation and run the launcher with the ALAS Python interpreter. Existing Runtime addresses, tokens and bindings remain usable. No Gyre desktop client is required.
+The full deployment is already connected. To add ALAS to a standalone gateway, download the offline ZIP from **ALAS management**. Extract it beside an existing [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) installation and run the launcher with the ALAS Python interpreter. Existing Runtime addresses, tokens and bindings remain usable. No Gyre desktop client is required.
 
 Choose **Connection settings → Setup wizard → Enter manually**. Verify the address and token, then bind each account to its device and configuration. See [installation, upgrades and rollback](docs/deployment/guide.md).
 
@@ -69,9 +81,11 @@ The workbench opens the native ALAS interface in a floating window. ScrcpyGate c
 
 ```mermaid
 flowchart LR
-    B["Browser"] <-->|HTTPS / WSS| S["ScrcpyGate"]
-    S <-->|ADB| D["Android · scrcpy"]
-    S -.-> A["ALAS companion (optional)"]
+    B["Browser"] <-->|HTTPS / WSS| P["Reverse proxy"]
+    P <-->|HTTP / WS| S["ScrcpyGate · 5000"]
+    S <-->|ADB| D["ReDroid or your device"]
+    S -.->|Internal token| A["Optional ALAS"]
+    A -.->|On demand| D
 ```
 
 The server starts scrcpy on the device over ADB and shares the H.264 stream with connected browsers. It checks device permissions and control ownership before forwarding input.
@@ -108,12 +122,12 @@ bitrate on the next stream. Go raw streams and Python WebRTC keep keyframe reque
 | --- | --- |
 | Deploy and connect | [Installation guide](docs/deployment/guide.md) · [Docker Compose](docs/deployment/guide.md#docker-compose) · [Standalone Docker](docs/deployment/docker-run.md) |
 | Use the workbench | [Keyboard, mouse and rotation](docs/deployment/guide.md#workbench-controls) · [UI layout](docs/contributing/ui-layout.md) |
-| Configure access | [Environment and YAML settings](docs/deployment/configuration.md) · [Reverse proxy](docs/deployment/guide.md#security-model) |
+| Configure access | [Optional settings](docs/deployment/configuration.md) · [Reverse proxy](docs/deployment/guide.md#security-model) |
 | Maintain a deployment | [Backups and recovery](docs/deployment/guide.md#backups-and-recovery) · [Updates](docs/deployment/guide.md#updates) · [Troubleshooting](docs/deployment/guide.md#troubleshooting) |
-| Contribute | [Local development](docs/deployment/guide.md#development-uvicorn) · [Contributing](CONTRIBUTING.md) · [CI and releases](docs/deployment/ci-cd.md) |
+| Contribute | [Local development](docs/deployment/guide.md#development) · [Contributing](CONTRIBUTING.md) · [CI and releases](docs/deployment/ci-cd.md) |
 
 > [!IMPORTANT]
-> Restoring a backup replaces the data directory. Keep `.env` and external secrets separately. Check the archive manifest for `config.yaml`, ADB identity and mirror history before restoring older backups.
+> Stop the project and back up every volume, `.env` and external keys before upgrading. Test migration from an older bind mount on a copy.
 
 ## Support and credits
 

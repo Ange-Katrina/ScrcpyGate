@@ -1,130 +1,48 @@
-# Configuration
+# Optional settings
 
-ScrcpyGate configuration has three layers.
+[Deployment guide](guide.md) · [简体中文](configuration.zh.md) · [Example](../../.env.example)
 
-1. Compose deployment settings cover the image, host port, data directory and network mode.
-2. Application environment settings cover security, ADB, mirroring, logging and ALAS limits.
-3. Database settings are owned by the admin console and SQLite.
+## Start without configuration files
 
-A normal installation does not need a `.env` file. Application settings use code defaults and `.env` is only for overrides.
-Both Compose entrypoints load `.env` through an optional `env_file`. A missing file is allowed. This requires Docker Compose 2.24.0 or newer.
+A local deployment needs no configuration files. For a public HTTPS proxy create `.env` in the source root and set the actual browser URL.
 
-## Recommended settings
+```dotenv
+PUBLIC_BASE_URL=https://gate.example.com
+```
 
-| Use case | Variable | Default | Notes |
-| --- | --- | --- | --- |
-| Host bind | `WEB_SCRCPY_BIND` | `127.0.0.1` | In bridge mode this controls the published host address. The container still listens on `0.0.0.0:5000`. |
-| Host port | `WEB_SCRCPY_PORT` | `5000` | Published host port in bridge mode. |
-| Data path | `WEB_SCRCPY_DATA_HOST` | `./data` | Host path for the Compose bind mount. |
-| Public URL | `PUBLIC_BASE_URL` | empty | Complete HTTP/HTTPS URL behind the reverse proxy. |
-| Image | `SCRCPYGATE_IMAGE` | `ghcr.io/ange-katrina/scrcpygate:dev` | A tag or digest may be used. |
-| ADB | `ADB_AUTOCONNECT` | `true` | Allows the network ADB `adb connect` fallback. |
-| ADB | `ADB_SERVER_SOCKET` | empty | Reuses a host ADB server only with host networking. |
-| ADB | `ADB_PATH` | empty | Finds `adb` through `PATH` when empty. |
-| Mirroring | `SCRCPY_STREAM_MODE` | `raw` | Keeps Raw v2 as the default transport. |
-| ALAS recovery | `ALAS_HEALTH_CHECK_ENABLED` | `true` | Enables the daily ALAS status check and conservative recovery pass. |
-| ALAS recovery | `ALAS_HEALTH_CHECK_INTERVAL_SECONDS` | `86400` | Check interval. Values are clamped to 5 minutes–7 days. |
-| ALAS recovery | `ALAS_HEALTH_CHECK_STARTUP_DELAY_SECONDS` | `60` | Delay before the first pass after application startup. |
-| Logging | `LOG_LEVEL` | `INFO` | Application log level. |
-| Documentation | `ENABLE_API_DOCS` | `false` | Enables the API documentation endpoints. |
+Apply changes with `docker compose up -d --wait scrcpygate` or `docker compose -f compose.full.yaml up -d --wait scrcpygate`. A process restart alone retains the old environment. The [Nginx example](guide.md#security-model) uses a proxy on the Docker host.
 
-## Runtime settings in the admin console
+## Overrides
 
-Each page saves its own overrides. Choose **Inherit** and save to remove an override.
+| Variable | Default | When to change it |
+| --- | --- | --- |
+| `WEB_SCRCPY_PORT` | Host TCP 5000 | Change a conflicting port and update the proxy upstream |
+| `WEB_SCRCPY_BIND` | `127.0.0.1` | Bind a protected LAN address for a remote proxy and restrict sources |
+| `TRUSTED_PROXY_IPS` | With a public URL, trust only the host end of the Docker bridge | For another proxy, enter the actual source IP seen by the gateway. Separate multiple IPs with commas |
+| `WEB_SCRCPY_DATA_HOST` | Project-specific `data` volume | Use an absolute writable directory when migrating |
+| `SCRCPYGATE_IMAGE` | Build this checkout | Select a [prebuilt image](ci-cd.md#deploy-manually) matching the project files |
+| `SCRCPYGATE_WS_ONLY` | `true` | Set to `false` when adding [direct WebRTC over UDP](../../rtc/README.md) |
+| `ADB_SERVER_SOCKET` | The gateway's own ADB service | Reuse a reachable, protected ADB server |
+| `ALAS_ALLOWED_HOSTS` / `ALAS_ALLOWED_CIDRS` | Local and selected private networks | Restrict or authorize specific ALAS destinations |
 
-| Location | Settings |
-| --- | --- |
-| Quality & transfer → Runtime settings | WebRTC master switch, encoder, transport, ADB discovery and per-device WebRTC |
-| Security → Login sessions | Session limits, persistence and active sessions |
-| Site settings | Login page name, notice, version visibility and deployment diagnostics |
-| Log audit → Storage and maintenance | Logging levels, file rotation and watch history retention |
+A proxy on the same Docker network can target `http://scrcpygate:5000` directly. Trust only the actual proxy source. An HTTPS URL enables Secure cookies, so use that domain to sign in. The gateway reads `.env`. Keep unrelated credentials out of it and avoid sharing rendered Compose output containing secrets.
 
-## WebRTC and scrcpy
+## Admin settings
 
-Open **Quality & transfer → Transport link → WebRTC settings**. This opens the global **Transport and connections** group in Runtime settings. Save there. The next capture uses the new settings without a service restart.
-
-- `transport.SG_RTC_ENABLED` defaults to `true` and respects each device's opt-in and any deployment restriction in `SG_RTC_TARGET`. Turning it off sends new viewers over WebSocket and starts new captures over standard ADB. Existing peers keep playing. Turning it back on preserves the device choices.
-- Standard mirroring and WebRTC both use the bundled scrcpy 5.1. WebRTC requires Raw v2. An exact `SG_RTC_TARGET` enables that device by default and restricts WebRTC to that address. With no target, enable WebRTC per device.
+- **Devices** accepts an ADB address. Check the connection again after network changes.
+- **ALAS management** controls the optional service, token, workbench entry and user bindings. Standalone installations start with ALAS disabled. See [full project setup](guide.md#first-boot-of-the-full-project) for automatic initialization.
+- **Security** manages sign-in, sessions and access logging. Audit events cover authentication, permissions, devices, control ownership and admin actions. Routine access logging defaults to off. Expand the overview, advanced filters or statistics when needed. Existing preferences are preserved.
+- **Quality & transfer** manages device and global settings. Device overrides take precedence over global settings, then environment variables, legacy YAML and built-in defaults. Choose **Inherit** to clear an override.
 
 ## Automatic bitrate feedback
 
-For **Auto** network mode, set **Quality & transfer → Runtime settings → Video encoder** globally or per device.
-Alternatively set `encoder.SG_AUTO_RATE_POLICY` in runtime YAML or use the environment variable
-`SG_AUTO_RATE_POLICY`. Device and global admin overrides take precedence over environment/YAML.
-The encoder reads the setting on the **next device stream start**, not when another tab joins the existing stream.
-The control lease itself is checked throughout that stream.
+The Auto preset shares one encoder per device. `SG_AUTO_UPLINK_MBPS` defaults to 10 Mbps with 20% reserved. All viewers count toward the budget. The default `SG_AUTO_RATE_POLICY=shared` lets sustained high delay or loss reduce the shared target. `controller_first` prioritizes a uniquely matched controller's feedback and falls back to shared behavior when unavailable. Both policies respect queue congestion and measured output. Changes apply when the device starts its next stream. Set `shared` to restore default behavior.
 
-| Value | Which viewer’s feedback influences the same shared encoder? |
-| --- | --- |
-| `shared` (default) | Keep the existing logic: any viewer's sustained high RTT/WebRTC loss can lower the target. |
-| `controller_first` | Use the controller’s network feedback (RTT, loss and probe timeouts) if the current device lease matches exactly one live, non-grid viewer that previously acknowledged a probe. Otherwise use the shared policy. A healthy spectator does not hide a controller’s timeout. |
+## Existing configuration and secrets
 
-Both modes count **all** viewers for the per-device budget (`SG_AUTO_UPLINK_MBPS`, default 10 Mbps, 20% headroom).
-Queue overflow/drops at the gateway and measured fanout overshoot can still lower the shared target, even under
-controller-first. One poor spectator can receive worse playback; this is not independent per-viewer encoding or a traffic shaper.
+To reuse runtime YAML, mount it read-only and point `SCRCPYGATE_CONFIG_FILE` to its container path. The limit is 64 KiB. Supported groups are `encoder`, `adb`, `transport`, `logs`, `sessions` and `login`. See the [runtime catalog](../../server/internal/config/runtime.json) for keys. No YAML is mounted by default. Keep secrets and deployment ports outside runtime settings.
 
-The workbench reports the effective video budget after the 20% reserve, the active viewer count and the estimated
-capacity at the minimum shared target (normally 0.1 Mbps per viewer). For example, 0.5 Mbps configured leaves
-0.4 Mbps for video: four viewers fit at the minimum; the fifth shows **Uplink budget too low**. The warning does
-not block or disconnect viewers. Actual traffic can still exceed the target, and changing the budget requires a new stream.
-
-`SG_AUTO_UPLINK_MBPS` may come from the shell or Compose `--env-file`. If omitted there, the regular service still uses
-its own `.env` value. An explicitly empty value falls through to runtime YAML or the built-in default. Saved global/device
-settings still take precedence; a new budget applies when that device starts its next stream.
-
-To undo the policy on this version, set `shared` and start a new device stream. **Before reverting to V8**,
-select **Inherit** for this new key in each global/device scope that saved it and save the changes.
-Remove the key from runtime YAML as well. Saving an explicit `shared` is not enough on older releases
-which do not recognize the key. Existing V8 settings need no migration.
-
-## Minimal reverse-proxy setup
-
-Set the public URL and source boundary when using a reverse proxy.
-
-```dotenv
-PUBLIC_BASE_URL=https://scrcpy.example.com
-ALLOWED_HOSTS=scrcpy.example.com
-ALLOWED_ORIGINS=https://scrcpy.example.com
-TRUST_PROXY=true
-TRUSTED_PROXY_IPS=127.0.0.1,::1
-SESSION_COOKIE_SECURE=true
-```
-
-Only enable `TRUST_PROXY` for trusted proxy addresses. Do not enable `ALLOW_NULL_ORIGIN` or `ALLOW_MISSING_WEBSOCKET_ORIGIN` to work around a source validation problem.
-
-## Stopping ALAS on account expiry
-
-The account expiry policy defaults to off. When enabled, an expired or disabled account's running ALAS config is
-stopped automatically only if no other active account is assigned and allowed to run it. A regular co-runner also
-needs view access to the enabled bound device. The guard does not stop anything if it cannot check the permissions.
-Access revocation, control lock cleanup and the expiry audit do not wait for the ALAS Runtime. Automatic
-stops are best effort in a bounded background queue: a slow or unavailable Runtime can delay the stop,
-and the worker rechecks the current account and shared permissions just before sending it. This does not
-modify the permissions for manual ALAS controls.
-
-## Advanced variables
-
-- `ADB_*` controls device probing, reconnects and the opt-in rotation fallback.
-- `SCRCPY_*` controls encoder hints, Raw v2 limits, timeouts and socket keepalive.
-- `VIDEO_*` and `MIRROR_*` control queues, viewer cleanup and record upload limits.
-- `ALAS_*` controls ALAS proxy sizes, policy traversal budgets, outbound restrictions and the daily health check.
-- `LOGIN_*`, `MIN_PASSWORD_LENGTH` and `PASSWORD_PBKDF2_ITERATIONS` control login protection and password policy.
-- `LOG_*` and `AUDIT_*` control logging, queues and audit retention bounds.
-
-All other supported overrides remain documented in `.env.example`. Values read during process or module initialization require a container restart after changes.
-Database settings are not reset by environment defaults. Existing database values retain their existing precedence.
-
-## Compose rules
-
-Compose interpolation and the container environment are separate stages. `${VAR:-default}` is resolved while Compose parses YAML,
-`env_file` passes variables into the container, and explicit service `environment` values take precedence. Host shell variables do not enter the container unless Compose declares them.
-
-Official references:
-
-- [Docker Compose environment variables](https://docs.docker.com/compose/how-tos/environment-variables/)
-- [Docker Compose environment precedence](https://docs.docker.com/compose/how-tos/environment-variables/envvars-precedence/)
-- [Compose `env_file` specification](https://docs.docker.com/reference/compose-file/container-spec/#env_file)
-- [Compose interpolation](https://docs.docker.com/reference/compose-file/interpolation/)
+The initial password is random by default. To supply one, mount a file and set `INITIAL_ADMIN_PASSWORD_FILE` before first boot. It only affects creation of the initial admin. The ALAS and OnePush encryption key lives in `.alas-token-encryption-key` in the data volume by default. Use `ALAS_TOKEN_ENCRYPTION_KEY_FILE` for an external key file. [Back up](guide.md#backups-and-recovery) before rotating keys. The full deployment also stores the separate ALAS API token in the `link` volume. Preserve both.
 
 ## Automatic stream cleanup
 
@@ -137,3 +55,13 @@ The 60-second warning is included in the timeout. Clicks, drags, scrolling and k
 The last viewer leaving normally starts a 30-second cleanup timer. Network loss uses a separate 15-second grace period. Returning viewers and pending reservations protect the stream. A device-wide session limit, disabled by default, ends viewing for everyone on that device.
 
 On upgrade, existing unattended stream delays are converted from minutes to seconds for both timers. A previous zero preserves the runtime grace setting for normal departures and initializes the network delay to 5 seconds. Both new inactivity timers start disabled on upgrades. Existing visibility and focus durations are retained and now include the warning. Reload workbench tabs after upgrading.
+
+## Stopping ALAS on account expiry
+
+The account expiry policy defaults to off. When enabled, an expired or disabled account's running ALAS config is
+stopped automatically only if no other active account is assigned and allowed to run it. A regular co-runner also
+needs view access to the enabled bound device. The guard does not stop anything if it cannot check the permissions.
+Access revocation, control lock cleanup and the expiry audit do not wait for the ALAS Runtime. Automatic
+stops are best effort in a bounded background queue: a slow or unavailable Runtime can delay the stop,
+and the worker rechecks the current account and shared permissions just before sending it. This does not
+modify the permissions for manual ALAS controls.

@@ -35,7 +35,7 @@ Release 或 GHCR。
   的构建元数据不能作为该构建参数。
 
 本地查看：`python -m app.version`。
-容器查看：`docker exec scrcpygate python -m app.version`。
+容器查看：`docker compose exec scrcpygate python -m app.version`。
 
 ## 发布顺序
 

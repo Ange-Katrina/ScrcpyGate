@@ -20,18 +20,19 @@ Windows 启动器使用本机 TCP 15000 和 UDP 15001，默认关闭地域库联
 
 Windows 使用 Go 1.27 和 Git，在仓库根目录运行 `powershell -NoProfile -File tools/build-preview.ps1`。只打包程序、受版本控制的前端与推送文件、投屏资源和许可证。重新构建会替换 `build/ScrcpyGate-Go-Windows-amd64.zip`。
 
-Linux 预览使用独立的 Compose 项目。运行 `docker compose --env-file /dev/null -f compose.go.yaml up --build -d bridge`，打开 [本机登录页](http://127.0.0.1:15000/login)。在容器内的 `/app/data/initial_admin_password.txt` 查看首次密码，改密后文件自动删除。试用结束后执行 `docker compose --env-file /dev/null -f compose.go.yaml --profile bridge stop`，保留试用数据。
+## Linux 与 Docker
 
-一次只启动一种模式。将上面命令中的 `bridge` 换成 `ws` 可只用 WebSocket，换成 `host` 可试用 Linux 主机网络。每种模式有独立的数据卷。桥接模式只在回环地址发布 TCP 15000 和 UDP 15001。主机网络共享宿主网络栈，请在隔离主机上使用。三种模式均默认关闭地域库自动下载与 ADB 自动连接。
+默认镜像使用 Go 网关。参见 [两个独立的 Docker 入口](../docs/deployment/guide.zh.md#docker-compose)。使用全新项目和数据卷试运行时，可在一份干净的源码中执行以下命令。
+
+```sh
+WEB_SCRCPY_PORT=15000 docker compose -p scrcpygate-preview up -d --build --wait
+docker compose -p scrcpygate-preview exec scrcpygate cat /app/data/initial_admin_password.txt
+docker compose -p scrcpygate-preview stop
+```
 
 ## 迁移演练与回退
 
-默认镜像继续使用 Python。需要沿用标准 Compose 配置时，在独立的测试部署目录构建 Go 镜像并指定镜像名。运行前确认测试数据目录可由容器内的 `app` 用户写入。
-
-```sh
-docker build --target go-preview -t scrcpygate:go-local .
-SCRCPYGATE_IMAGE=scrcpygate:go-local docker compose -f compose.yaml up -d --no-build --pull never --wait
-```
+旧版数据目录需要显式挂载。在测试副本的 `.env` 中将 `WEB_SCRCPY_DATA_HOST` 设为数据副本绝对路径，确保容器里的 `app` 用户可读写。不要与线上实例共用同一数据目录。
 
 1. 先用旧版导入 `data/.env` 中的令牌，停服后备份两份 SQLite 数据库、配置、密钥和 ADB 身份文件。演练使用数据副本。避免两个版本同时写入同一目录、控制同台设备或消费同一推送队列。
 2. `alas-token-status --check` 仅返回脱敏状态。需要换密钥时，`migrate-alas-token` 会在同一事务中轮换 ALAS 与 OnePush 配置。确认 `ok` 为 `true` 且 `needs_rotation` 为 `false` 后再撤掉旧密钥。
@@ -46,6 +47,6 @@ Extract the Windows archive into a new writable directory. Run `start-preview.ba
 
 Windows keeps GeoIP downloads off by default. Set `GEO_UPDATE_ENABLED=true` before launching to enable them, or upload a local database. Go connects to an existing ADB server at `localhost:5037` or the TCP endpoint in `ADB_SERVER_SOCKET`. Install Android Platform Tools on PATH or set `ADB_PATH` to start a local daemon automatically. Unix sockets use the CLI fallback. Keep ADB private. The package includes the official and modified scrcpy 5.1 Android servers and the Pion helpers. Go handles login PoW. Notification delivery uses Python with `workers/onepush/requirements.txt`. Download the offline companion from ALAS administration and use an existing test ALAS installation.
 
-On Linux run `docker compose --env-file /dev/null -f compose.go.yaml up --build -d bridge`. Read the initial password in `/app/data/initial_admin_password.txt` inside the container. Stop with `docker compose --env-file /dev/null -f compose.go.yaml --profile bridge stop`. Choose one service at a time. Replace `bridge` with `ws` for WebSocket only, or `host` for host networking on a dedicated Linux machine. Each service has its own volume.
+On Linux the default image runs the Go gateway. Use the [Compose guide](../docs/deployment/guide.md#docker-compose) or run `WEB_SCRCPY_PORT=15000 docker compose -p scrcpygate-preview up -d --build --wait` in a clean checkout. Retrieve the initial password with `docker compose -p scrcpygate-preview exec scrcpygate cat /app/data/initial_admin_password.txt`. Run `docker compose -p scrcpygate-preview stop` to stop the preview.
 
-The default image runs Python. The build commands above select the Go target for a separate test deployment using the standard Compose file. Use a writable data copy and complete legacy `data/.env` imports with the original service first. Never share live databases, notification queues or controlled devices. Keep a stopped backup with matching keys. `migrate-alas-token` rotates ALAS and OnePush together. Check `alas-token-status --check` before retiring the previous key. To roll back, stop Go and restore the original image, snapshot and keys. Linux AMD64 tests covered ReDroid and ALAS. Physical devices, cross-network WebRTC and native ARM64 still require validation.
+Use a writable data copy and complete legacy `data/.env` imports with the original service first. Never share live databases, notification queues or controlled devices. Keep a stopped backup with matching keys. `migrate-alas-token` rotates ALAS and OnePush together. Check `alas-token-status --check` before retiring the previous key. To roll back, stop Go and restore the original image, snapshot and keys. Linux AMD64 tests covered ReDroid and ALAS. Physical devices, cross-network WebRTC and native ARM64 still require validation.

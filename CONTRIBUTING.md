@@ -1,20 +1,20 @@
 # Contributing to ScrcpyGate
 
 For installation and a local development server, follow the
-[deployment guide](docs/deployment/guide.md#development-uvicorn). For security reports, use
+[deployment guide](docs/deployment/guide.md#development). For security reports, use
 [SECURITY.md](SECURITY.md) instead of a public issue.
 
 ## Development environment
 
+- Go 1.27 for the gateway and RTC helpers.
 - Python 3.12 and the dependencies in `requirements-dev.txt`.
 - Node.js 24 for JavaScript syntax checks; the shipped frontend needs no bundler.
-- A POSIX shell for deployment scripts. On Windows, use Git Bash or WSL for
+- A POSIX shell for verification helpers. On Windows, use Git Bash or WSL for
   the shell commands below.
 - Docker Engine and Docker Compose for image and deployment validation.
-  Host networking checks require a Linux Docker host. The host-network Compose
-  variant requires Compose 2.24 or newer.
+  Use Compose 2.24 or newer. Host networking checks require a Linux Docker host.
 
-The application reads process environment variables, not `.env` automatically.
+Compose passes `.env` to the gateway. Native development uses the process environment.
 Keep development data in a local ignored directory and use synthetic accounts
 and device examples when preparing a reproduction.
 
@@ -43,15 +43,21 @@ Run from the repository root after installing `requirements-dev.txt`:
 python tools/ci.py check-files
 python -m ruff check --no-cache app adb_manager.py scrcpy.py tools
 git diff --check
+go -C server test ./...
+go -C server vet ./...
+go -C rtc test ./...
+go -C rtc vet ./...
+node --test tools/check_*.js
+python -m unittest discover -s tools -p 'check_*.py'
 
 git ls-files -z 'static/*.js' 'static/**/*.js' |
   while IFS= read -r -d '' file; do node --check "$file" || exit; done
-for file in deploy.sh docker-entrypoint.sh tools/*.sh; do
+for file in tools/*.sh; do
   sh -n "$file" || exit
 done
 
-docker compose --env-file .env.example config --quiet
-docker compose --env-file .env.example -f compose.host.yaml config --quiet
+docker compose config --quiet
+docker compose -f compose.full.yaml config --quiet
 pip-audit -r requirements.txt --progress-spinner off
 ```
 
