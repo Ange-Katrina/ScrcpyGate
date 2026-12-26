@@ -1,4 +1,4 @@
-"""Build optional scrcpy variants. Arguments: upstream git repo, Android platform, build tools."""
+"""Build the scrcpy 5.1 encoder extension. Arguments: upstream git repo, Android platform, build tools."""
 from pathlib import Path
 import io
 import os
@@ -8,8 +8,7 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-COMMITS = {"3.1": "0e2d084751b0513f5db1b7e7afc5460766f4b5c7",
-           "5.1": "3d624f8bab1295f3e8afc104296024128f62189a"}
+COMMIT = "3d624f8bab1295f3e8afc104296024128f62189a"
 PACKAGE = "com/genymobile/scrcpy"
 
 
@@ -20,8 +19,9 @@ def replace(path, old, new):
                     text.replace(old, new), encoding="utf8")
 
 
-def build(version, repo, platform, tools, tmp):
-    archive = sp.check_output(["git", "-C", repo, "archive", "--format=zip", COMMITS[version],
+def build(repo, platform, tools, tmp):
+    """Build the pinned Android server with runtime bitrate and sync-frame controls."""
+    archive = sp.check_output(["git", "-C", repo, "archive", "--format=zip", COMMIT,
                                "server/src/main", "LICENSE"])
     with zipfile.ZipFile(io.BytesIO(archive)) as z:
         z.extractall(tmp)
@@ -57,18 +57,17 @@ def build(version, repo, platform, tools, tmp):
                 }
             }
             int outputBufferId = codec.dequeueOutputBuffer(bufferInfo, -1);""")
-    if version == "5.1":
-        # Private byte 126 carries no payload. Coalesce requests and keep all
-        # setParameters calls on the thread that owns the running codec.
-        replace(reader, "        while (type == 125) {", """        while (type == 125 || type == 126) {
+    # Private byte 126 carries no payload. Coalesce requests and keep all
+    # setParameters calls on the thread that owns the running codec.
+    replace(reader, "        while (type == 125) {", """        while (type == 125 || type == 126) {
             if (type == 126) {
                 com.genymobile.scrcpy.video.SurfaceEncoder.requestSync.set(true);
                 type = dis.readUnsignedByte();
                 continue;
             }""")
-        encoder = pkg / "video/SurfaceEncoder.java"
-        # This thread is created solely for streamCapture and exits with it.
-        replace(encoder, "            Looper.prepare();", """            Looper.prepare();
+    encoder = pkg / "video/SurfaceEncoder.java"
+    # This thread is created solely for streamCapture and exits with it.
+    replace(encoder, "            Looper.prepare();", """            Looper.prepare();
             if ("1".equals(System.getenv("SG_DISPLAY_THREAD"))) {
                 try {
                     android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
@@ -76,9 +75,9 @@ def build(version, repo, platform, tools, tmp):
                     Ln.d("Display priority unavailable");
                 }
             }""")
-        replace(encoder, "    public static volatile int requestedRate;", """    public static volatile int requestedRate;
+    replace(encoder, "    public static volatile int requestedRate;", """    public static volatile int requestedRate;
     public static final java.util.concurrent.atomic.AtomicBoolean requestSync = new java.util.concurrent.atomic.AtomicBoolean();""")
-        replace(encoder, "            int rate = requestedRate;", """            if (requestSync.getAndSet(false)) {
+    replace(encoder, "            int rate = requestedRate;", """            if (requestSync.getAndSet(false)) {
                 android.os.Bundle sync = new android.os.Bundle();
                 sync.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
                 try {
@@ -90,7 +89,7 @@ def build(version, repo, platform, tools, tmp):
             int rate = requestedRate;""")
     (pkg / "BuildConfig.java").write_text(
         'package com.genymobile.scrcpy; public final class BuildConfig { public static final boolean DEBUG=false; '
-        f'public static final String VERSION_NAME="{version}"; }}')
+        'public static final String VERSION_NAME="5.1"; }')
     aidl = src / "aidl"
     for f in aidl.rglob("*.aidl"):
         sp.run([tools / ("aidl.exe" if os.name == "nt" else "aidl"), "-o"+str(java), "-I"+str(aidl),
@@ -107,14 +106,12 @@ def build(version, repo, platform, tools, tmp):
     d8 = tools / "lib/d8.jar"
     sp.run(["java", "-cp", d8 if d8.exists() else tools / "d8.jar", "com.android.tools.r8.D8",
             "--min-api", "21", "--lib", platform / "android.jar", "--output", tmp, tmp / "classes.jar"], check=True)
-    with zipfile.ZipFile(ROOT / ("scrcpy-server-auto-" + version), "w") as z:
-        if version == "5.1":
-            z.comment = b"ScrcpyGate:sync-frame-v1"
+    with zipfile.ZipFile(ROOT / "scrcpy-server-auto-5.1", "w") as z:
+        z.comment = b"ScrcpyGate:sync-frame-v1"
         for name in ("classes.dex", "LICENSE"):
             z.writestr(zipfile.ZipInfo(name), (tmp / name).read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
 
 
 if __name__ == "__main__":
-    for v in COMMITS:
-        with tempfile.TemporaryDirectory() as d:
-            build(v, *(Path(a).resolve() for a in sys.argv[1:]), Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        build(*(Path(a).resolve() for a in sys.argv[1:]), Path(d))

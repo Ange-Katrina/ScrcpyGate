@@ -177,8 +177,6 @@
       } else if (f.name === 'SG_RTC_PUBLIC_PORT') {
         source.textContent += ' · ' + text('公网端口映射到网关 UDP ', 'Forward this external port to gateway UDP ') + config.rtc_udp_port +
           text('。默认跟随网关监听端口。保存后新连接生效，不修改路由器。', '. Defaults to the gateway port. Applies to new connections. Router settings are unchanged.');
-      } else if (f.name === 'SCRCPY_SERVER_VERSION') {
-        source.textContent += ' · ' + text('下次启动投屏时生效。WebRTC 固定使用 5.1。', 'Applies to the next capture. WebRTC always uses 5.1.');
       } else if (f.name === 'webrtc' && f.global_enabled === false) {
         source.textContent += ' · ' + text('全局开关已关闭，此选择暂不生效。', 'The master switch is off. This preference is inactive.');
       }

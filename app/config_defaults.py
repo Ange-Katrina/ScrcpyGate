@@ -48,7 +48,6 @@ DEFAULTS: Final = MappingProxyType(
         "MIRROR_RECORD_MAX_PARTICIPANTS": 12,
         # scrcpy transport and socket settings.
         "SCRCPY_STREAM_MODE": "raw",
-        "SCRCPY_SERVER_VERSION": "3.1",
         "SG_RTC_ENABLED": True,  # Permit existing device opt-ins, never opt in all devices.
         "SG_TURN_TRANSPORT": "auto",
         "SG_RTC_LAN_IP": "",

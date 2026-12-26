@@ -143,13 +143,12 @@ func TestTransport(t *testing.T) {
 			return
 		}
 		defer control.Close()
-		video.Write(streamFixture("5.1", "raw"))
+		video.Write(streamFixture("raw"))
 		var b [1]byte
 		if _, e = io.ReadFull(control, b[:]); e == nil {
 			received <- b[0]
 		}
 	}()
-	t.Setenv("SCRCPY_SERVER_VERSION", "5.1")
 	t.Setenv("SG_RTC_TARGET", "emulator-5554")
 	c, e := config.Load()
 	if e != nil {
@@ -179,7 +178,7 @@ func TestTransport(t *testing.T) {
 		t.Fatal("control write timeout")
 	}
 	var n int
-	ReadStream(src.Video, src.Version, src.Options.Mode, func(p Frame) { n++ })
+	ReadStream(src.Video, src.Options.Mode, func(p Frame) { n++ })
 	src.Close()
 	if n != 2 || !stopped.Load() || !removed.Load() {
 		t.Fatal(n, stopped.Load(), removed.Load())
@@ -194,6 +193,7 @@ func TestTransport(t *testing.T) {
 
 // TestOpenUsesSyncServer starts a raw 5.1 capture with a marked package and requests an IDR.
 func TestOpenUsesSyncServer(t *testing.T) {
+	t.Setenv("SCRCPY_SERVER_VERSION", "obsolete")
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -262,7 +262,6 @@ func TestOpenUsesSyncServer(t *testing.T) {
 			received <- b[0]
 		}
 	}()
-	t.Setenv("SCRCPY_SERVER_VERSION", "5.1")
 	cfg, err := config.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -315,7 +314,7 @@ func TestEncoderHints(t *testing.T) {
 	o := Options{Mode: "raw", FPS: 30, Bitrate: 3000000}
 	const rk = "OMX.rk.video_encoder.avc"
 	command := func(target, name string, rtc, sync bool) string {
-		return strings.Join(serverArgs(c, "5.1", "test.jar", "01234567", name, "auto", target, o, rtc, sync), " ")
+		return strings.Join(serverArgs(c, "test.jar", "01234567", name, "auto", target, o, rtc, sync), " ")
 	}
 	fixed := command("demo", rk, true, true)
 	if !strings.Contains(fixed, "shell SG_DISPLAY_THREAD=1 CLASSPATH=") || !strings.Contains(fixed, "i-frame-interval:float=1.04,frame-rate=30,") || !strings.Contains(fixed, "max_fps=30") {

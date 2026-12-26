@@ -1,6 +1,6 @@
 # ScrcpyGate 可选 WebRTC 视频通道
 
-设备默认不启用 WebRTC。此功能支持 Android ARM64 和 x86_64 设备的 raw 模式。开启 WebRTC 的设备在新投屏会话中使用 scrcpy 5.1，其他设备使用普通投屏设置的版本。设备和浏览器均需通过 UDP 到达网关。
+设备默认不启用 WebRTC。此功能支持 Android ARM64 和 x86_64 设备的 raw 模式。普通投屏和 WebRTC 均使用内置的 scrcpy 5.1。设备和浏览器均需通过 UDP 到达网关。
 
 ## 实现
 
@@ -26,9 +26,9 @@
 
 打开管理后台的「画质与传输 → 运行设置」，在「配置范围」选中测试设备，开启「WebRTC 视频（5.1 · raw）」并保存。使用 raw 模式，等原投屏会话结束后重新打开单设备投屏。若 UDP 连接失败，页面可回退到 MSE。
 
-在「画质与传输 → 传输链路」点击「WebRTC 与 scrcpy 设置」可直接打开全局开关和普通投屏的版本选择。全局开关默认开启，允许按设备启用 WebRTC。关闭后新投屏走普通 ADB，已有 WebRTC 观看端继续播放，新加入的观看端使用 WebSocket。重新开启后保留单台设备的选择。普通投屏可选 3.1 或 5.1，保存后下次启动投屏时生效。
+在「画质与传输 → 传输链路」点击「WebRTC 设置」可直接打开全局开关。全局开关默认开启，允许按设备启用 WebRTC。关闭后新投屏走普通 ADB，已有 WebRTC 观看端继续播放，新加入的观看端使用 WebSocket。重新开启后保留单台设备的选择。
 
-可选环境变量 SG_RTC_TARGET 将 WebRTC 限定到一个完整的 ADB 地址。环境变量 SCRCPY_SERVER_VERSION=5.1 的旧部署继续默认启用该目标，后台可对它选择关闭或继承。目标留空时由管理员逐台开启。网页调整普通投屏的版本不会改变这个规则。
+可选环境变量 SG_RTC_TARGET 将 WebRTC 限定到一个完整的 ADB 地址。指定后该设备默认开启，后台可对它选择关闭或继承。目标留空时由管理员逐台开启。
 
 ## WAF 与共享 UDP 端口
 
@@ -116,11 +116,11 @@ rtc_lab exec -T scrcpygate python -m app.cli initial-password
 
 ## 配置
 
-在隔离的开发服务设置 SCRCPY_SERVER_VERSION=5.1、SCRCPY_STREAM_MODE=raw、SG_RTC_TARGET 为设备完整地址。SG_RTC_BRIDGE 和 SG_RTC_AGENT 分别指向网关和设备二进制。只有目标精确匹配且程序存在才启用。排查启动可看 `RTC_UPSTREAM_FALLBACK stage=…` 和 `MIRROR_TIMING`（阶段与耗时，不记录 SDP）。`agent_push`/`agent_permissions` 指向 ADB 安装；`upstream_ice` 指向设备到网关的 UDP 候选与路由；`video_handshake` 表示 ICE 成功但没有接到 scrcpy 首个 socket。浏览器投屏记录中的 WebRTC 首帧时间和回退原因用于区分下行握手与解码。
+在隔离的开发服务设置 SCRCPY_STREAM_MODE=raw、SG_RTC_TARGET 为设备完整地址。SG_RTC_BRIDGE 和 SG_RTC_AGENT 分别指向网关和设备二进制。只有目标精确匹配且程序存在才启用。排查启动可看 `RTC_UPSTREAM_FALLBACK stage=…` 和 `MIRROR_TIMING`（阶段与耗时，不记录 SDP）。`agent_push`/`agent_permissions` 指向 ADB 安装；`upstream_ice` 指向设备到网关的 UDP 候选与路由；`video_handshake` 表示 ICE 成功但没有接到 scrcpy 首个 socket。浏览器投屏记录中的 WebRTC 首帧时间和回退原因用于区分下行握手与解码。
 
-Rockchip 可按需将 SCRCPY_RK_SHORT_GOP_TARGET 设为同一目标。需探测到 OMX.rk.video_encoder.avc、30 FPS、关键帧间隔 1 秒、raw 和 5.1 才请求短关键帧。更频繁的关键帧可能增加带宽或降低相同码率下的细节。启用此项且使用设备端 RTC 时，30 fps 档对采集端使用 31 fps 截止值，给源时间戳波动留出余量。名义编码帧率保持 30，实际输出可能略超 30。严格要求 30 fps 时请不要启用该可选项。
+Rockchip 可按需将 SCRCPY_RK_SHORT_GOP_TARGET 设为同一目标。需探测到 OMX.rk.video_encoder.avc、30 FPS、关键帧间隔 1 秒、raw 模式才请求短关键帧。更频繁的关键帧可能增加带宽或降低相同码率下的细节。启用此项且使用设备端 RTC 时，30 fps 档对采集端使用 31 fps 截止值，给源时间戳波动留出余量。名义编码帧率保持 30，实际输出可能略超 30。严格要求 30 fps 时请不要启用该可选项。
 
-固定档关键帧间隔校正（实验，默认关闭）。可将 `SCRCPY_RK_FIXED_GOP_TARGET` 设为一台设备的完整 ADB 地址，留空关闭。仅在 WebRTC 5.1、raw、低延迟提示开启、固定网络档、30 FPS、关键帧间隔 1 秒且探测选中 `OMX.rk.video_encoder.avc` 时，向编码器请求 1.04 秒的间隔。上述短 GOP 选项优先。此设置保留标称帧率、采集上限、目标码率、原有发包节奏与播放缓冲。实测周期性紧邻关键帧减少，仍可能因同步帧请求提前输出。设备固件和负载会影响出帧及恢复时间，未证实能减少长卡顿，建议只在测试设备验证。
+固定档关键帧间隔校正（实验，默认关闭）。可将 `SCRCPY_RK_FIXED_GOP_TARGET` 设为一台设备的完整 ADB 地址，留空关闭。仅在 WebRTC、raw、低延迟提示开启、固定网络档、30 FPS、关键帧间隔 1 秒且探测选中 `OMX.rk.video_encoder.avc` 时，向编码器请求 1.04 秒的间隔。上述短 GOP 选项优先。此设置保留标称帧率、采集上限、目标码率、原有发包节奏与播放缓冲。实测周期性紧邻关键帧减少，仍可能因同步帧请求提前输出。设备固件和负载会影响出帧及恢复时间，未证实能减少长卡顿，建议只在测试设备验证。
 
 自动网络档在启动时就套用单人可用上行预算。升档前检查最近两个测量窗口的输出是否低于有效预算的 85%，首个窗口用量低于一半时可提前恢复。只记录字节计数，不缓存视频。预算是目标，设备硬编码器可能超出请求值。
 

@@ -275,7 +275,6 @@ def main():
             INITIAL_ADMIN_PASSWORD=secrets.token_urlsafe(32),
             SG_QA_PASSWORD=password,
             SG_SMOKE_FIXTURES=temp,
-            SCRCPY_SERVER_VERSION="3.1",
             SCRCPY_CODEC_PROBE="false",
             SG_RTC_TARGET="",
             NO_PROXY="127.0.0.1,localhost",

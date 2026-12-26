@@ -31,7 +31,6 @@ type Options struct {
 }
 type Source struct {
 	Video, Control net.Conn
-	Version        string
 	Options        Options
 	Close          func()
 	writer         sync.Mutex
@@ -74,12 +73,12 @@ func (s *Source) Send(payload []byte) error {
 	s.writer.Lock()
 	defer s.writer.Unlock()
 	if len(payload) != 32 || payload[0] != 2 {
-		return s.writeLocked(ControlWire(payload, s.Version))
+		return s.writeLocked(ControlWire(payload))
 	}
 	id := be.Uint64(payload[2:])
 	_, down := s.touches[id]
 	if payload[1] == 0 {
-		// Both bundled scrcpy versions accept at most ten simultaneous pointers.
+		// scrcpy 5.1 accepts at most ten simultaneous pointers.
 		if down || len(s.touches) >= 10 {
 			return unavailable
 		}
@@ -139,11 +138,11 @@ func (s *Source) releaseTouches() {
 }
 
 // serverArgs builds only validated flags. Neither addresses nor user strings are embedded in Android shell code.
-func serverArgs(c *config.Config, version, jar, scid, encoder, mode, address string, o Options, upstream, syncFrame bool) []string {
+func serverArgs(c *config.Config, jar, scid, encoder, mode, address string, o Options, upstream, syncFrame bool) []string {
 	interval := max(1, c.Int("SCRCPY_I_FRAME_INTERVAL", 1))
 	options := fmt.Sprintf("i-frame-interval=%d", interval)
 	lowLatency := c.Bool("SCRCPY_LOW_LATENCY_ENCODER_HINTS", true)
-	raw := version == "5.1" && o.Mode == "raw"
+	raw := o.Mode == "raw"
 	rockchip := raw && address != "" && encoder == "OMX.rk.video_encoder.avc" && o.FPS == 30 && interval == 1
 	if rockchip && address == c.String("SCRCPY_RK_SHORT_GOP_TARGET", "") {
 		options = "i-frame-interval:float=0.5,frame-rate=30"
@@ -174,7 +173,7 @@ func serverArgs(c *config.Config, version, jar, scid, encoder, mode, address str
 	if upstream && syncFrame && lowLatency {
 		args = append(args, "SG_DISPLAY_THREAD=1")
 	}
-	args = append(args, "CLASSPATH="+jar, "app_process", "/", "com.genymobile.scrcpy.Server", version, "scid="+scid, "tunnel_forward=true", "log_level="+level, "video_bit_rate="+strconv.Itoa(o.Bitrate), "video_codec=h264", "video_codec_options="+options, "audio=false", "clipboard_autosync=false")
+	args = append(args, "CLASSPATH="+jar, "app_process", "/", "com.genymobile.scrcpy.Server", "5.1", "scid="+scid, "tunnel_forward=true", "log_level="+level, "video_bit_rate="+strconv.Itoa(o.Bitrate), "video_codec=h264", "video_codec_options="+options, "audio=false", "clipboard_autosync=false")
 	if upstream {
 		args = append(args, "power_on=false", "cleanup=false")
 	}
@@ -183,11 +182,7 @@ func serverArgs(c *config.Config, version, jar, scid, encoder, mode, address str
 	}
 	if o.Mode != "protocol" {
 		args = append(args, "send_device_meta=false", "send_frame_meta="+strconv.FormatBool(o.Mode == "raw"))
-		if version == "5.1" {
-			args = append(args, "send_stream_meta=false")
-		} else {
-			args = append(args, "send_codec_meta=false")
-		}
+		args = append(args, "send_stream_meta=false")
 	}
 	if o.Size > 0 {
 		args = append(args, "max_size="+strconv.Itoa(o.Size))
@@ -239,8 +234,7 @@ func dialVideo(ctx context.Context, dial func(context.Context) (net.Conn, error)
 
 // Open retries a failed vendor encoder once with Android's default encoder.
 func Open(ctx context.Context, c *config.Config, root string, adb device.ADB, d device.Device, codec *device.Codec, opts Options, hub *rtc.Hub) (*Source, error) {
-	version := c.String("SCRCPY_SERVER_VERSION", "3.1")
-	if version != "3.1" && version != "5.1" || !device.Valid(d.Address, "") {
+	if !device.Valid(d.Address, "") {
 		return nil, errors.New("invalid scrcpy target")
 	}
 	name, bitrate, mode := codec.Resolve(opts.Bitrate, c.String("SCRCPY_BITRATE_MODE", "auto"))
@@ -257,23 +251,23 @@ func Open(ctx context.Context, c *config.Config, root string, adb device.ADB, d 
 	}
 	var src *Source
 	var e error
-	attempt := hub != nil && version == "5.1" && o.Mode == "raw" && rtc.Enabled(c, d.Address)
+	attempt := hub != nil && o.Mode == "raw" && rtc.Enabled(c, d.Address)
 	fallback := ""
 	if attempt {
-		src, e = startADB(ctx, c, root, adb, d, version, name, mode, o, hub)
+		src, e = startADB(ctx, c, root, adb, d, name, mode, o, hub)
 		if e != nil {
 			fallback = rtc.FallbackReason(e)
 		}
 	}
 	if src == nil && ctx.Err() == nil {
-		src, e = startADB(ctx, c, root, adb, d, version, name, mode, o, nil)
+		src, e = startADB(ctx, c, root, adb, d, name, mode, o, nil)
 	}
 	if src == nil && e == nil {
 		return nil, ctx.Err()
 	}
 	if e != nil && name != "" && ctx.Err() == nil {
 		o.Size, o.FPS = codec.Limits(opts.Size, opts.FPS, true)
-		src, e = startADB(ctx, c, root, adb, d, version, "", "auto", o, nil)
+		src, e = startADB(ctx, c, root, adb, d, "", "auto", o, nil)
 	}
 	if e == nil {
 		src.rate = rate
@@ -283,22 +277,17 @@ func Open(ctx context.Context, c *config.Config, root string, adb device.ADB, d 
 }
 
 // startADB owns a unique remote JAR, abstract socket and process for one capture.
-func startADB(parent context.Context, c *config.Config, root string, adb device.ADB, d device.Device, version, encoder, mode string, o Options, hub *rtc.Hub) (*Source, error) {
+func startADB(parent context.Context, c *config.Config, root string, adb device.ADB, d device.Device, encoder, mode string, o Options, hub *rtc.Hub) (*Source, error) {
 	var id [4]byte
 	rand.Read(id[:])
 	id[0] &= 0x7f
 	scid := hex.EncodeToString(id[:])
 	remote := "/data/local/tmp/scrcpygate-server-" + scid + ".jar"
 	file := "scrcpy-server"
-	if version == "5.1" {
-		file += "-v5.1"
-	}
-	if o.Auto {
-		file = "scrcpy-server-auto-" + version
-	}
-	syncFrame := version == "5.1" && o.Mode == "raw" && supportsSyncFrame(filepath.Join(root, "scrcpy-server-auto-5.1"))
-	if syncFrame {
-		file = "scrcpy-server-auto-5.1"
+	const extension = "scrcpy-server-auto-5.1"
+	syncFrame := o.Mode == "raw" && supportsSyncFrame(filepath.Join(root, extension))
+	if o.Auto || syncFrame {
+		file = extension
 	}
 	ctx, cancel := context.WithCancel(parent)
 	var stream *rtc.Stream
@@ -357,7 +346,7 @@ func startADB(parent context.Context, c *config.Config, root string, adb device.
 			return new(net.Dialer).DialContext(ctx, "tcp", addr)
 		}
 	}
-	args := append([]string{"-s", d.Address}, serverArgs(c, version, remote, scid, encoder, mode, d.Address, o, stream != nil, syncFrame && stream != nil)...)
+	args := append([]string{"-s", d.Address}, serverArgs(c, remote, scid, encoder, mode, d.Address, o, stream != nil, syncFrame && stream != nil)...)
 	direct := adb.Dial != nil && stream == nil
 	if direct {
 		// The ADB service already acknowledged the device socket. A second tiny
@@ -386,7 +375,7 @@ func startADB(parent context.Context, c *config.Config, root string, adb device.
 	// The control channel may reach EOF before the last buffered video frames.
 	workers.Go(func() { io.Copy(io.Discard, control) })
 	ready = true
-	src := &Source{Video: video, Control: control, Version: version, Options: o, Close: stop, RTC: stream}
+	src := &Source{Video: video, Control: control, Options: o, Close: stop, RTC: stream}
 	if syncFrame {
 		src.syncRequests = make(chan struct{}, 1)
 		workers.Go(func() { src.syncLoop(ctx) })

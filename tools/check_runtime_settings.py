@@ -151,13 +151,13 @@ class RuntimeSettingsTests(unittest.TestCase):
                 deployment._environment()
 
     def test_global_transport_fields_are_typed_and_inherit_deployment_defaults(self):
-        valid = {"SG_RTC_ENABLED": False, "SCRCPY_SERVER_VERSION": "5.1"}
+        valid = {"SG_RTC_ENABLED": False}
         self.assertEqual(rt.validate(valid), valid)
         for key, value in valid.items():
             with self.subTest(key=key), self.assertRaises(ValueError):
                 rt.validate({key: value}, device=True)
         for invalid in ({"SG_RTC_ENABLED": "false"}, {"SG_RTC_ENABLED": 1},
-                        {"SCRCPY_SERVER_VERSION": 5.1}, {"SCRCPY_SERVER_VERSION": "latest"}):
+                        {"SCRCPY_SERVER_VERSION": "5.1"}):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 rt.validate(invalid)
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True), \
@@ -168,16 +168,16 @@ class RuntimeSettingsTests(unittest.TestCase):
             rt.load_defaults()
             rt.install({})
             self.assertFalse(rt.webrtc_enabled())
-            self.assertEqual(rt.get("SCRCPY_SERVER_VERSION", "3.1"), "5.1")
-            os.environ.update(SG_RTC_ENABLED="true", SCRCPY_SERVER_VERSION="3.1")
+            self.assertNotIn("SCRCPY_SERVER_VERSION", rt._live)
+            os.environ.update(SG_RTC_ENABLED="true", SCRCPY_SERVER_VERSION="obsolete")
             rt.load_defaults()
-            rt.install_saved(json.dumps(valid))
+            rt.install_saved(json.dumps({**valid, "SCRCPY_SERVER_VERSION": "obsolete"}))
             self.assertFalse(rt.webrtc_enabled())
-            self.assertEqual(rt.get("SCRCPY_SERVER_VERSION", "3.1"), "5.1")
+            self.assertNotIn("SCRCPY_SERVER_VERSION", rt._live)
             rt.install({})
             self.assertTrue(rt.webrtc_enabled())
             fields = {f["name"]: f for f in rt.describe("", "", area="quality")["fields"]}
-            self.assertEqual(fields["SCRCPY_SERVER_VERSION"]["default"], "3.1")
+            self.assertNotIn("SCRCPY_SERVER_VERSION", fields)
             self.assertEqual(fields["SG_RTC_ENABLED"]["source"], "env")
 
     def test_new_viewer_uses_admin_default_transport_unless_saved_or_unavailable(self):
@@ -372,11 +372,11 @@ class RuntimePageSaveTests(unittest.IsolatedAsyncioTestCase):
     async def test_master_switch_preserves_per_device_preferences_and_target(self):
         from app.rtc_bridge import RTCBridge
 
-        with patch.dict(os.environ, SG_RTC_TARGET="a", SCRCPY_SERVER_VERSION="3.1",
+        with patch.dict(os.environ, SG_RTC_TARGET="a",
                         SG_RTC_BRIDGE=__file__, SG_RTC_AGENT=__file__):
             info = await self.routes.runtime_config(None, area="quality")
             self.assertTrue(info["rtc_helpers_available"])
-            off = await self.save("quality", info["revision"], {"SG_RTC_ENABLED": False, "SCRCPY_SERVER_VERSION": "5.1"})
+            off = await self.save("quality", info["revision"], {"SG_RTC_ENABLED": False})
             device = rt.describe("", "A", "a", area="quality")
             saved = await self.save("quality", device["revision"], {"webrtc": True}, "A")
             self.assertFalse(saved["fields"][0]["global_enabled"])
@@ -384,10 +384,10 @@ class RuntimePageSaveTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(HTTPException) as caught:
                 await self.save("quality", rt.describe("", "B", "b", area="quality")["revision"], {"webrtc": True}, "B")
             self.assertEqual(caught.exception.status_code, 422)
-            await self.save("quality", off["revision"], {"SG_RTC_ENABLED": True, "SCRCPY_SERVER_VERSION": "5.1"})
+            await self.save("quality", off["revision"], {"SG_RTC_ENABLED": True})
             self.assertEqual(json.loads(storage.get_setting(rt.key("A"))), {"webrtc": True})
             self.assertTrue(RTCBridge.configured("a", rt.encoder_options("A")["webrtc"]))
-            self.assertFalse(RTCBridge.configured("a"))  # Changing the classic version does not opt in a device.
+            self.assertTrue(RTCBridge.configured("a"))
             self.assertFalse(RTCBridge.configured("b", True))
 
     async def test_reject_stale_or_misdirected_saves(self):

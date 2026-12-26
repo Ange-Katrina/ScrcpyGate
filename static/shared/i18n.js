@@ -861,7 +861,7 @@
     '可在设备管理中重新启用，或选择其他设备。': 'Enable this device in Devices or select another one.',
     '请选择其他设备，或联系管理员启用。': 'Choose another device or ask an administrator to enable this one.',
     '运行设置': 'Runtime settings', '配置范围': 'Settings scope', '全局设置': 'Global settings',
-    'WebRTC 与 scrcpy 设置': 'WebRTC and scrcpy settings',
+    'WebRTC 设置': 'WebRTC settings',
     '保存运行设置': 'Save runtime settings', '重新加载': 'Reload',
     '预设长边上限': 'Preset long-edge limit', '实际解码尺寸': 'Decoded dimensions',
     '启动失败后使用兼容参数': 'Using fallback settings after startup failed',

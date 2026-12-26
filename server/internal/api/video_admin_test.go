@@ -26,7 +26,14 @@ func TestRuntimeEditor(t *testing.T) {
 			t.Fatal(status, w.Code, w.Body)
 		}
 	}
+	if _, err := db.Exec(`INSERT OR REPLACE INTO settings(key,value) VALUES('runtime_options_v1','{"SCRCPY_SERVER_VERSION":"5.1","max_mbps":4}')`); err != nil {
+		t.Fatal(err)
+	}
+	if values := load("")["values"].(M); len(values) != 1 || values["max_mbps"] != float64(4) {
+		t.Fatal("unexpected settings after upgrade", values)
+	}
 	a, b := load("quality"), load("site")
+	save(a, M{"SCRCPY_SERVER_VERSION": "5.1"}, 422)
 	if len(b["diagnostics"].([]any)) < 4 || len(a["diagnostics"].([]any)) != 0 {
 		t.Fatal("site deployment diagnostics")
 	}

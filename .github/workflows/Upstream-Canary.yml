@@ -3,7 +3,7 @@ name: Upstream Canary
 # 上游 scrcpy 发新版时的监测 + canary 镜像流水线。
 #
 # 背景：ScrcpyGate 把 Android 侧 `scrcpy-server` 直接打进镜像（见 THIRD_PARTY.md），
-# 而控制消息布局是按 scrcpy 3.1 固定的（触控/滚屏/重置视频）。所以上游发新版时
+# Go 和 Python 的投屏与控制协议需与内置版本匹配。所以上游发新版时
 # **不能**直接把它当成正式镜像推 `latest` —— 那样等于把一个没人验证过的二进制
 # 发给所有部署。这条流水线只做两件事：
 #   1. 每周检查上游最新 release，和仓库内置版本比对；
@@ -21,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       scrcpy_version:
-        description: "要出 canary 的上游版本号（留空 = 上游最新；例如 3.2）"
+        description: "要出 canary 的上游版本号（留空使用上游最新版本）"
         required: false
         default: ""
       force:
@@ -59,7 +59,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        uses: actions/checkout@v7
 
       - name: Resolve bundled and upstream versions
         id: decide
@@ -149,15 +149,15 @@ jobs:
 
       - name: Set up QEMU
         if: steps.decide.outputs.action == 'canary'
-        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
+        uses: docker/setup-qemu-action@v4
 
       - name: Set up Docker Buildx
         if: steps.decide.outputs.action == 'canary'
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+        uses: docker/setup-buildx-action@v4
 
       - name: Login to GHCR
         if: steps.decide.outputs.action == 'canary'
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -209,7 +209,7 @@ jobs:
       - name: Build and push canary image
         if: steps.decide.outputs.action == 'canary' && steps.exists.outputs.skip != 'true'
         id: build
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
@@ -266,11 +266,11 @@ jobs:
           - digest: \`${DIGEST}\`
 
           自动验证的范围只有「镜像能起来 + \`/healthz\` 200」。**投屏与触控/键盘/滚屏等控制
-          行为必须人工验证**：控制消息布局是按 scrcpy 3.1 固定的（见 \`app/mirror_websocket.py\`）。
+          行为必须人工验证**。请核对两端的协议实现和内置版本 v$BUNDLED。
 
           验证通过后请：
           1. 用该版本官方资产替换仓库里的 \`scrcpy-server\`；
-          2. 更新 \`THIRD_PARTY.md\` 的 Version / SHA-256，并同步 \`scrcpy.py\` 里的协议版本说明；
+          2. 更新第三方声明和校验值，同步 Go 和 Python 的启动参数与协议实现，重新构建定制包。
           3. 打 \`v*\` 标签，由 Builds.yml 发布正式镜像（\`latest\` 只在正式发布时移动）。
 
           验证不通过就直接关闭本 issue，并记录不兼容点。

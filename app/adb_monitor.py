@@ -111,7 +111,7 @@ class AdbDeviceMonitor:
             1,
             min(32, _env_int("ADB_HEARTBEAT_CONCURRENCY", DEFAULTS["ADB_HEARTBEAT_CONCURRENCY"])),
         )
-        # scrcpy 3.1 follows display rotation without restarting its transport.
+        # scrcpy 5.1 follows display rotation without restarting its transport.
         # Old deployments already set POLL_INTERVAL=3: require a separate opt-in
         # so upgrading them also removes the redundant capture restart.
         self.rotation_interval = (

@@ -64,7 +64,8 @@ def shell_server(address, cmd):
     stop = threading.Event()
     # Close the fake process cleanly when the normal ADB shell client is stopped.
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
-    mode = 62 if "Server 5.1 " in cmd else 63
+    if "Server 5.1 " not in cmd:
+        raise RuntimeError("expected scrcpy 5.1")
     frames = list(clip_frames())
     if not frames or not frames[0][0] or not frames[0][1]:
         raise RuntimeError("expected keyframe and parameter sets at start of H.264 fixture")
@@ -92,6 +93,8 @@ def shell_server(address, cmd):
             with accept() as video:
                 video.sendall(b"\x00")
                 with accept() as control:
+                    video.sendall(struct.pack(">III", 1 << 31, 160, 96))
+
                     def read_control():
                         while not stop.is_set():
                             try:
@@ -113,8 +116,8 @@ def shell_server(address, cmd):
                                     break
                                 stamp = round(i * frame_period * 1_000_000)
                                 if config:
-                                    video.sendall(packet(1 << mode, config))
-                                video.sendall(packet(stamp | ((1 << (mode - 1)) if key else 0), nal))
+                                    video.sendall(packet(1 << 62, config))
+                                video.sendall(packet(stamp | ((1 << 61) if key else 0), nal))
                                 stop.wait(frame_period)
                         finally:
                             stop.set()

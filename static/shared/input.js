@@ -1350,7 +1350,7 @@ class ScrcpyInput {
     }
 
     createPowerProtocolData(action) {
-        const type = 10; // scrcpy 3.1 SET_DISPLAY_POWER, boolean on/off.
+        const type = 10; // scrcpy 5.1 SET_DISPLAY_POWER, boolean on/off.
 
         const buffer = new ArrayBuffer(1 + 1);
         const view = new DataView(buffer);

@@ -252,19 +252,16 @@ func (d *decoder) legacy(r io.Reader) error {
 }
 
 // ReadStream consumes the video channel after the transport's dummy byte handshake.
-func ReadStream(r io.Reader, version, mode string, emit func(Frame)) error {
+func ReadStream(r io.Reader, mode string, emit func(Frame)) error {
 	d := decoder{emit: emit}
 	switch mode {
 	case "legacy":
-		if version != "3.1" && version != "5.1" {
-			return invalidStream
-		}
 		return d.legacy(r)
 	case "protocol", "raw":
 	default:
 		return invalidStream
 	}
-	stream, err := scrcpy.Open(r, version, mode == "protocol")
+	stream, err := scrcpy.Open(r, mode == "protocol")
 	if err != nil {
 		return err
 	}
@@ -307,9 +304,9 @@ func ValidControl(b []byte) bool {
 	return false
 }
 
-// ControlWire rescales signed 3.1 browser scroll deltas for scrcpy 5.1.
-func ControlWire(payload []byte, version string) []byte {
-	if version != "5.1" || len(payload) != 21 || payload[0] != 3 {
+// ControlWire rescales signed browser scroll deltas for scrcpy 5.1.
+func ControlWire(payload []byte) []byte {
+	if len(payload) != 21 || payload[0] != 3 {
 		return payload
 	}
 	out := bytes.Clone(payload)

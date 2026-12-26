@@ -52,7 +52,6 @@ FIELDS = {
     "SG_RTC_LAN_IP": ("transport", "网关内网 IPv4", "Gateway LAN IPv4", 15),
     "SG_RTC_PUBLIC_HOST": ("transport", "WebRTC 公网地址", "WebRTC public address", 253),
     "SG_RTC_PUBLIC_PORT": ("transport", "公网 UDP 端口", "Public UDP port", (1, 65535)),
-    "SCRCPY_SERVER_VERSION": ("transport", "普通投屏的 scrcpy 版本", "scrcpy version for standard streams", ["3.1", "5.1"]),
     "VIDEO_QUEUE_MAXSIZE": ("transport", "队列容量 (项)", "Queue capacity", (8, 256)),
     "VIDEO_QUEUE_SOFT_LIMIT": ("transport", "软限制 (项，0 跟随容量)", "Soft limit (0 uses capacity)", (0, 255)),
     "VIDEO_QUEUE_MAX_BYTES": ("transport", "队列字节上限", "Queue byte limit", (262144, 67108864)),
@@ -78,7 +77,7 @@ _live = {}
 
 def environment_value(name):
     """Resolve the scoped Compose override without erasing a service env_file value."""
-    if name in ("SG_AUTO_UPLINK_MBPS", "SG_RTC_ENABLED", "SG_RTC_TARGET", "SCRCPY_SERVER_VERSION",
+    if name in ("SG_AUTO_UPLINK_MBPS", "SG_RTC_ENABLED", "SG_RTC_TARGET",
                 "SG_RTC_LAN_IP", "SG_RTC_PUBLIC_HOST", "SG_RTC_PUBLIC_PORT"):
         key = "AUTO_UPLINK_MBPS" if name == "SG_AUTO_UPLINK_MBPS" else name
         tagged = os.getenv("SCRCPYGATE_COMPOSE_" + key, "")
@@ -118,6 +117,8 @@ def _read_yaml(path):
     for group, entries in groups.items():
         if group not in {field[0] for field in FIELDS.values()} or not isinstance(entries, dict):
             raise ValueError(f"Invalid configuration group: {group}")
+        if group == "transport":
+            entries.pop("SCRCPY_SERVER_VERSION", None)
         for name, value in entries.items():
             if name not in FIELDS or FIELDS[name][0] != group:
                 raise ValueError(f"Unsupported setting: {group}.{name}")
@@ -261,7 +262,10 @@ def health_timeout():
 
 def decode(raw, device=False, *, strict=False):
     try:
-        return validate(json.loads(raw or "{}"), device)
+        values = json.loads(raw or "{}")
+        if not device and isinstance(values, dict):
+            values.pop("SCRCPY_SERVER_VERSION", None)
+        return validate(values, device)
     except (ValueError, TypeError):
         if strict:
             raise ValueError("Saved runtime settings conflict with deployment defaults") from None

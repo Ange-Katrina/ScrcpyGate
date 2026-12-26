@@ -207,7 +207,7 @@ func (s *Session) launch(d device.Device, o Options) error {
 		m.readers.Go(func() { s.monitorRate(src) })
 	}
 	m.readers.Go(func() {
-		err := ReadStream(src.Video, src.Version, src.Options.Mode, func(f Frame) { s.publish(src, f) })
+		err := ReadStream(src.Video, src.Options.Mode, func(f Frame) { s.publish(src, f) })
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.source == src {

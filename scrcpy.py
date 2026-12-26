@@ -17,11 +17,7 @@ from app import runtime_settings as rt
 
 log = logging.getLogger("webscrcpy.scrcpy")
 
-SCRCPY_SERVER_VERSION = rt.environment_value("SCRCPY_SERVER_VERSION") or DEFAULTS["SCRCPY_SERVER_VERSION"]
-if SCRCPY_SERVER_VERSION not in ("3.1", "5.1"):
-    raise ValueError("Unsupported SCRCPY_SERVER_VERSION")
-SERVER_FILES = {"3.1": "scrcpy-server", "5.1": "scrcpy-server-v5.1"}
-SCRCPY_SERVER_PATH = SERVER_FILES[SCRCPY_SERVER_VERSION]
+SCRCPY_SERVER_PATH = "scrcpy-server"
 # Opt in one exact ADB target only. Never interpolate this value into a shell command.
 SCRCPY_RK_SHORT_GOP_TARGET = _read_env_str("SCRCPY_RK_SHORT_GOP_TARGET", "")
 SCRCPY_RK_FIXED_GOP_TARGET = _read_env_str("SCRCPY_RK_FIXED_GOP_TARGET", "")
@@ -123,9 +119,9 @@ def _supports_sync_frame(path):
         return False
 
 
-def _control_wire(data, version):
-    # Browser scroll units are normalized for 3.1. 5.1 multiplies both axes by 16.
-    if version != "5.1" or len(data) != 21 or data[0] != 3:
+def _control_wire(data):
+    """Compensate for scrcpy 5.1 multiplying both browser scroll axes by 16."""
+    if len(data) != 21 or data[0] != 3:
         return data
     x, y = struct.unpack_from(">hh", data, 13)
     return bytes(data[:13]) + struct.pack(">hh", round(x / 16), round(y / 16)) + bytes(data[17:])
@@ -291,7 +287,6 @@ class Scrcpy:
         self.supports_sync_frame = False
         self.rtc = None
         self.rtc_fallback_reason = None
-        self.server_version = SCRCPY_SERVER_VERSION
         self.webrtc_override = None
         
         self.adb_manager = ADBManager()
@@ -368,9 +363,9 @@ class Scrcpy:
         cmd = [self.adb_path]
         if self._adb_target:
             cmd.extend(['-s', self._adb_target])
-        extension = "scrcpy-server-auto-" + self.server_version
-        self.supports_sync_frame = bool(self.rtc and self.server_version == "5.1" and _supports_sync_frame(extension))
-        server = extension if self.auto_rate or self.supports_sync_frame else SERVER_FILES[self.server_version]
+        extension = "scrcpy-server-auto-5.1"
+        self.supports_sync_frame = bool(self.rtc and _supports_sync_frame(extension))
+        server = extension if self.auto_rate or self.supports_sync_frame else SCRCPY_SERVER_PATH
         cmd.extend(["push", server, self.rtc.jar if self.rtc else DEVICE_SERVER_PATH])
         
         try:
@@ -476,13 +471,11 @@ class Scrcpy:
         return last_any_line
 
     def _build_server_command(self):
-        version = getattr(self, "server_version", SCRCPY_SERVER_VERSION)
         codec_options = f"i-frame-interval={self.frame_interval}"
         # Rockchip counts the GOP against scrcpy's nominal 60 fps even at a
         # 30 fps cap. Keep the tested override away from grid and fallback encoders.
         self.short_gop_active = bool(
             SCRCPY_RK_SHORT_GOP_TARGET
-            and version == "5.1"
             and self.encoder_name == "OMX.rk.video_encoder.avc"
             and self.stream_mode == "raw"
             and self.max_fps == 30
@@ -491,7 +484,7 @@ class Scrcpy:
         )
         if self.short_gop_active:
             codec_options = "i-frame-interval:float=0.5,frame-rate=30"
-        elif (self.low_latency and version == "5.1" and getattr(self, "rtc", None)
+        elif (self.low_latency and getattr(self, "rtc", None)
               and self.stream_mode == "raw" and 1 <= self.max_fps < 60):
             # With a one-second GOP we observed intervals of 29, 29 and 2
             # pictures on Rockchip AVC. The fractional hint usually gives 30.
@@ -507,7 +500,7 @@ class Scrcpy:
             codec_options += ",priority=0,latency=1"
         server_cmd = (
             f"CLASSPATH={DEVICE_SERVER_PATH} app_process / "
-            f"com.genymobile.scrcpy.Server {version} "
+            "com.genymobile.scrcpy.Server 5.1 "
             f"tunnel_forward=true log_level={self.server_log_level} "
             f"video_bit_rate={self.video_bit_rate} "
             f"video_codec=h264 "
@@ -526,7 +519,7 @@ class Scrcpy:
             # parser expects Annex-B bytes only after the dummy-byte handshake.
             server_cmd += " send_device_meta=false"
             server_cmd += " send_frame_meta=true" if self.stream_mode == "raw" else " send_frame_meta=false"
-            server_cmd += " send_stream_meta=false" if version == "5.1" else " send_codec_meta=false"
+            server_cmd += " send_stream_meta=false"
         if self.max_size > 0:
             server_cmd += f" max_size={self.max_size}"
         if self.max_fps > 0:
@@ -672,7 +665,7 @@ class Scrcpy:
         log.info("SCRCPY_DEVICE_READY target=%s state=%s", self._adb_target, state)
 
         self.rtc_fallback_reason = None
-        self.rtc = RTCBridge.select(self.adb_path, self._adb_target, self.server_version, self.stream_mode,
+        self.rtc = RTCBridge.select(self.adb_path, self._adb_target, self.stream_mode,
                                     override=self.webrtc_override)
         if self.rtc:
             step_started_at = time.monotonic()
@@ -884,7 +877,7 @@ class Scrcpy:
                 # reader keeps its existing blocking behavior.
                 if callable(set_timeout):
                     set_timeout(SCRCPY_CONTROL_SEND_TIMEOUT_SECONDS)
-                sock.sendall(_control_wire(data, self.server_version))
+                sock.sendall(_control_wire(data))
                 return True
             except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, socket.timeout, TimeoutError) as e:
                 log.warning("SCRCPY_CONTROL_SEND_LOST target=%s error=%s", self._adb_target, e)

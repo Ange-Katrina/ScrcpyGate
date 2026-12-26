@@ -20,7 +20,7 @@ func TestRTCRestart(t *testing.T) {
 	var stream *rtc.Stream
 	manager := mirror.NewManager(cfg, func(ctx context.Context, d device.Device, o mirror.Options) (*mirror.Source, error) {
 		in, out := net.Pipe()
-		src := &mirror.Source{Video: in, Close: func() { in.Close(); out.Close() }, Version: "5.1", Options: o, RTC: stream}
+		src := &mirror.Source{Video: in, Close: func() { in.Close(); out.Close() }, Options: o, RTC: stream}
 		if stream == nil {
 			src.Fallback = "upstream_video"
 		}

@@ -3,7 +3,7 @@ import android.media.MediaCodecInfo;
 import android.os.Build;
 import org.json.JSONObject;
 
-/** Query the same default AVC encoder as scrcpy 3.1, without starting capture. */
+/** Query the same default AVC encoder as scrcpy 5.1, without starting capture. */
 public final class CodecProbe {
     public static void main(String[] args) throws Exception {
         MediaCodec codec = MediaCodec.createEncoderByType("video/avc");

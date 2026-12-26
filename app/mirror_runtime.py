@@ -10,7 +10,7 @@ from typing import Any, Awaitable, Callable
 
 from fastapi import WebSocket
 
-from scrcpy import SCRCPY_SERVER_VERSION, Scrcpy
+from scrcpy import Scrcpy
 from .codec_probe import resolve as resolve_encoder, supported_limits
 from . import storage
 from .config import env_float as _read_env_float
@@ -1066,9 +1066,8 @@ class MirrorSession:
         mode = stream_mode_or_default(mode, enabled_stream_modes_value(enabled_modes))
         report = adb_status.get("codec") if adb_monitor.codec_probe and adb_status.get("address") == self.address else None
         options = await asyncio.to_thread(rt.encoder_options, self.device_id)
-        # Freeze the transport and protocol together for this generation, including ADB retries.
+        # Freeze the transport for this generation, including ADB retries.
         use_webrtc = mode == "raw" and RTCBridge.configured(self.address or self.device_id, options.get("webrtc"))
-        version = "5.1" if use_webrtc else rt.get("SCRCPY_SERVER_VERSION", SCRCPY_SERVER_VERSION)
         bit_rate = min(bit_rate, round(options["max_mbps"] * 1000000))
         selected = resolve_encoder(report, bit_rate, options["SCRCPY_BITRATE_MODE"])
         requested_size, requested_fps = max_size, max_fps
@@ -1115,11 +1114,11 @@ class MirrorSession:
                 max_size,
                 max_fps,
             )
-            self._reset_video_state(mode, version)
+            self._reset_video_state(mode)
             generation = self._current_video_generation()
             start_task = asyncio.create_task(
                 asyncio.to_thread(self._start_scrcpy, bit_rate, max_size, max_fps, mode, generation, encoder,
-                                  version=version, use_webrtc=use_webrtc)
+                                  use_webrtc=use_webrtc)
             )
             try:
                 ok = await asyncio.shield(start_task)
@@ -1394,11 +1393,9 @@ class MirrorSession:
         expected_generation: int | None = None,
         encoder: dict | None = None,
         *,
-        version: str = SCRCPY_SERVER_VERSION,
         use_webrtc: bool | None = None,
     ) -> bool:
         scpy = Scrcpy()
-        scpy.server_version = version
         scpy.webrtc_override = use_webrtc
         if encoder:
             if encoder.get("auto_rate"):
@@ -1513,19 +1510,16 @@ class MirrorSession:
         self._raw_tail_bytes = 0
         self._latest_legacy_keyframe = None
 
-    def _reset_video_state(self, mode: str, version: str = SCRCPY_SERVER_VERSION) -> None:
+    def _reset_video_state(self, mode: str) -> None:
         self.video_parser = H264AnnexBParser()
         self.video_assembler = H264AccessUnitAssembler() if mode == "raw" else None
         if self.video_assembler is not None:
             # The forward dummy byte has already been consumed by Scrcpy.
             self.protocol_demuxer = ScrcpyProtocolDemuxer(
                 max_packet_size=self.video_assembler.max_access_unit_bytes, frames_only=True,
-                version=version,
             )
         else:
-            self.protocol_demuxer = (
-                ScrcpyProtocolDemuxer(version=version) if mode == "protocol" else None
-            )
+            self.protocol_demuxer = ScrcpyProtocolDemuxer() if mode == "protocol" else None
         self.sps = b""
         self.pps = b""
         self.config_packet = b""

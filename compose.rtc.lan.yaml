@@ -34,10 +34,8 @@ services:
       ALLOWED_ORIGINS: http://127.0.0.1:${SG_RTC_LAB_HTTP_PORT:-5001},http://localhost:${SG_RTC_LAB_HTTP_PORT:-5001}
       TRUST_PROXY: "false"
       SESSION_COOKIE_SECURE: "false"
-      SCRCPY_SERVER_VERSION: "5.1"
       # Neither a production target nor its public mappings belong in the lab.
       SCRCPYGATE_COMPOSE_SG_RTC_TARGET: ""
-      SCRCPYGATE_COMPOSE_SCRCPY_SERVER_VERSION: ""
       SCRCPYGATE_COMPOSE_SG_RTC_LAN_IP: ""
       SCRCPYGATE_COMPOSE_SG_RTC_PUBLIC_HOST: ""
       SCRCPYGATE_COMPOSE_SG_RTC_PUBLIC_PORT: ""

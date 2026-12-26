@@ -28,7 +28,7 @@ func TestStartWarmup(t *testing.T) {
 		if bad {
 			go peer.Write(make([]byte, 12))
 		}
-		return &Source{Video: in, Version: "3.1", Options: o, Close: func() { in.Close(); peer.Close() }}, nil
+		return &Source{Video: in, Options: o, Close: func() { in.Close(); peer.Close() }}, nil
 	})
 	defer m.Close()
 	d := device.Device{ID: "test", Address: "usb", Enabled: true}
@@ -38,7 +38,7 @@ func TestStartWarmup(t *testing.T) {
 	if err != nil || token == "" || time.Since(start) < 200*time.Millisecond || s.Snapshot("public")["stream_health"] != "warming" {
 		t.Fatal("failed warm-up", err)
 	}
-	if _, err = out.Write(streamFixture("3.1", "raw")); err != nil {
+	if _, err = out.Write(streamFixture("raw")); err != nil {
 		t.Fatal(err)
 	}
 	if s.Snapshot("public")["stream_health"] != "healthy" {
@@ -117,7 +117,7 @@ func TestDecoderRecovery(t *testing.T) {
 	local, remote := net.Pipe()
 	defer local.Close()
 	defer remote.Close()
-	src := &Source{Control: local, Version: "5.1", syncRequests: make(chan struct{}, 1)}
+	src := &Source{Control: local, syncRequests: make(chan struct{}, 1)}
 	v := &Viewer{ID: "viewer", Frames: make(chan []byte, 4)}
 	s := &Session{manager: &Manager{cfg: cfg}, source: src, viewers: map[string]*Viewer{v.ID: v}}
 	s.publish(src, Frame{Key: true, Seq: 1, Data: []byte{0, 0, 1, 0x65}})
@@ -136,7 +136,7 @@ func TestDecoderRecovery(t *testing.T) {
 		t.Fatal("stale IDR")
 	}
 	// An unpatched server may only reset the encoder for an exclusive viewer.
-	src.syncRequests, src.Version = nil, "3.1"
+	src.syncRequests = nil
 	s.pending = map[string]reservation{"reserved": {until: time.Now().Add(time.Minute)}}
 	s.Prime(v)
 	delete(s.pending, "reserved")
@@ -172,7 +172,7 @@ func TestSharedCapture(t *testing.T) {
 	open := func(ctx context.Context, d device.Device, o Options) (*Source, error) {
 		starts.Add(1)
 		in, out := net.Pipe()
-		return &Source{Video: in, Version: "3.1", Options: o, Close: func() { in.Close(); out.Close(); closes.Add(1) }}, nil
+		return &Source{Video: in, Options: o, Close: func() { in.Close(); out.Close(); closes.Add(1) }}, nil
 	}
 	m := NewManager(cfg, open)
 	defer m.Close()

@@ -20,7 +20,7 @@ func TestPacketBounds(t *testing.T) {
 	} {
 		raw := binary.BigEndian.AppendUint64(nil, 1<<62|1<<61|99)
 		raw = binary.BigEndian.AppendUint32(raw, tc.size)
-		r, err := Open(bytes.NewReader(append(raw, 1)), "5.1", false)
+		r, err := Open(bytes.NewReader(append(raw, 1)), false)
 		if err != nil {
 			t.Fatal(err)
 		}

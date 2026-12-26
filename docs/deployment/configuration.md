@@ -34,17 +34,18 @@ Each page saves its own overrides. Choose **Inherit** and save to remove an over
 
 | Location | Settings |
 | --- | --- |
-| Quality & transfer → Runtime settings | WebRTC master switch, standard scrcpy version, encoder, transport, ADB discovery and per-device WebRTC |
+| Quality & transfer → Runtime settings | WebRTC master switch, encoder, transport, ADB discovery and per-device WebRTC |
 | Security → Login sessions | Session limits, persistence and active sessions |
 | Site settings | Login page name, notice, version visibility and deployment diagnostics |
 | Log audit → Storage and maintenance | Logging levels, file rotation and watch history retention |
 
 ## WebRTC and scrcpy
 
-Open **Quality & transfer → Transport link → WebRTC and scrcpy settings**. This opens the global **Transport and connections** group in Runtime settings. Save there. The next capture uses the new settings without a service restart.
+Open **Quality & transfer → Transport link → WebRTC settings**. This opens the global **Transport and connections** group in Runtime settings. Save there. The next capture uses the new settings without a service restart.
 
 - `transport.SG_RTC_ENABLED` defaults to `true` and respects each device's opt-in and any deployment restriction in `SG_RTC_TARGET`. Turning it off sends new viewers over WebSocket and starts new captures over standard ADB. Existing peers keep playing. Turning it back on preserves the device choices.
-- `transport.SCRCPY_SERVER_VERSION` selects the standard server. Use `"3.1"` (default) or `"5.1"`, quoted in YAML. WebRTC uses Raw v2 and scrcpy 5.1. Changing the standard version in the UI leaves the WebRTC opt-ins unchanged.
+- Standard mirroring and WebRTC both use the bundled scrcpy 5.1. WebRTC requires Raw v2. An exact `SG_RTC_TARGET` enables that device by default and restricts WebRTC to that address. With no target, enable WebRTC per device.
+- Upgrades ignore the retired `SCRCPY_SERVER_VERSION` key in environment variables, YAML and stored settings. Remove it from deployment files when convenient.
 
 ## Automatic bitrate feedback
 

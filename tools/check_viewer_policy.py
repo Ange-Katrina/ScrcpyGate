@@ -185,7 +185,7 @@ class ConnectionChecks(unittest.IsolatedAsyncioTestCase):
     async def test_real_demux_preserves_source_frame_spacing_without_retaining_frame_payloads(self):
         with patch.object(storage, 'get_settings', return_value={}):
             session = MirrorSession('d', 'test', asyncio.get_running_loop())
-        session._reset_video_state('raw', '5.1')
+        session._reset_video_state('raw')
         payload = bytes.fromhex('000000014180')
         for pts in (901000, 936000):
             packet = pts.to_bytes(8, 'big') + len(payload).to_bytes(4, 'big') + payload

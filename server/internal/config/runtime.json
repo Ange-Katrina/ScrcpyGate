@@ -372,19 +372,6 @@
     ]
   },
   {
-    "name": "SCRCPY_SERVER_VERSION",
-    "group": "transport",
-    "area": "quality",
-    "kind": "str",
-    "zh": "普通投屏的 scrcpy 版本",
-    "en": "scrcpy version for standard streams",
-    "default": "3.1",
-    "rule": [
-      "3.1",
-      "5.1"
-    ]
-  },
-  {
     "name": "VIDEO_QUEUE_MAXSIZE",
     "group": "transport",
     "area": "quality",

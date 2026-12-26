@@ -14,8 +14,10 @@ import (
 )
 
 const (
-	flagConfig uint64 = 1 << 63
-	maxFrame          = 16 << 20
+	flagSession uint64 = 1 << 63
+	flagConfig  uint64 = 1 << 62
+	flagKey     uint64 = 1 << 61
+	maxFrame           = 16 << 20
 )
 
 var ErrInvalidStream = errors.New("invalid scrcpy packet")
@@ -24,34 +26,22 @@ var ErrInvalidStream = errors.New("invalid scrcpy packet")
 type Reader struct {
 	src           io.Reader
 	header        [12]byte
-	config        uint64
 	Width, Height uint16
 }
 
 // Open reads the optional device and codec fields. The 5.1 dimensions arrive in-band.
-func Open(src io.Reader, version string, metadata bool) (*Reader, error) {
-	r := &Reader{src: src, config: flagConfig}
-	switch version {
-	case "3.1":
-	case "5.1":
-		r.config >>= 1
-	default:
-		return nil, ErrInvalidStream
-	}
+func Open(src io.Reader, metadata bool) (*Reader, error) {
+	r := &Reader{src: src}
 	if !metadata {
 		return r, nil
 	}
 	if _, err := io.CopyN(io.Discard, src, 64); err != nil {
 		return nil, err
 	}
-	size := 4
-	if version == "3.1" {
-		size = 12
-	}
-	if _, err := io.ReadFull(src, r.header[:size]); err != nil {
+	if _, err := io.ReadFull(src, r.header[:4]); err != nil {
 		return nil, err
 	}
-	if string(r.header[:4]) != "h264" || size == 12 && !r.dimensions() {
+	if string(r.header[:4]) != "h264" {
 		return nil, ErrInvalidStream
 	}
 	return r, nil
@@ -83,7 +73,7 @@ func (r *Reader) ReadPacket() (Packet, error) {
 			return Packet{}, err
 		}
 		raw := binary.BigEndian.Uint64(r.header[:])
-		if r.config != flagConfig && raw&flagConfig != 0 {
+		if raw&flagSession != 0 {
 			if !r.dimensions() {
 				return Packet{}, ErrInvalidStream
 			}
@@ -94,8 +84,8 @@ func (r *Reader) ReadPacket() (Packet, error) {
 		if size == 0 || size > maxFrame {
 			return Packet{}, ErrInvalidStream
 		}
-		p.PTS = raw & ((r.config >> 1) - 1)
-		p.Config = raw&r.config != 0
+		p.PTS = raw & (flagKey - 1)
+		p.Config = raw&flagConfig != 0
 		p.Data = make([]byte, size)
 		if _, err := io.ReadFull(r.src, p.Data); err != nil {
 			return Packet{}, err

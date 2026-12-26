@@ -3,8 +3,9 @@ import logging
 import struct
 
 
-PACKET_FLAG_CONFIG = 1 << 63
-PACKET_FLAG_KEY_FRAME = 1 << 62
+PACKET_FLAG_SESSION = 1 << 63
+PACKET_FLAG_CONFIG = 1 << 62
+PACKET_FLAG_KEY_FRAME = 1 << 61
 ANNEX_B_PREFIXES = (b"\x00\x00\x00\x01", b"\x00\x00\x01")
 log = logging.getLogger("webscrcpy.scrcpy_demuxer")
 
@@ -28,17 +29,10 @@ class ScrcpyProtocolDemuxer:
     """
 
     DEVICE_NAME_SIZE = 64
-    CODEC_META_SIZE = 12
+    CODEC_META_SIZE = 4
     FRAME_HEADER_SIZE = 12
 
-    def __init__(self, max_packet_size: int = 16 * 1024 * 1024, *, frames_only: bool = False,
-                 version: str = "3.1") -> None:
-        if version not in ("3.1", "5.1"):
-            raise ValueError("Unsupported scrcpy framing")
-        self.session_headers = version == "5.1"
-        self.config_flag = 1 << 62 if self.session_headers else PACKET_FLAG_CONFIG
-        self.key_flag = 1 << 61 if self.session_headers else PACKET_FLAG_KEY_FRAME
-        self.pts_mask = self.key_flag - 1
+    def __init__(self, max_packet_size: int = 16 * 1024 * 1024, *, frames_only: bool = False) -> None:
         self.frames_only = frames_only
         self.buffer = bytearray()
         self.max_packet_size = max_packet_size
@@ -76,17 +70,15 @@ class ScrcpyProtocolDemuxer:
                 del self.buffer[: self.DEVICE_NAME_SIZE]
                 self.device_name = name.decode("utf-8", "replace").rstrip("\x00")
                 self.state = "codec_meta"
-                self.expected = 4 if self.session_headers else self.CODEC_META_SIZE
+                self.expected = self.CODEC_META_SIZE
 
             elif self.state == "codec_meta":
                 if len(self.buffer) < self.expected:
                     break
                 meta = bytes(self.buffer[: self.expected])
                 del self.buffer[: self.expected]
-                self.codec_id = meta[:4].decode("ascii", "replace")
-                if not self.session_headers:
-                    self.width, self.height = struct.unpack_from(">II", meta, 4)
-                log.info("SCRCPY_CODEC codec=%s width=%s height=%s", self.codec_id, self.width, self.height)
+                self.codec_id = meta.decode("ascii", "replace")
+                log.info("SCRCPY_CODEC codec=%s", self.codec_id)
                 self.state = "frame_header"
                 self.expected = self.FRAME_HEADER_SIZE
 
@@ -96,7 +88,7 @@ class ScrcpyProtocolDemuxer:
                 header = bytes(self.buffer[: self.FRAME_HEADER_SIZE])
                 del self.buffer[: self.FRAME_HEADER_SIZE]
                 pts_flags = struct.unpack(">Q", header[:8])[0]
-                if self.session_headers and pts_flags & (1 << 63):
+                if pts_flags & PACKET_FLAG_SESSION:
                     # Session records have no payload, even on resize.
                     self.width, self.height = struct.unpack_from(">II", header, 4)
                     continue
@@ -106,9 +98,9 @@ class ScrcpyProtocolDemuxer:
                     self.reset()
                     break
                 self._current_header = (
-                    pts_flags & self.pts_mask,
-                    bool(pts_flags & self.key_flag),
-                    bool(pts_flags & self.config_flag),
+                    pts_flags & (PACKET_FLAG_KEY_FRAME - 1),
+                    bool(pts_flags & PACKET_FLAG_KEY_FRAME),
+                    bool(pts_flags & PACKET_FLAG_CONFIG),
                     size,
                 )
                 self.state = "packet"

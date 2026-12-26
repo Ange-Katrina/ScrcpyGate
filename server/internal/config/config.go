@@ -50,6 +50,9 @@ func Load() (*Config, error) {
 		if !ok || m == nil {
 			return nil, fmt.Errorf("invalid configuration group %q", group)
 		}
+		if group == "transport" {
+			delete(m, "SCRCPY_SERVER_VERSION")
+		}
 		for k, v := range m {
 			if !strings.Contains(" "+names+" ", " "+k+" ") {
 				return nil, fmt.Errorf("invalid setting %q", k)
@@ -68,6 +71,7 @@ func (c *Config) Apply(raw []byte) error {
 	if e := json.Unmarshal(raw, &m); e != nil {
 		return e
 	}
+	delete(m, "SCRCPY_SERVER_VERSION")
 	c.saved.Store(&m)
 	return nil
 }
@@ -78,7 +82,7 @@ func environment(key string) string {
 	switch key {
 	case "SG_AUTO_UPLINK_MBPS":
 		name = "AUTO_UPLINK_MBPS"
-	case "SG_RTC_ENABLED", "SG_RTC_TARGET", "SCRCPY_SERVER_VERSION", "SG_RTC_LAN_IP", "SG_RTC_PUBLIC_HOST", "SG_RTC_PUBLIC_PORT":
+	case "SG_RTC_ENABLED", "SG_RTC_TARGET", "SG_RTC_LAN_IP", "SG_RTC_PUBLIC_HOST", "SG_RTC_PUBLIC_PORT":
 		name = key
 	}
 	if name != "" {

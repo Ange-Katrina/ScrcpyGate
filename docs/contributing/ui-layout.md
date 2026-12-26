@@ -19,7 +19,7 @@ These rules cover all pages in `static/pages/`. They apply the hierarchy and int
 | Dashboard | Scan devices and attention items | None | Device filters and alert views stay in their panels |
 | Devices | Browse devices and details | None | Search and filters stay with the list |
 | Users | Browse and manage users | None | Filters stay inside the list; account policy is a separate disclosure |
-| Quality | Configure streaming and connections | Quality / transport / auto-stop / runtime settings | Transport links to global WebRTC and scrcpy settings. Runtime controls cover encoding, transport and ADB discovery |
+| Quality | Configure streaming and connections | Quality / transport / auto-stop / runtime settings | Transport links to global WebRTC settings. Runtime controls cover encoding, transport and ADB discovery |
 | Mirror administration | Configure by role | Admin/user | Button-level choices stay with their settings |
 | ALAS | Manage ownership and configuration | Users/configurations/visibility | Status is shared; list filters stay in the list |
 | Security | Manage access and login | Access records / IP bans / geo restrictions / login protection / login sessions | Session limits accompany the active session list |

@@ -122,7 +122,7 @@ def _validate_text_payload(payload: bytes) -> tuple[bool, str]:
 
 
 def _validate_touch_payload(payload: bytes) -> tuple[bool, str]:
-    # inject touch: fixed scrcpy 3.1 message layout
+    # inject touch: scrcpy 5.1 message layout
     if len(payload) != 32:
         return False, "invalid_length"
     if payload[1] not in (0, 1, 2):
@@ -133,7 +133,7 @@ def _validate_touch_payload(payload: bytes) -> tuple[bool, str]:
 
 
 def _validate_scroll_payload(payload: bytes) -> tuple[bool, str]:
-    # inject scroll: fixed scrcpy 3.1 message layout
+    # inject scroll: browser deltas are scaled before forwarding to scrcpy 5.1
     if len(payload) != 21:
         return False, "invalid_length"
     if _u16(payload, 9) == 0 or _u16(payload, 11) == 0:

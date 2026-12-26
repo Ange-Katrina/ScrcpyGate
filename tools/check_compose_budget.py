@@ -74,7 +74,7 @@ class ComposeBudgetTests(unittest.TestCase):
     def test_port_file_preserves_rtc_policy_and_addresses(self):
         from app.rtc_bridge import RTCBridge
 
-        project = dict(SG_RTC_ENABLED="false", SG_RTC_TARGET="192.0.2.21:5555", SCRCPY_SERVER_VERSION="5.1",
+        project = dict(SG_RTC_ENABLED="false", SG_RTC_TARGET="192.0.2.21:5555",
                        SG_RTC_LAN_IP="192.0.2.22", SG_RTC_PUBLIC_HOST="rtc.example.org", SG_RTC_PUBLIC_PORT="55001")
         (self.directory / ".env").write_text("".join(f"{k}={v}\n" for k, v in project.items()), encoding="utf-8")
         (self.directory / EMPTY).write_text("WEB_SCRCPY_PORT=5100\n", encoding="utf-8")
@@ -93,7 +93,7 @@ class ComposeBudgetTests(unittest.TestCase):
     def test_explicit_rtc_overrides_and_lab_isolation(self):
         (self.directory / ".env").write_text("SG_RTC_ENABLED=true\nSG_RTC_PUBLIC_HOST=old.example.org\n", encoding="utf-8")
         (self.directory / CUSTOM).write_text(
-            "SG_RTC_ENABLED=false\nSCRCPY_SERVER_VERSION=3.1\nSG_RTC_TARGET=other\nSG_RTC_PUBLIC_HOST=\n",
+            "SG_RTC_ENABLED=false\nSG_RTC_TARGET=other\nSG_RTC_PUBLIC_HOST=\n",
             encoding="utf-8")
         for variant in VARIANTS:
             env = {k: v for k, v in self.render(variant, env_file=CUSTOM).items() if v is not None}
@@ -101,7 +101,7 @@ class ComposeBudgetTests(unittest.TestCase):
                 self.assertEqual(rt.environment_value("SG_RTC_ENABLED"), "false")
                 self.assertEqual(rt.environment_value("SG_RTC_PUBLIC_HOST"), "")
                 self.assertEqual(rt.environment_value("SG_RTC_TARGET"), "192.0.2.11:5555" if variant == LAB else "other")
-                self.assertEqual(rt.environment_value("SCRCPY_SERVER_VERSION"), "5.1" if variant == LAB else "3.1")
+                self.assertNotIn("SCRCPYGATE_COMPOSE_SCRCPY_SERVER_VERSION", env)
 
     @unittest.skipIf(os.name == "nt", "POSIX shell deployment")
     def test_deploy_compose_loads_project_first(self):

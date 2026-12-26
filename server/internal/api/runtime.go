@@ -105,6 +105,7 @@ func (s *Server) runtimeEditor(w http.ResponseWriter, r *http.Request) {
 		fail(w, 422, "invalid stored settings")
 		return
 	}
+	delete(values, "SCRCPY_SERVER_VERSION")
 	selected, revision := runtimePage(area, id, raw, values, fields)
 	if save {
 		if draft.Values == nil {

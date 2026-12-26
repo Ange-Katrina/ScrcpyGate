@@ -27,7 +27,6 @@ func TestTouchWheel(t *testing.T) {
 // TestMirrorSockets connects real browser sockets to a loopback scrcpy pair and changes permissions in flight.
 func TestMirrorSockets(t *testing.T) {
 	t.Setenv("SCRCPY_CODEC_PROBE", "false")
-	t.Setenv("SCRCPY_SERVER_VERSION", "3.1")
 	s, db := fixture(t)
 	admin, key := adminSession(t, s)
 	if _, e := db.Exec("INSERT OR REPLACE INTO settings(key,value) VALUES('video_bandwidth_profile','h264:auto')"); e != nil {
@@ -64,8 +63,9 @@ func TestMirrorSockets(t *testing.T) {
 			return
 		}
 		defer c.Close()
-		v.Write([]byte{128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 1, 0x67, 0x11, 0, 0, 1, 0x68, 0x22})
-		v.Write([]byte{64, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 1, 0x65, 0x80})
+		v.Write([]byte{128, 0, 0, 0, 0, 0, 5, 0, 0, 0, 2, 208})
+		v.Write([]byte{64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 1, 0x67, 0x11, 0, 0, 1, 0x68, 0x22})
+		v.Write([]byte{32, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 1, 0x65, 0x80})
 		for {
 			b := make([]byte, 1)
 			if _, e = io.ReadFull(c, b); e != nil {

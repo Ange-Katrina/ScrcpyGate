@@ -397,25 +397,23 @@ class SignalingChecks(unittest.IsolatedAsyncioTestCase):
 
     def test_default_and_exact_target(self):
         with patch.dict(os.environ, {'SG_RTC_TARGET': 'test', 'SG_RTC_BRIDGE': __file__,
-                                     'SG_RTC_AGENT': __file__, 'SCRCPY_SERVER_VERSION': '5.1'}):
+                                     'SG_RTC_AGENT': __file__}):
             self.assertTrue(RTCBridge.configured('test'))
-            self.assertIsNotNone(RTCBridge.select('adb', 'test', '5.1', 'raw'))
-            for args in [('other','5.1','raw'), ('test','3.1','raw'), ('test','5.1','legacy')]:
+            self.assertIsNotNone(RTCBridge.select('adb', 'test', 'raw'))
+            for args in [('other', 'raw'), ('test', 'legacy')]:
                 self.assertIsNone(RTCBridge.select('adb', *args))
             for value in ['', '*']:
                 os.environ['SG_RTC_TARGET'] = value
-                self.assertIsNone(RTCBridge.select('adb', value, '5.1', 'raw'))
+                self.assertIsNone(RTCBridge.select('adb', value, 'raw'))
 
     def test_per_device_override_respects_deployment_scope(self):
-        with patch.dict(os.environ, SG_RTC_TARGET='', SG_RTC_BRIDGE=__file__, SG_RTC_AGENT=__file__,
-                        SCRCPY_SERVER_VERSION='3.1'):
+        with patch.dict(os.environ, SG_RTC_TARGET='', SG_RTC_BRIDGE=__file__, SG_RTC_AGENT=__file__):
             self.assertFalse(RTCBridge.configured('phone'))
             self.assertTrue(RTCBridge.configured('phone', True))
-            self.assertIsNotNone(RTCBridge.select('adb', 'phone', '5.1', 'raw', override=True))
-            self.assertIsNone(RTCBridge.select('adb', 'phone', '5.1', 'protocol', override=True))
+            self.assertIsNotNone(RTCBridge.select('adb', 'phone', 'raw', override=True))
+            self.assertIsNone(RTCBridge.select('adb', 'phone', 'protocol', override=True))
             os.environ['SG_RTC_TARGET'] = 'other'
             self.assertFalse(RTCBridge.configured('phone', True))
-            os.environ['SCRCPY_SERVER_VERSION'] = '5.1'
             self.assertTrue(RTCBridge.configured('other'))
             self.assertFalse(RTCBridge.configured('other', False))
 
@@ -424,11 +422,10 @@ class SignalingChecks(unittest.IsolatedAsyncioTestCase):
         other = ClientSession('two', 'viewer', AsyncMock(), rtc_requested=True)
         state = _VideoStreamState()
         self.client.rtc_active = True
-        with patch.dict(os.environ, SG_RTC_TARGET='test', SG_RTC_BRIDGE=__file__, SG_RTC_AGENT=__file__,
-                        SCRCPY_SERVER_VERSION='5.1'), patch.object(rt, '_live', {'SG_RTC_ENABLED': False}):
+        with patch.dict(os.environ, SG_RTC_TARGET='test', SG_RTC_BRIDGE=__file__, SG_RTC_AGENT=__file__), patch.object(rt, '_live', {'SG_RTC_ENABLED': False}):
             for override in (None, True, False):
                 self.assertFalse(RTCBridge.configured('test', override))
-                self.assertIsNone(RTCBridge.select('adb', 'test', '5.1', 'raw', override=override))
+                self.assertIsNone(RTCBridge.select('adb', 'test', 'raw', override=override))
             self.assertNotIn('rtc_available', device_payload(device, include_address=False))
             self.assertFalse(state.bind_rtc(other, self.session, {}))
             self.assertIs(self.state.bridge, self.bridge)

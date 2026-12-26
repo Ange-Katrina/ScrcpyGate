@@ -85,7 +85,7 @@ Set the per-device upload budget in the encoder settings or with
 simultaneously active devices when assigning budgets. This is a target, not
 a traffic shaper or an Internet speed test.
 
-Auto uses the optional modified scrcpy servers documented in THIRD_PARTY.md.
+Auto uses the modified scrcpy 5.1 server documented in THIRD_PARTY.md.
 The shared encoder responds to viewer count, measured compressed output,
 WebSocket round-trip delay, queue pressure and browser WebRTC packet loss.
 Viewers that do not answer probes still count toward the shared budget and
@@ -99,8 +99,8 @@ or reported WebRTC loss can lower the shared target. With `controller_first`,
 a uniquely bound, probe-capable controller's feedback takes precedence over
 spectators' network reports. All viewers still count toward the budget and
 server queue/drop checks. See [configuration and rollback](docs/deployment/configuration.md#automatic-bitrate-feedback).
-Select a fixed network preset or follow the quality target to return to
-the official scrcpy server on the next stream.
+Select a fixed network preset or follow the quality target to disable automatic
+bitrate on the next stream. Go raw streams and Python WebRTC keep keyframe requests enabled.
 
 ## Docs
 

@@ -5,7 +5,6 @@ import time
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-from scrcpy import SCRCPY_SERVER_VERSION
 from app import mirror_websocket as ws
 from app.mirror_manager import MirrorManager
 from app.mirror_runtime import ClientSession, MirrorSession, _raw_v2_sequence, unpack_raw_v2_packet
@@ -129,8 +128,7 @@ class MultiViewerChecks(unittest.IsolatedAsyncioTestCase):
         config = b"\x00\x00\x01\x67\x42\x00\x1f\x00\x00\x01\x68\xce"
         key = b"\x00\x00\x01\x65\x88\x84"
         delta = b"\x00\x00\x01\x41\x9a\x20"
-        config_bit = 62 if SCRCPY_SERVER_VERSION == "5.1" else 63
-        stream = packet(config, 1 << config_bit) + packet(key, 1 << (config_bit - 1))
+        stream = packet(config, 1 << 62) + packet(key, 1 << 61)
         for byte in stream:
             self.session.publish_video(bytes([byte]))
         await asyncio.sleep(0)

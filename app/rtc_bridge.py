@@ -217,7 +217,7 @@ class RTCBridge:
             return False
         if override is not None:
             return override is True
-        return bool(allow and rt.environment_value("SCRCPY_SERVER_VERSION") == "5.1")
+        return bool(allow)
 
     @classmethod
     def allowed(cls, target, override=None):
@@ -239,8 +239,8 @@ class RTCBridge:
         return cls.allowed(target, override) and cls.helpers_available()
 
     @classmethod
-    def select(cls, adb_path, target, version, mode, *, override=None):
-        if version != "5.1" or mode != "raw" or not cls.allowed(target, override):
+    def select(cls, adb_path, target, mode, *, override=None):
+        if mode != "raw" or not cls.allowed(target, override):
             return None
         host, arm, amd = cls._helper_paths()
         if not host.is_file() or not (arm.is_file() or amd.is_file()):
