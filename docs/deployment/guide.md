@@ -4,7 +4,7 @@
 
 ## Quick start
 
-Use Docker Engine with Compose 2.24+ in the directory containing the Compose files. By default the host listens on `127.0.0.1:5000` only. For remote setup, keep this tunnel open on your computer and visit [the login page](http://127.0.0.1:5000). For an initialized site with HTTPS configured, use that address.
+Use Docker Engine with Compose 2.24+ in the directory holding the selected file. HTTP listens on `127.0.0.1:5000`. Both files also publish UDP 5001 for WebRTC. For remote setup, keep this tunnel open and visit [the login page](http://127.0.0.1:5000). Use the HTTPS domain after configuring the proxy.
 
 ```sh
 ssh -N -L 5000:127.0.0.1:5000 user@server
@@ -12,12 +12,12 @@ ssh -N -L 5000:127.0.0.1:5000 user@server
 
 ### Docker Compose
 
-Download `compose.yaml` as shown in [Quick start](../../README.md#quick-start). For the full project, put `compose.full.yaml` in the same directory. Compose pulls the gateway from `ghcr.io/neanc/scrcpygate:latest` for Linux amd64 or arm64.
+Download just one file from [Quick start](../../README.md#quick-start). Both use `ghcr.io/neanc/scrcpygate:latest` for Linux amd64 or arm64. The full stack requires an x86_64 host.
 
 | Goal | Start | First setup |
 | --- | --- | --- |
 | Use a phone or emulator you already have | `docker compose up -d --wait` | Add the device and optionally enable ALAS |
-| Include an emulator and ALAS | `docker compose -f compose.full.yaml up -d --wait` | Automatically bind `admin → ReDroid → alas` |
+| Include an emulator and ALAS | `docker compose -f compose.full.yaml up -d --wait` | Automatically bind `admin → ReDroid 01 → alas` |
 
 Choose one command. The projects are `scrcpygate` and `scrcpygate-full`. Each runs independently. The commands below and the admin recovery prompts assume the standalone gateway. For the full project, add `-f compose.full.yaml` after `docker compose` in every command, including password reset, logging and shutdown.
 
@@ -38,10 +38,10 @@ unset password
 
 ### First boot of the full project
 
-- Use an x86_64 Linux host with BinderFS and PSI. Only ReDroid runs with `privileged` access. Check that the host permits privileged Android containers. Multiple instances cannot share one legacy set of Binder devices.
-- When creating the first admin, the gateway binds ReDroid and the default `alas` profile to `admin`. It connects to `http://alas:22267` on the private network. Existing accounts keep their settings and bindings. The default ALAS service has no password or published port. Only attach trusted services to its network.
-- [NEANC's Docker environment](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker) supplies `ghcr.io/neanc/alas-pixi-alpine:latest`. First boot needs registry and GitHub access to clone [AzurLaneAutoScript](https://github.com/LmeSzinc/AzurLaneAutoScript) into the empty volume and prepare `config/alas.json` for `redroid:5555`. The ALAS health check allows up to 30 minutes for the first download and reports readiness as soon as the WebUI responds. Subsequent starts reuse the source and profile.
-- Open ReDroid in the workbench after all three services are healthy. ALAS starts idle. Install the game, sign in and choose the tasks yourself.
+- Use an x86_64 Linux host with BinderFS and PSI. Only ReDroid runs with `privileged` access. Check that the host permits privileged Android containers. Multiple instances cannot share one legacy set of Binder devices. If Android reports that it cannot open the Binder driver, check access to the Binder devices inside ReDroid or switch to a BinderFS host.
+- When creating the first admin, the gateway binds `ReDroid 01` and the default `alas` profile to `admin`. It connects to `http://alas:22267` on the private network. Existing accounts keep their settings and bindings. The default ALAS service has no password or published port. Only attach trusted services to its network.
+- `ghcr.io/neanc/scrcpygate:alas` packages [AzurLaneAutoScript](https://github.com/LmeSzinc/AzurLaneAutoScript) with [NEANC’s Pixi environment](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker). After pulling the images the stack can start offline. An empty `alas` volume gets `config/alas.json` targeting `redroid:5555`. New installations disable the built-in updater.
+- Open `ReDroid 01` in the workbench after all three services are healthy. ALAS starts idle. Install the game, sign in and choose the tasks yourself.
 
 ## Connect a device
 
@@ -89,15 +89,20 @@ The full stack already connects to ALAS. The standalone gateway starts with ALAS
 
 ![Connection settings showing the internal WebUI address](../assets/screenshots/en-US-alas.png)
 
-### Settings and logs
+### Profile settings and native WebUI
 
-Open **Settings and logs** in the workbench or config directory and choose a task. Stop it before editing. Save one field at a time. The gateway verifies each save in a fresh session. After a conflict or disconnect, refresh before retrying. Logs reconnect automatically. Regular users see assigned configs only. Instance settings require an administrator. Grant access only to trusted users as logs can include device addresses.
+Choose an assigned profile in the workbench. Stop the task before editing a field. The gateway reads it back in a fresh session. After a conflict or a disconnect, refresh before retrying. Instance-wide settings require an administrator.
+
+Administrators can open **ALAS management → Native WebUI** to access every instance and its logs. This page carries full ALAS privileges. The gateway serves it in an isolated browser context and revokes access on logout. Use local WebUI assets (`CDN: false`). The gateway has no separate live log feed.
+
+Under **ALAS management → Hide menus**, select a profile to load its menu. Search by name or ID, check the items to hide and save. Rules apply across profiles by menu ID. The **Standard user** column blocks reading and editing the selected tasks in the workbench. A dash marks entries already unavailable to standard users. The **Native WebUI** column hides links on the administrator’s proxied page after a reload. It leaves admin privileges unchanged. To clear the rules, choose **Restore defaults** and save.
 
 The gateway opens native PyWebIO at `/?app=index&session=NEW`. The browser only connects to ScrcpyGate. Check the WebUI listener, network, `ALAS_ALLOWED_HOSTS` and `ALAS_ALLOWED_CIDRS` if it fails. If the page loads but discovery fails, check WebSocket upgrades, password and ALAS version. Upstream protocol changes may require a gateway update.
 
 ### Upgrade from earlier versions
 
-Stop and back up the deployment. Keep the database, keys, profiles and assignments. Retire the old launcher, module mounts and arguments. Recreate the full stack with the updated Compose files or start the built-in WebUI and check the connection on standalone deployments. Old API tokens are never used as WebUI passwords. Keep the unused `link` volume for rollback. Avoid `docker compose down -v` because it deletes project volumes.
+Stop the deployment and back up the database, keys, profiles and device authorizations. Keep the project name and `alas` volume. The new `compose.full.yaml` mounts that volume at `/data` and runs ALAS from the image, ignoring any old checkout. Existing profiles and `config/deploy.yaml` are preserved. Review legacy auto-update settings. Retire old launchers and module mounts. For standalone setups start the native WebUI and check its password. API tokens cannot replace it. Keep the unused `link` volume for rollback and avoid `docker compose down -v`.
+
 ## Security model
 
 For a public HTTPS endpoint set the actual browser URL in the root `.env`. Include a nonstandard port if applicable.
@@ -123,7 +128,7 @@ location / {
 
 Run `docker compose up -d --wait scrcpygate`, check and reload Nginx, then sign in via the domain and verify streaming and control. HTTPS enables Secure cookies. The default host proxy setup trusts only the host end of the Docker bridge. See [optional settings](configuration.md) for other proxy locations.
 
-Expose only the proxy. Keep both ADB and ALAS private. Video and controls work over WebSockets by default. See [WebRTC](../../rtc/README.md) for optional direct UDP transport.
+Keep ADB and ALAS private. The HTTPS proxy supports streaming over WebSocket. For direct [WebRTC](../../rtc/README.md), allow UDP 5001 from the device and viewers. If the HTTP proxy host does not accept UDP, use a separate `SG_RTC_PUBLIC_HOST` for media or rely on fallback.
 
 ## Operations
 
@@ -134,7 +139,7 @@ Run `docker compose stop` before taking a consistent snapshot or archive. Use `d
 | Volume | Contents |
 | --- | --- |
 | `data` | Databases, encryption key, ADB identity and history |
-| `alas` | ALAS source, environment and user profiles |
+| `alas` | ALAS profiles, WebUI settings, logs and screenshots under `/data` |
 | `redroid` | Android user data |
 
 Save `.env`, external keys and custom bind mounts separately. Restrict access to backups. Restore all volumes from the same snapshot with their permissions intact, then start the same project.
@@ -143,7 +148,7 @@ Older bind mounts require explicit migration. Stop the old service and copy the 
 
 ### Updates
 
-Stop and back up the project. Update the matching Compose files and [pull the image](ci-cd.md#deploy-manually). For the full project, recreate ALAS with the updated Compose configuration. The ALAS source and profiles remain in their volume. Verify login, device access and streaming. To roll back, restore the previous image, Compose files and matching data snapshot.
+Back up the stopped project, update its Compose file and [pull the images](ci-cd.md#deploy-manually). Recreate both the gateway and ALAS for a full deployment. Check login, device access, profiles and streaming. To roll back, restore the previous images, Compose file and matching volume snapshots.
 
 ## Troubleshooting
 
@@ -152,7 +157,7 @@ Stop and back up the project. Update the matching Compose files and [pull the im
 | Cannot open port 5000 remotely | Use SSH or the HTTPS proxy for the loopback listener |
 | Redirected back to login | Check the URL against `PUBLIC_BASE_URL`, forwarded Host and scheme, and trusted proxy IP |
 | Page works but streaming disconnects | Check WebSocket upgrade headers, idle timeout and device authorization |
-| Full startup takes a long time | Check `docker compose -f compose.full.yaml logs --tail 80 alas redroid` for clone, kernel or Android startup issues |
+| Full startup takes a long time | Check `docker compose -f compose.full.yaml logs --tail 80 alas redroid`, image pulls, available memory, Binder and PSI |
 | Switching projects looks like a fresh install | Check project name, volumes and `WEB_SCRCPY_DATA_HOST` before removing anything |
 
 ## Development

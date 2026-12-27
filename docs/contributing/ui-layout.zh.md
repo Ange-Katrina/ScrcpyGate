@@ -68,10 +68,7 @@
 - 管理后台语言选择器由外层胶囊统一绘制边框，内部原生选择框透明无边框并使用自定义箭头，同时保留键盘和读屏语义。
 - 中等宽度的设备详情将名称与操作按钮分成两行；地域国家字段与 CIDR 例外网段在桌面端使用相同的紧凑宽度，手机端恢复全宽。
 
-## 投屏画质胶囊回归
+## 投屏画面回归
 
-安装项目依赖、Python Playwright、支持 H.264/MediaSource 的 Chromium 与提供
-libx264 的 ffmpeg，在源码目录执行 `python -m tools.check_video_capsule`。
-可用 `SG_QA_CHROMIUM` 指定 Chromium 路径。测试在临时回环服务上验证真实登录、
-投屏工作台、视频 WebSocket、H.264 解码与 MSE 回退；Android 数据源及 WebRTC
-信令／统计使用模拟数据，不验证 ICE 或 UDP。
+在源码目录运行 `node --test tools/check_video_startup.js tools/check_rtc_viewer.js`。
+这些浏览器侧检查覆盖 MSE 启动、H.264 能力判断和 WebRTC 回退。

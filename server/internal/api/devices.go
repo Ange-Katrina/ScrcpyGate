@@ -39,7 +39,7 @@ func (s *Server) broadcastDevice(id string, data M, kind string) {
 	h.mu.Lock()
 	pages := []*page{}
 	for p, active := range h.pages {
-		if active && !p.logStream && p.device == "" {
+		if active && !p.webUI && p.device == "" {
 			pages = append(pages, p)
 		}
 	}

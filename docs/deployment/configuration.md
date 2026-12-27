@@ -4,7 +4,7 @@
 
 ## Start without configuration files
 
-Local deployments need no `.env` file. For a public HTTPS proxy create `.env` next to `compose.yaml` and set the actual browser URL.
+Local deployments need no `.env` file. For a public HTTPS proxy, create `.env` beside the selected Compose file and set your own URL.
 
 ```dotenv
 PUBLIC_BASE_URL=https://gate.example.com
@@ -21,7 +21,10 @@ Apply changes with `docker compose up -d --wait scrcpygate` or `docker compose -
 | `TRUSTED_PROXY_IPS` | With a public URL, trust only the host end of the Docker bridge | For another proxy, enter the actual source IP seen by the gateway. Separate multiple IPs with commas |
 | `WEB_SCRCPY_DATA_HOST` | Project-specific `data` volume | Use an absolute writable directory when migrating |
 | `SCRCPYGATE_IMAGE` | `ghcr.io/neanc/scrcpygate:latest` | Select a [versioned or local image](ci-cd.md#deploy-manually) matching the project files |
-| `SCRCPYGATE_WS_ONLY` | `true` | Set to `false` when adding [direct WebRTC over UDP](../../rtc/README.md) |
+| `ALAS_IMAGE` | `ghcr.io/neanc/scrcpygate:alas` | Override the full stack’s amd64 ALAS image |
+| `SCRCPYGATE_WS_ONLY` | `false` | Force WebSocket video with `true`. Remove the UDP mapping too if unused |
+| `SG_RTC_UDP_PORT` | `5001` | Change the shared host and container [WebRTC](../../rtc/README.md) UDP port |
+| `SG_RTC_PUBLIC_HOST` | Host from `PUBLIC_BASE_URL` if suitable | Use a separate IPv4 address or DNS name for UDP |
 | `ADB_SERVER_SOCKET` | The gateway's own ADB service | Reuse a reachable, protected ADB server |
 | `ALAS_ALLOWED_HOSTS` / `ALAS_ALLOWED_CIDRS` | Local and selected private networks | Restrict or authorize specific ALAS destinations |
 
@@ -33,14 +36,15 @@ A proxy on the same Docker network can target `http://scrcpygate:5000` directly.
 - **ALAS management** controls the optional service, WebUI password, workbench entry and user bindings. Standalone installations start with ALAS disabled. See [full project setup](guide.md#first-boot-of-the-full-project) for automatic initialization.
 - **Security** manages sign-in, sessions and access logging. Audit events cover authentication, permissions, devices, control ownership and admin actions. Routine access logging defaults to off. Expand the overview, advanced filters or statistics when needed. Existing preferences are preserved.
 - **Quality & transfer** manages device and global settings. Device overrides take precedence over global settings, then environment variables, legacy YAML and built-in defaults. Choose **Inherit** to clear an override.
+- **[Notifications](notifications.md)** offers all 18 OnePush providers. Use the channel-specific fields and test with a designated recipient.
 
 ## Automatic bitrate feedback
 
 The Auto preset shares one encoder per device. `SG_AUTO_UPLINK_MBPS` defaults to 10 Mbps with 20% reserved. All viewers count toward the budget. The default `SG_AUTO_RATE_POLICY=shared` lets sustained high delay or loss reduce the shared target. `controller_first` prioritizes a uniquely matched controller's feedback and falls back to shared behavior when unavailable. Both policies respect queue congestion and measured output. Changes apply when the device starts its next stream. Set `shared` to restore default behavior.
 
-## Existing configuration and secrets
+## Legacy runtime YAML and secrets
 
-To reuse runtime YAML, mount it read-only and point `SCRCPYGATE_CONFIG_FILE` to its container path. The limit is 64 KiB. Supported groups are `encoder`, `adb`, `transport`, `logs`, `sessions` and `login`. See the [runtime catalog](../../server/internal/config/runtime.json) for keys. No YAML is mounted by default. Keep secrets and deployment ports outside runtime settings.
+Gateway deployment values belong in `.env`. Browser-managed runtime settings are stored in SQLite. Existing runtime YAML can be mounted read-only and imported as a compatibility source by setting `SCRCPYGATE_CONFIG_FILE` to its container path. The limit is 64 KiB. Supported groups are `encoder`, `adb`, `transport`, `logs`, `sessions` and `login`. See the [runtime catalog](../../server/internal/config/runtime.json) for keys. New deployments do not need YAML. Keep secrets and deployment ports outside runtime settings.
 
 Set the `admin` password on the login page before publishing the gateway. For unattended deployments, an explicitly supplied `INITIAL_ADMIN_PASSWORD_FILE` still works on an empty database. The gateway never writes a plaintext password file.
 
@@ -58,15 +62,10 @@ The last viewer leaving normally starts a 30-second cleanup timer. Network loss 
 
 On upgrade, existing unattended stream delays are converted from minutes to seconds for both timers. A previous zero preserves the runtime grace setting for normal departures and initializes the network delay to 5 seconds. Both new inactivity timers start disabled on upgrades. Existing visibility and focus durations are retained and now include the warning. Reload workbench tabs after upgrading.
 
-## Stopping ALAS on account expiry
+## ALAS instance guard
 
-The account expiry policy defaults to off. When enabled, an expired or disabled account's running ALAS config is
-stopped automatically only if no other active account is assigned and allowed to run it. A regular co-runner also
-needs view access to the enabled bound device. The guard does not stop anything if it cannot check the permissions.
+The gateway enables recovery when it observes an instance running. The proxied native WebUI reports scheduler changes directly. For a task started outside the gateway, refresh the directory to detect it. The background check polls enabled instances every 30 seconds. Stopping a task in the gateway clears its active guard. An explicit opt-out in the config directory survives restarts.
 
-Automatic restart checks default to off. Set `ALAS_HEALTH_CHECK_ENABLED=true` only to let the gateway restart stopped or failed configurations. Each user can opt into the separate exit check.
+Recovery requires a confirmed failure and valid run permissions. Idle, authentication errors, disconnections and unknown status never trigger recovery. After the first attempt the next two attempts must wait at least 30 seconds and 2 minutes respectively. After three attempts the administrator must re-enable recovery. Failed requests are audited and an administrator is notified.
 
-Access revocation, control lock cleanup and the expiry audit do not wait for ALAS. Automatic
-stops are best effort in a bounded background queue. A slow or unavailable ALAS service can delay the stop,
-and the worker rechecks the current account and shared permissions just before sending it. This does not
-modify the permissions for manual ALAS controls.
+Account expiry revokes access and leaves ALAS running. The optional check after sign-out shares the same retry limit.

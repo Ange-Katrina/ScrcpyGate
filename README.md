@@ -41,21 +41,20 @@ In **Devices → Add device**, enter an ADB address. A bare IP uses port `5555`.
 
 ### Gateway, ALAS and ReDroid
 
-Use [compose.full.yaml](compose.full.yaml) on an x86_64 Linux host with BinderFS and PSI. Only ReDroid runs privileged. The first boot downloads [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) from GitHub and runs it with [NEANC's Pixi Docker image](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker).
+Choose [compose.full.yaml](compose.full.yaml) on a Linux x86_64 host with BinderFS and PSI. Only ReDroid runs privileged. The companion image `ghcr.io/neanc/scrcpygate:alas` includes [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) and [NEANC’s Pixi environment](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker). Startup requires no Git checkout.
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/master/compose.yaml
 curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/master/compose.full.yaml
 docker compose -f compose.full.yaml up -d --wait
 ```
 
-When you create the first administrator, the gateway connects to ALAS on the private network and binds the `ReDroid` device and default `alas` profile to `admin`. No game is installed or started. The two projects use separate data volumes and the same default host port.
+When you create the first administrator, the gateway connects to ALAS on the private network and binds the `ReDroid 01` device and default `alas` profile to `admin`. No game is installed or started. The two projects use separate data volumes and the same default host port.
 
 ### Sign in and share access
 
 **Before exposing the gateway**, open [the login page](http://127.0.0.1:5000/login) locally or through an [SSH tunnel](docs/deployment/guide.md#quick-start). Choose and confirm a password for `admin` (at least 12 characters by default). You will enter the workbench immediately. Existing accounts keep their passwords.
 
-For external access, proxy HTTPS and WebSockets to `127.0.0.1:5000`. Set `PUBLIC_BASE_URL=https://gate.example.com` in `.env` using your own URL and recreate the gateway. Keep ADB, ALAS and UDP ports private. [See the Nginx example](docs/deployment/guide.md#security-model).
+Proxy HTTPS and WebSockets to `127.0.0.1:5000`. Set `PUBLIC_BASE_URL=https://gate.example.com` in `.env` with your domain and recreate the gateway. Keep ADB and ALAS private. Both files publish UDP 5001 for WebRTC. If direct UDP is unavailable, streaming continues over WebSocket. [Nginx example](docs/deployment/guide.md#security-model)
 
 ## Screenshots
 
@@ -68,13 +67,13 @@ For external access, proxy HTTPS and WebSockets to `127.0.0.1:5000`. Set `PUBLIC
 - **Watch together and take turns.** Grant view and control permissions separately for each device and set account expiry dates. Other viewers stay connected while one person interacts.
 - **Find the device that needs attention.** Check live screens and connection status in the grid, then open a single view to take control.
 - **Match quality to your connection.** Pick a preset and a fullscreen preference. A still screen can stream well below the configured frame rate cap.
-- **Follow automation tasks.** Connect [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) to check status, start or stop a task, edit its settings and read live logs in the workbench.
+- **Manage automation.** Check status, start or stop an assigned [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) instance and edit its settings. Administrators can open the native WebUI for logs and advanced controls.
 
 ## Connect ALAS
 
 The full deployment is already connected. For a standalone gateway, enable ALAS in **ALAS management → Connection settings**. Enter a WebUI address reachable from the gateway, such as `http://192.168.1.20:22267`, and the WebUI password if configured. Test the connection and save.
 
-Check the config directory. Match admin devices by ADB address or select a user, device and config in **Users & ownership**. The workbench uses the gateway's native WebSocket connection to ALAS. Only ScrcpyGate needs a public reverse proxy.
+Under **Config directory**, match administrator devices by ADB address or assign a user, device and profile manually. The gateway talks to ALAS over its native WebSocket. Regular users only see authorized profiles. **Native WebUI** opens the complete ALAS site for administrators through the gateway.
 
 When upgrading, keep your data volumes and bindings. Stop the old launcher and start the built-in ALAS WebUI. Its password is independent of the retired API token.
 
@@ -86,6 +85,7 @@ When upgrading, keep your data volumes and bindings. Stop the old launcher and s
 flowchart LR
     B["Browser"] <-->|HTTPS / WSS| P["Reverse proxy"]
     P <-->|HTTP / WS| S["ScrcpyGate · 5000"]
+    B <-.->|WebRTC · UDP 5001| S
     S <-->|ADB| D["ReDroid or your device"]
     S -.->|Native WebSocket| A["Optional ALAS"]
     A -.->|On demand| D
@@ -117,7 +117,7 @@ a uniquely bound, probe-capable controller's feedback takes precedence over
 spectators' network reports. All viewers still count toward the budget and
 server queue/drop checks. See [configuration and rollback](docs/deployment/configuration.md#automatic-bitrate-feedback).
 Select a fixed network preset or follow the quality target to disable automatic
-bitrate on the next stream. Go raw streams and Python WebRTC keep keyframe requests enabled.
+bitrate on the next stream. Go raw streams and Go WebRTC keep keyframe requests enabled.
 
 ## Docs
 
@@ -130,10 +130,10 @@ bitrate on the next stream. Go raw streams and Python WebRTC keep keyframe reque
 | Contribute | [Local development](docs/deployment/guide.md#development) · [Contributing](CONTRIBUTING.md) · [CI and releases](docs/deployment/ci-cd.md) |
 
 > [!IMPORTANT]
-> **Upgrading to 3.0.0** — Compose now pulls a prebuilt Go gateway. Update the Compose files together and keep both files for the full deployment. Stop the project and back up every volume, `.env` and external keys before upgrading. Test migration from an older bind mount on a copy.
+> **Upgrading to 3.0.0** — Keep the same project name and update the single Compose file for your deployment. Stop the project and back up all volumes, `.env` and external keys. Test any [bind mount migration](server/PREVIEW.md) on a copy.
 
 ## Support and credits
 
 When contacting the [maintainer](https://github.com/NEANC), include the image version and reproduction steps. Remove device addresses, account details and secrets first. Report vulnerabilities privately through the [security policy](SECURITY.md).
 
-Built with [scrcpy](https://github.com/Genymobile/scrcpy), [FastAPI](https://github.com/fastapi/fastapi) and [Lucide](https://lucide.dev/). ScrcpyGate is licensed under [Apache 2.0](LICENSE). See [third-party notices](THIRD_PARTY.md) for bundled components.
+Built with [scrcpy](https://github.com/Genymobile/scrcpy) and [Lucide](https://lucide.dev/). ScrcpyGate is licensed under [Apache 2.0](LICENSE). See [third-party notices](THIRD_PARTY.md) for bundled components.

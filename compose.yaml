@@ -8,6 +8,7 @@ services:
     security_opt: [no-new-privileges:true]
     ports:
       - "${WEB_SCRCPY_BIND:-127.0.0.1}:${WEB_SCRCPY_PORT:-5000}:5000"
+      - "${SG_RTC_UDP_PORT:-5001}:${SG_RTC_UDP_PORT:-5001}/udp"
     env_file:
       - path: .env
         required: false
@@ -15,7 +16,8 @@ services:
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
       WEB_SCRCPY_INTERNAL_PORT: "5000"
       SCRCPYGATE_COMPOSE_DEFAULTS: "true"
-      SCRCPYGATE_WS_ONLY: ${SCRCPYGATE_WS_ONLY:-true}
+      SG_RTC_UDP_PORT: ${SG_RTC_UDP_PORT:-5001}
+      SCRCPYGATE_WS_ONLY: ${SCRCPYGATE_WS_ONLY:-false}
     volumes:
       - ${WEB_SCRCPY_DATA_HOST:-data}:/app/data
 

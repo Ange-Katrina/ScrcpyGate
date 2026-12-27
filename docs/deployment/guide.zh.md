@@ -4,7 +4,7 @@
 
 ## 快速开始
 
-安装 Docker Engine 和 Compose 插件 2.24+，在存放 Compose 文件的目录操作。默认只监听宿主机 `127.0.0.1:5000`。远程部署时，在自己的电脑上保持下列 SSH 连接，再打开 [本机登录页](http://127.0.0.1:5000)。已完成初始化并配置 HTTPS 的站点可直接访问该域名。
+安装 Docker Engine 和 Compose 插件 2.24+，在所选 Compose 文件的目录操作。HTTP 默认监听宿主机 `127.0.0.1:5000`，两套部署都映射 UDP 5001 用于 WebRTC。远程初始化时，在自己的电脑上保持下列 SSH 连接，再打开 [本机登录页](http://127.0.0.1:5000)。已配置 HTTPS 的站点直接使用域名。
 
 ```sh
 ssh -N -L 5000:127.0.0.1:5000 user@server
@@ -12,12 +12,12 @@ ssh -N -L 5000:127.0.0.1:5000 user@server
 
 ### Docker Compose
 
-按[快速开始](../../README.zh.md#快速开始)下载 `compose.yaml`。整套版还需将 `compose.full.yaml` 放在同一目录。网关默认从 `ghcr.io/neanc/scrcpygate:latest` 拉取，支持 Linux amd64 和 arm64。
+按 [快速开始](../../README.zh.md#快速开始) 只下载所需的一个文件。网关镜像 `ghcr.io/neanc/scrcpygate:latest` 支持 Linux amd64 和 arm64。整套版需要 x86_64 主机。
 
 | 目标 | 启动命令 | 首次配置 |
 | --- | --- | --- |
 | 已有手机或模拟器 | `docker compose up -d --wait` | 添加设备，需要时启用 ALAS |
-| 同时创建模拟器和 ALAS | `docker compose -f compose.full.yaml up -d --wait` | 自动建立 `admin → ReDroid → alas` 关联 |
+| 同时创建模拟器和 ALAS | `docker compose -f compose.full.yaml up -d --wait` | 自动建立 `admin → ReDroid 01 → alas` 关联 |
 
 只执行一行。独立版使用项目 `scrcpygate`，整套版使用 `scrcpygate-full`，文件不能叠加。下文命令和后台解封提示以独立版为例，整套版在 `docker compose` 后始终加 `-f compose.full.yaml`，包括重置密码、查看日志和备份前停服。
 
@@ -38,10 +38,10 @@ unset password
 
 ### 整套版的首次启动
 
-- 使用支持 BinderFS 和 PSI 的 Linux x86_64 主机。只有 ReDroid 使用 `privileged`。先确认主机允许特权 Android 容器，避免让多个实例争用同一组旧式 Binder 设备。
-- 首次创建管理员时，网关将 ReDroid 和默认配置 `alas` 绑定到 `admin`，通过内部网络访问 `http://alas:22267`。已有管理员时保留设置与绑定。ALAS 默认不设密码，也不向宿主机发布端口。仅允许可信服务加入该网络。
-- [NEANC 的 ALAS Docker 环境](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker) 使用 `ghcr.io/neanc/alas-pixi-alpine:latest`。空卷会克隆 [AzurLaneAutoScript](https://github.com/LmeSzinc/AzurLaneAutoScript)，从模板生成 `config/alas.json`，设备为 `redroid:5555`。首次启动需能访问镜像仓库及 GitHub。ALAS 首次下载预留 30 分钟，接口就绪后即可使用。以后使用卷内源码和配置。
-- 三项服务健康后，在工作台打开 ReDroid 即可投屏。ALAS 默认空闲。请自行安装游戏、登录并选择要运行的任务。
+- 使用支持 BinderFS 和 PSI 的 Linux x86_64 主机。只有 ReDroid 使用 `privileged`。先确认主机允许特权 Android 容器，避免让多个实例争用同一组旧式 Binder 设备。若 Android 报错无法打开 Binder 驱动，检查 ReDroid 容器内的 Binder 设备权限，或使用支持 BinderFS 的主机。
+- 首次创建管理员时，网关将 `ReDroid 01` 和默认配置 `alas` 绑定到 `admin`，通过内部网络访问 `http://alas:22267`。已有管理员时保留设置与绑定。ALAS 默认不设密码，也不向宿主机发布端口。仅允许可信服务加入该网络。
+- `ghcr.io/neanc/scrcpygate:alas` 已包含 [AzurLaneAutoScript](https://github.com/LmeSzinc/AzurLaneAutoScript) 和 [NEANC 的 Pixi 环境](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker)。镜像拉取完成后可离线启动。空的 `alas` 卷会生成 `config/alas.json`，设备为 `redroid:5555`。新安装默认关闭 ALAS 内置更新。
+- 三项服务健康后，在工作台打开 `ReDroid 01` 即可投屏。ALAS 默认空闲。请自行安装游戏、登录并选择要运行的任务。
 
 ## 连接设备
 
@@ -86,15 +86,19 @@ docker compose exec scrcpygate adb devices -l
 
 ![ALAS 连接设置，示例为整套版的内部 WebUI 地址](../assets/screenshots/zh-CN-alas.png)
 
-### 查看和修改
+### 配置编辑与原生 WebUI
 
-工作台或配置目录打开「配置与日志」，选择任务。运行中只读，停止后一次保存一项。保存后网关重新读取配置。遇到版本冲突或断线时先刷新核对，再决定是否重试。日志断线后自动重连。普通用户只能访问授权配置，实例级设置仅管理员可用。日志可能包含设备地址等信息，只给可信用户授权。
+在工作台选择已授权配置，运行时只读，停止后可逐项修改。网关保存后会重新读取配置。遇到版本冲突或断线时先刷新核对，再决定是否重试。实例级设置仅管理员可用。
+
+管理员从「ALAS 管理 → 原生 WebUI」打开完整 ALAS，可访问全部实例和原生日志。该页面在隔离的浏览器环境内加载，退出登录后连接会被撤销。请让 ALAS 使用本地静态资源（`CDN: false`）。网关已移除单独的实时日志订阅。
+
+在「ALAS 管理 → 隐藏菜单」选择一个配置读取菜单，按名称或标识搜索，勾选要隐藏的项目并保存。规则按菜单标识对所有配置生效。「普通用户」列同时限制工作台的任务读取和编辑。「—」表示该项本就不向普通用户开放。「原生 WebUI」列只隐藏管理员通过网关打开的页面入口，刷新页面后生效，管理员权限保持不变。要撤销自定义隐藏规则，点击「恢复默认」再保存。
 
 网关通过 `/?app=index&session=NEW` 连接原生 PyWebIO。浏览器只连接 ScrcpyGate。连接失败时检查 WebUI 监听地址、网络、`ALAS_ALLOWED_HOSTS` 和 `ALAS_ALLOWED_CIDRS`。网页可达但目录加载失败时，检查 WebSocket 升级、密码和 ALAS 版本。上游界面协议变更可能需要更新网关。
 
 ### 从旧版升级
 
-停服备份，保留数据库、密钥、ALAS 配置和设备授权。停用旧启动器，移除旧模块的挂载和启动参数。使用新的两份 Compose 文件重建整套版，或在独立版启动原生 WebUI 并重新检查连接。旧 API 令牌不会转换成密码。新版本不再挂载 `link` 卷，回退期内保留旧卷。不要执行 `docker compose down -v`。
+先停服备份数据库、密钥、配置和设备授权。保留原项目名与 `alas` 卷，使用一份新的 `compose.full.yaml` 重建。原卷挂载到 `/data`，继续使用已有配置及 `config/deploy.yaml`，运行镜像内的 ALAS，忽略卷内旧源码。请核对旧配置的自动更新选项。停用旧启动器并移除旧模块挂载。独立版需启动原生 WebUI 并检查密码，旧 API 令牌不能代替密码。回退期内保留旧 `link` 卷，避免执行 `docker compose down -v`。
 ## 安全与反向代理
 
 在根目录 `.env` 写入唯一必需的公网设置，替换为浏览器实际使用的 HTTPS 地址，带上非标准端口。
@@ -120,7 +124,7 @@ location / {
 
 执行 `docker compose up -d --wait scrcpygate` 使配置生效，检查 Nginx 配置并重载。通过域名重新登录，验证投屏和控制。HTTPS 会启用 Secure Cookie。本机反代默认只信任 Docker 网桥的宿主端。其他机器或容器反代见 [可选配置](configuration.zh.md)。
 
-只向外开放反向代理。保持 ADB 和 ALAS 私有。默认视频和控制均可通过 WebSocket 传输。需要另配 UDP 直连时再读 [WebRTC 说明](../../rtc/README.md)。
+保持 ADB 和 ALAS 私有。只有 HTTPS 反代也能通过 WebSocket 投屏。要启用 [WebRTC 直连](../../rtc/README.md)，请允许设备和浏览器访问 UDP 5001。若反代域名只接收 HTTP，可单独填写 `SG_RTC_PUBLIC_HOST` 指向媒体入口，也可使用自动回退。
 
 ## 日常维护
 
@@ -131,7 +135,7 @@ location / {
 | 卷 | 内容 |
 | --- | --- |
 | `data` | 数据库、加密密钥、ADB 身份和历史 |
-| `alas` | 整套版的 ALAS 源码、环境及用户配置 |
+| `alas` | `/data` 中的 ALAS 配置、WebUI 设置、日志和截图 |
 | `redroid` | 整套版的 Android 用户数据 |
 
 另存 `.env`、外部密钥和自定义挂载目录。备份含敏感数据，限制访问。恢复时使用同一快照的所有卷并保留文件权限，再启动同一项目。
@@ -140,7 +144,7 @@ location / {
 
 ### 更新版本
 
-先停服备份，再更新对应的 Compose 文件。按[手动部署](ci-cd.zh.md#手动部署)拉取镜像，整套版同时重建 ALAS 容器。卷内 ALAS 源码和配置保留。检查登录、设备和投屏。回退时恢复原镜像、Compose 文件和升级前的数据快照。
+先停服备份，再更新所用的单份 Compose 文件。按 [手动部署](ci-cd.zh.md#手动部署) 拉取镜像，整套版同时重建网关和 ALAS 容器。检查登录、设备、配置和投屏。回退时恢复原镜像、Compose 文件和升级前的数据快照。
 
 ## 常见问题
 
@@ -149,7 +153,7 @@ location / {
 | 外部电脑无法打开 5000 | 默认是回环绑定，使用 SSH 隧道或 HTTPS 反代 |
 | 登录后又回到登录页 | 检查浏览器地址是否与 `PUBLIC_BASE_URL` 一致，检查代理的 Host、协议和可信来源 |
 | 网页正常，投屏断开 | 检查 WebSocket 升级头、代理空闲超时及设备授权 |
-| 整套启动长时间等待 | 运行 `docker compose -f compose.full.yaml logs --tail 80 alas redroid`，检查源码下载、内核和 Android 启动情况 |
+| 整套启动长时间等待 | 用 `docker compose -f compose.full.yaml logs --tail 80 alas redroid` 检查镜像拉取、内存、Binder 和 PSI |
 | 切换入口后像新安装 | 核对项目名称、卷和 `WEB_SCRCPY_DATA_HOST`，不要删除旧卷 |
 
 ## 本地开发

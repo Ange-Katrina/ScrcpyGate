@@ -35,7 +35,7 @@ const pushField = "Alas_Error_OnePushConfig"
 
 // pushBlock reads only the remote field needed for recipient substitution.
 func pushBlock(ctx context.Context, c alas.Client, name string) (string, string, bool) {
-	p, e := c.Fields(ctx, name, "Alas", true)
+	p, e := c.Fields(ctx, name, "Alas", alas.TaskAccess{Admin: true})
 	raw, ok := p.Value(pushField).(string)
 	return strings.TrimSpace(raw), p.Revision, e == nil && ok
 }
@@ -212,7 +212,7 @@ func (s *Server) syncTemplate(ctx context.Context, user, name string, remove boo
 		n, u, q, err := snapshot()
 		return e == nil && current.activeClient() == c && err == nil && n == count && u == owner && q == qq && s.templateSource() == source
 	}
-	if _, err := c.Edit(ctx, name, "Alas", true, revision, pushField, rendered, permit); err != nil {
+	if _, err := c.Edit(ctx, name, "Alas", alas.TaskAccess{Admin: true}, revision, pushField, rendered, permit); err != nil {
 		return failed("write_rejected")
 	}
 	digest, status := storage.Digest(rendered), "applied"

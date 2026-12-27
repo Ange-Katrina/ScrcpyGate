@@ -880,7 +880,7 @@ html, body { margin:0; height:100%; }
       .role-chip.admin { color:var(--btn-view); background:var(--btn-view-bg); }
       .role-chip.user { color:var(--admin-muted); background:var(--admin-field); }
       .status-chip.normal { color:var(--admin-success); background:var(--admin-success-soft); }
-      /* 账户到期策略：提醒提前天数 + 到期自动停止 ALAS */
+      /* 账户到期提醒设置 */
       .account-policy-grid { display:grid; grid-template-columns:minmax(160px,200px) minmax(260px,1fr) auto; gap:12px 18px; padding:14px; align-items:end; }
       .policy-field { display:grid; grid-template-rows:28px minmax(40px,auto); gap:4px; min-width:0; }
       .policy-heading { display:flex; align-items:center; gap:4px; min-width:0; }

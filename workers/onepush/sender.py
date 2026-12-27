@@ -5,6 +5,8 @@ import ipaddress
 import json
 import os
 import socket
+import smtplib
+import ssl
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
@@ -35,22 +37,64 @@ def _resolved_target(url: str) -> str:
         raise ValueError("notification_target_unavailable") from exc
 
 
+class _PinnedSMTP(smtplib.SMTP):
+    """Connect SMTP only to an address approved before the socket opens."""
+
+    def _get_socket(self, host, port, timeout):
+        """Open the SMTP socket to the address validated for this host."""
+        address = _resolved_target(f"https://{host}:{port}")
+        return socket.create_connection((address, port), timeout)
+
+
+    def starttls(self, **kwargs):
+        """Verify the server certificate before OnePush submits the SMTP password."""
+        return super().starttls(context=ssl.create_default_context())
+
+
+class _PinnedSMTPSSL(smtplib.SMTP_SSL):
+    """Pin SMTP over TLS while retaining certificate hostname verification."""
+
+    def _get_socket(self, host, port, timeout):
+        """Open a pinned SMTP socket and verify TLS against the configured hostname."""
+        address = _resolved_target(f"https://{host}:{port}")
+        sock = socket.create_connection((address, port), timeout)
+        return ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+
+
 def send(config: dict, variables: dict[str, str]) -> None:
     """Perform a single delivery using a template already rendered by the caller."""
-    if config["provider"] not in {"custom", "gocqhttp"}:
+    from onepush import all_providers
+    if config["provider"] not in all_providers():
         raise ValueError("unsupported_provider")
     import requests
     from onepush import get_notifier
 
-    url = config["url"].rstrip("/") if config["provider"] == "gocqhttp" else config["url"]
+    url = config.get("url", "")
+    if config["provider"] == "gocqhttp":
+        url = url.rstrip("/")
     notifier = get_notifier(config["provider"])
+    params = dict(config.get("params") or {})
+    if config["provider"] == "smtp":
+        if bool(params.get("ssl")) == bool(params.get("starttls")):
+            raise ValueError("select_one_smtp_tls_mode")
+        params["From"] = params.pop("fromaddr", None)
+        params["To"] = params.pop("to", None)
+        params["port"] = int(params.get("port") or (465 if params.get("ssl") else 587))
+        # The worker handles exactly one delivery and exits.
+        smtplib.SMTP = _PinnedSMTP
+        smtplib.SMTP_SSL = _PinnedSMTPSSL
+    elif config["provider"] == "lark":
+        # OnePush 1.10 lists these as optional but requires both keyword arguments.
+        params.setdefault("keyword", "")
+        params.setdefault("sign", "")
 
     def bounded_request(method, target, _proxies=None, **kwargs):
         """Enforce the chosen endpoint, time limit and response size."""
-        if target != (url + "/send_msg" if config["provider"] == "gocqhttp" else url):
+        if config["provider"] in {"custom", "gocqhttp"} and target != (url + "/send_msg" if config["provider"] == "gocqhttp" else url):
             raise ValueError("notification_target_changed")
         address = _resolved_target(target)
-        headers = dict(config.get("headers") or {})
+        headers = dict(kwargs.get("headers") or {})
+        headers.update(config.get("headers") or {})
         body = None
         if "params" in kwargs:
             query = urlencode({key: value for key, value in kwargs["params"].items() if value is not None})
@@ -58,6 +102,9 @@ def send(config: dict, variables: dict[str, str]) -> None:
         elif "json" in kwargs:
             body = json.dumps(kwargs["json"], ensure_ascii=False).encode("utf-8")
             headers["Content-Type"] = "application/json"
+        elif "data" in kwargs:
+            body = urlencode({key: value for key, value in kwargs["data"].items() if value is not None}, doseq=True).encode("utf-8")
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
         else:
             raise ValueError("notification_request_unsupported")
         request = Request(target, data=body, headers=headers, method=method.upper())
@@ -84,15 +131,22 @@ def send(config: dict, variables: dict[str, str]) -> None:
     notifier.request = bounded_request
     if config["provider"] == "gocqhttp":
         response = notifier.notify(
-            endpoint=url, token=config.get("token"), user_id=int(variables["qq"]),
+            endpoint=url, token=config.get("token"), user_id=int(params.get("user_id") or variables["qq"]),
             message_type="private", title=variables["title"], content=variables["message"],
         )
-    else:
+    elif config["provider"] == "custom":
         response = notifier.notify(
             url=url, method=config.get("method", "POST"), datatype="json",
             data=config["template"],
         )
-    if response is None:
+    else:
+        for key, value in params.items():
+            if isinstance(value, str):
+                for name, replacement in variables.items():
+                    value = value.replace("{" + name + "}", replacement)
+                params[key] = value
+        response = notifier.notify(title=variables["title"], content=variables["message"], **params)
+    if response is None or (config["provider"] == "smtp" and response):
         raise RuntimeError("notification_no_response")
     if config["provider"] == "gocqhttp":
         try:

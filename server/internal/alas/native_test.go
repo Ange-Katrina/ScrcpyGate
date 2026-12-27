@@ -37,7 +37,7 @@ func TestLiveNative(t *testing.T) {
 	}
 	const key = "Alas_Optimization_ScreenshotInterval"
 	read := func(n string) Page {
-		p, e := c.Fields(ctx, n, "Alas", true)
+		p, e := c.Fields(ctx, n, "Alas", TaskAccess{Admin: true})
 		if e != nil {
 			t.Fatal(n, e)
 		}
@@ -47,17 +47,17 @@ func TestLiveNative(t *testing.T) {
 	if alpha.Value(key) != 0.3 || beta.Value(key) != 0.3 {
 		t.Fatal("unexpected test configuration")
 	}
-	if _, e = c.Edit(ctx, "alpha", "Alas", true, alpha.Revision, key, 0.25, nil); e != nil {
+	if _, e = c.Edit(ctx, "alpha", "Alas", TaskAccess{Admin: true}, alpha.Revision, key, 0.25, nil); e != nil {
 		t.Fatal(e)
 	}
 	changed := read("alpha")
 	if changed.Value(key) != 0.25 || read("beta").Value(key) != 0.3 {
 		t.Fatal("wrong target")
 	}
-	if _, e = c.Edit(ctx, "alpha", "Alas", true, alpha.Revision, key, 0.23, nil); !errors.Is(e, ErrConflict) {
+	if _, e = c.Edit(ctx, "alpha", "Alas", TaskAccess{Admin: true}, alpha.Revision, key, 0.23, nil); !errors.Is(e, ErrConflict) {
 		t.Fatal("stale write", e)
 	}
-	if _, e = c.Edit(ctx, "alpha", "Alas", true, changed.Revision, key, 0.3, nil); e != nil {
+	if _, e = c.Edit(ctx, "alpha", "Alas", TaskAccess{Admin: true}, changed.Revision, key, 0.3, nil); e != nil {
 		t.Fatal(e)
 	}
 	if read("alpha").Value(key) != 0.3 {
@@ -92,26 +92,16 @@ func TestLiveNative(t *testing.T) {
 	if peer.state == "running" {
 		t.Fatal("wrong process")
 	}
-	// A cold process reaches ADB after the first scheduler refresh.
-	second.logs = ""
-	for !strings.Contains(second.logs, "65532") {
-		if _, err := second.next(ctx, ""); err != nil {
-			t.Fatal("live logs", err)
-		}
-	}
 	if e = second.action(ctx, "stop", nil); e != nil || second.state == "running" {
 		t.Fatal("stop", e)
 	}
-	if !strings.Contains(second.logs, "65532") || strings.Contains(second.logs, "65533") || strings.Contains(second.logs, "<span") {
-		t.Fatal("expected only text logs for alpha", len(second.logs))
-	}
-	t.Log("password, catalog, readback, stale revision, reconnect, start, isolation, live logs, stop passed")
+	t.Log("password, catalog, readback, stale revision, reconnect, start, isolation, stop passed")
 }
 
 // TestPrivateFields keeps instance credentials and dangerous paths out of user forms.
 func TestPrivateFields(t *testing.T) {
 	s := session{pins: map[string]string{"Alas_Error_OnePushConfig": "pw", "Main_Scheduler_Enable": "run", "GameManager_GameManager_Account": "x"}, tasks: []Task{{"Alas", "Settings"}, {"Main", "Main"}, {"GameManager", "Tool"}}}
-	if got := s.available(false); len(got) != 1 || got[0].ID != "Main" {
+	if got := s.available(TaskAccess{}); len(got) != 1 || got[0].ID != "Main" {
 		t.Fatalf("unexpected tasks %v", got)
 	}
 	p := Page{Revision: "abc", Fields: []Field{{Name: "switch", Type: "checkbox"}, {Name: "level", Type: "select", Options: []Option{{Value: "one"}}}, {Name: "private", Disabled: true, Type: "text"}}}
@@ -176,5 +166,30 @@ func TestLoginForm(t *testing.T) {
 				t.Fatalf("got %v, want %v", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestWebUIRecoveryEvents follows the selected native instance and ignores task switches and warnings.
+func TestWebUIRecoveryEvents(t *testing.T) {
+	var observed webUIInstance
+	const selectAlpha = `{"command":"run_script","spec":{"code":"localStorage.setItem(key, value)","args":{"key":"aside","value":"alpha"}}}`
+	const running = `{"command":"output","spec":{"type":"buttons","scope":"#pywebio-scope-scheduler_btn","callback_id":"new","buttons":[{"color":"off","value":0}]}}`
+	const idle = `{"command":"output","spec":{"type":"custom_widget","scope":"#pywebio-scope-header_status","data":{"contents":[{"type":"html","content":"<div class='spinner-border text-secondary'>"}]}}}`
+	for _, tc := range []struct {
+		raw, name string
+		active    bool
+	}{
+		{running, "", false}, {selectAlpha, "", false},
+		{strings.Replace(running, "scheduler_btn", "overview-task_Main", 1), "", false},
+		{running, "alpha", true}, {running, "", false},
+		{strings.Replace(idle, "text-secondary", "text-warning", 1), "", false},
+		{idle, "alpha", false}, {idle, "", false},
+		{strings.Replace(selectAlpha, "alpha", "password", 1), "", false},
+		{running, "password", true}, {selectAlpha, "", false}, {idle, "", false},
+	} {
+		name, active := observed.update([]byte(tc.raw))
+		if name != tc.name || active != tc.active {
+			t.Fatalf("%s: got %s %v", tc.raw, name, active)
+		}
 	}
 }

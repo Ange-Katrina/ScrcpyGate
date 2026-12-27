@@ -18,8 +18,7 @@ class ComposeTests(unittest.TestCase):
         if not shutil.which(command[0]):
             self.skipTest("Compose unavailable")
         with tempfile.TemporaryDirectory() as directory:
-            for name in {"compose.yaml", file}:
-                shutil.copyfile(ROOT / name, Path(directory, name))
+            shutil.copyfile(ROOT / file, Path(directory, file))
             host = {key: os.environ[key] for key in ("PATH", "HOME", "SYSTEMROOT", "USERPROFILE") if key in os.environ}
             result = subprocess.run(
                 [*command, "-f", file, "config", "--format", "json"], cwd=directory,
@@ -28,14 +27,16 @@ class ComposeTests(unittest.TestCase):
             return json.loads(result.stdout)
 
     def test_gateway(self):
-        """Only loopback HTTP is published, with no companion on a standalone boot."""
+        """HTTP stays on loopback and the WebRTC UDP listener is published."""
         base = self.render("compose.yaml")
         self.assertEqual(set(base["services"]), {"scrcpygate"})
         gateway = base["services"]["scrcpygate"]
         self.assertNotIn("SCRCPYGATE_FULL", gateway["environment"])
         self.assertEqual(gateway["image"], "ghcr.io/neanc/scrcpygate:latest")
         self.assertNotIn("build", gateway)
-        port, = gateway["ports"]
+        port, media = gateway["ports"]
+        self.assertEqual((media["published"], media["target"], media["protocol"]), ("5001", 5001, "udp"))
+        self.assertEqual(gateway["environment"]["SCRCPYGATE_WS_ONLY"], "false")
         self.assertEqual((port["host_ip"], port["published"], port["target"]), ("127.0.0.1", "5000", 5000))
         self.assertFalse(gateway.get("privileged"))
         self.assertEqual(gateway["cap_drop"], ["ALL"])
@@ -57,7 +58,7 @@ class ComposeTests(unittest.TestCase):
         self.assertNotIn("build", gateway)
         self.assertEqual(gateway["ports"][0]["published"], "15400")
         self.assertNotIn("PYTHONPATH", alas["environment"])
-        self.assertIn(alas["healthcheck"]["start_period"], {"30m", "30m0s"})
+        self.assertIn(alas["healthcheck"]["start_period"], {"1m", "1m0s"})
         self.assertFalse(any(v["type"] == "bind" for svc in services.values() for v in svc["volumes"]))
         self.assertEqual(gateway["environment"]["PUBLIC_BASE_URL"], url)
         self.assertEqual(gateway["environment"]["SCRCPYGATE_FULL"], "true")
@@ -66,10 +67,19 @@ class ComposeTests(unittest.TestCase):
         self.assertEqual(set(gateway["cap_drop"]), {"ALL"})
         self.assertFalse(alas.get("privileged"))
         self.assertFalse(redroid.get("ports") or alas.get("ports"))
-        self.assertEqual(alas["image"], "ghcr.io/neanc/alas-pixi-alpine:latest")
-        self.assertNotIn("--run", str(alas["command"]))
+        self.assertEqual(alas["image"], "ghcr.io/neanc/scrcpygate:alas")
+        self.assertIsNone(alas.get("command"))
         mounts = {v["source"]: v for v in alas["volumes"]}
         self.assertEqual(set(mounts), {"alas"})
-        self.assertNotIn("data", mounts)
+        self.assertEqual(mounts["alas"]["target"], "/data")
         self.assertNotIn("PUBLIC_BASE_URL", alas["environment"])
         self.assertNotEqual(model["name"], self.render("compose.yaml")["name"])
+
+    def test_same_gateway(self):
+        """Both files accept the same port and transport overrides without a sibling YAML file."""
+        env = {"SG_RTC_UDP_PORT": "16500", "SCRCPYGATE_WS_ONLY": "true"}
+        gateway = self.render("compose.full.yaml", **env)["services"]["scrcpygate"]
+        del gateway["environment"]["SCRCPYGATE_FULL"]
+        self.assertEqual(gateway, self.render("compose.yaml", **env)["services"]["scrcpygate"])
+        self.assertEqual(gateway["ports"][1]["target"], 16500)
+        self.assertEqual(gateway["environment"]["SCRCPYGATE_WS_ONLY"], "true")

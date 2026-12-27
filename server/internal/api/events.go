@@ -13,7 +13,7 @@ import (
 
 type page struct {
 	user, hash, device, ip string
-	control, logStream     bool
+	control, webUI         bool
 	notices                chan M
 	revoked                chan struct{}
 }
@@ -76,7 +76,7 @@ func (h *hub) register(p *page) bool {
 	if h.closing {
 		return false
 	}
-	if !p.logStream && p.device == "" {
+	if !p.webUI && p.device == "" {
 		delete(h.exits, p.user)
 	}
 	h.pages[p] = true
@@ -88,7 +88,7 @@ func (h *hub) unregister(p *page) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.pages, p)
-	if !p.logStream && p.device == "" && !h.closing && h.offline(p.user) {
+	if !p.webUI && p.device == "" && !h.closing && h.offline(p.user) {
 		h.exits[p.user] = time.Now().Add(time.Minute)
 	}
 }

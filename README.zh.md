@@ -41,21 +41,20 @@ docker compose up -d --wait
 
 ### 网关、ALAS 与 ReDroid
 
-[compose.full.yaml](compose.full.yaml) 适用于支持 BinderFS 和 PSI 的 Linux x86_64 主机。仅 ReDroid 需要特权容器。首次启动会从 GitHub 下载 [ALAS 源码](https://github.com/LmeSzinc/AzurLaneAutoScript)，使用 [NEANC 的 Pixi Docker 镜像](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker)。
+在支持 BinderFS 和 PSI 的 Linux x86_64 主机上使用 [compose.full.yaml](compose.full.yaml)。仅 ReDroid 需要特权容器。配套镜像 `ghcr.io/neanc/scrcpygate:alas` 已包含 [ALAS 源码](https://github.com/LmeSzinc/AzurLaneAutoScript) 和 [NEANC 的 Pixi 环境](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker)，首次启动无需从 GitHub 克隆仓库。
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/master/compose.yaml
 curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/master/compose.full.yaml
 docker compose -f compose.full.yaml up -d --wait
 ```
 
-创建首个管理员时，网关通过内部网络连接 ALAS，将 `ReDroid` 和默认配置 `alas` 绑定到 `admin`。不会安装游戏或启动游戏任务。两套部署使用独立数据卷，默认占用相同的本机端口。
+创建首个管理员时，网关通过内部网络连接 ALAS，将 `ReDroid 01` 和默认配置 `alas` 绑定到 `admin`。不会安装游戏或启动游戏任务。两套部署使用独立数据卷，默认占用相同的本机端口。
 
 ### 登录和对外访问
 
 **先设密，再开放反向代理。** 在本机或通过 [SSH 隧道](docs/deployment/guide.zh.md#快速开始) 打开 [登录页](http://127.0.0.1:5000/login)，为 `admin` 输入两次新密码（默认至少 12 个字符）。点击「设置密码并登录」即可进入工作台。已有账户继续使用原密码。
 
-对外只需将支持 WebSocket 的 HTTPS 反向代理指向 `127.0.0.1:5000`。把 `PUBLIC_BASE_URL=https://gate.example.com` 换成自己的地址写入 `.env`，重新创建网关。无需公开 ADB、ALAS 或 UDP 端口。[查看 Nginx 示例](docs/deployment/guide.zh.md#安全与反向代理)
+把支持 WebSocket 的 HTTPS 反向代理指向 `127.0.0.1:5000`。在 `.env` 写入 `PUBLIC_BASE_URL=https://gate.example.com`，换成自己的域名并重建网关。ADB 和 ALAS 只留在内网。两套部署默认映射 UDP 5001，优先使用 WebRTC。只有 HTTPS 反代时，投屏可自动回退到 WebSocket。[查看 Nginx 示例](docs/deployment/guide.zh.md#安全与反向代理)
 
 ## 界面预览
 
@@ -68,13 +67,13 @@ docker compose -f compose.full.yaml up -d --wait
 - **一起看，轮流操作。** 在「用户与权限」中按设备分配观看和控制权限，设置账号有效期。其他人可以在操作期间继续观看。
 - **从多台设备中找到需要关注的一台。** 在宫格中查看实时画面和连接状态，打开单画面即可申请控制。
 - **按网络和用途选择画质。** 调整画质预设和全屏偏好。静止画面下实际帧率可能远低于设定上限。
-- **跟进自动化任务。** 在工作台查看 [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) 的状态、启停任务、修改配置和查看日志。
+- **管理自动化任务。** 工作台可查看已授权 [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) 实例的状态、启停任务和修改配置。管理员可在原生 WebUI 查看日志。
 
 ## 连接 ALAS
 
 整套版已连接。独立版在「ALAS 管理 → 连接设置」启用服务，输入网关可访问的 WebUI 地址（如 `http://192.168.1.20:22267`）。WebUI 已设密码时填写该密码，检查连接并保存。
 
-在「配置目录」确认配置。按 ADB 地址匹配管理员设备，或在「用户与归属」选择用户、设备和配置。工作台的「配置与日志」使用网关访问 ALAS 的原生 WebSocket。只需对外反代 ScrcpyGate。
+在「配置目录」按 ADB 地址匹配管理员设备，或在「用户与归属」指定用户、设备及配置。网关通过原生 WebSocket 连接 ALAS。普通用户只能访问获授权的配置，管理员可从「原生 WebUI」进入完整页面。
 
 旧版升级时保留数据卷与绑定，停用旧启动器，使用 ALAS 自带 WebUI。旧接口令牌不能用作 WebUI 密码。
 
@@ -86,6 +85,7 @@ docker compose -f compose.full.yaml up -d --wait
 flowchart LR
     B["浏览器"] <-->|HTTPS / WSS| P["反向代理"]
     P <-->|HTTP / WS| S["ScrcpyGate · 5000"]
+    B <-.->|WebRTC · UDP 5001| S
     S <-->|ADB| D["ReDroid 或自有设备"]
     S -.->|原生 WebSocket| A["ALAS · 可选"]
     A -.->|按需运行| D
@@ -110,10 +110,10 @@ flowchart LR
 | 参与开发 | [本地运行](docs/deployment/guide.zh.md#本地开发) · [贡献指南](CONTRIBUTING.md) · [持续集成与发布](docs/deployment/ci-cd.zh.md) |
 
 > [!IMPORTANT]
-> **3.0.0 升级提示**　Compose 改用预构建的 Go 网关。请同时更新所用的 Compose 文件，整套版需保留两个文件。升级前停服并备份全部数据卷、`.env` 和外部密钥。旧版绑定目录请先按 [迁移说明](server/PREVIEW.md#迁移演练与回退) 演练。
+> **3.0.0 升级提示**　保持项目名不变，只更新所选版本的 Compose 文件。升级前停服并备份全部数据卷、`.env` 和外部密钥。旧版绑定目录请先按 [迁移说明](server/PREVIEW.md#迁移演练与回退) 演练。
 
 ## 反馈与致谢
 
 向[维护者](https://github.com/NEANC)反馈时，请附上镜像版本和复现步骤，隐去设备地址、账号和密钥。安全漏洞请按[安全政策](SECURITY.md)私下报告。
 
-感谢 [scrcpy](https://github.com/Genymobile/scrcpy)、[FastAPI](https://github.com/fastapi/fastapi) 和 [Lucide](https://lucide.dev/) 等开源项目。ScrcpyGate 采用 [Apache 2.0 许可证](LICENSE)，随附组件详见[第三方声明](THIRD_PARTY.md)。
+感谢 [scrcpy](https://github.com/Genymobile/scrcpy) 和 [Lucide](https://lucide.dev/) 等开源项目。ScrcpyGate 采用 [Apache 2.0 许可证](LICENSE)，随附组件详见[第三方声明](THIRD_PARTY.md)。

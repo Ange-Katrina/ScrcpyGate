@@ -1143,3 +1143,16 @@ html, body { margin:0; height:100%; }
   .alas-drawer-body { padding:16px; }
   .alas-drawer-actions { padding:12px 16px; }
 }
+
+    .alas-menu-tools { padding:12px 18px; color:var(--admin-muted); font-size:13px; line-height:1.5; }
+    .alas-menu-tools p { margin:0 0 10px; }
+    .alas-menu-tools .alas-select { width:40%; }
+    .alas-menu-tools .alas-input-row > * { min-width:0; }
+    .alas-menu-list { flex:1; overflow:auto; padding:0 18px; }
+    .alas-menu-list table { width:100%; font-size:13px; border-spacing:0; table-layout:fixed; }
+    .alas-menu-list thead { position:sticky; top:0; background:var(--admin-elev); }
+    .alas-menu-list :is(th,td) { padding:8px 4px; border-bottom:1px solid var(--admin-border); text-align:center; }
+    .alas-menu-list th:first-child { width:48%; text-align:left; overflow-wrap:anywhere; }
+    .alas-menu-list small { display:block; color:var(--admin-muted); font-weight:400; }
+    .alas-menu-list label { display:grid; place-items:center; min-height:32px; cursor:pointer; }
+    .alas-menu-list input { width:18px; height:18px; accent-color:var(--admin-brand); cursor:pointer; }

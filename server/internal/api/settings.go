@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-var siteKeys = map[string]string{"systemName": "ui_system_name", "language": "ui_language", "themeMode": "ui_theme_mode", "expiryReminderDays": "expiry_reminder_days", "stopAlasOnExpiry": "stop_alas_on_expiry", "logRetentionDays": "log_retention_days", "runtimeRetentionDays": "runtime_retention_days", "accessLogEnabled": "access_log_enabled", "accessRetentionDays": "access_retention_days", "geoMode": "geo_mode", "geoAllowedCountries": "geo_allowed_countries", "geoUnknownAction": "geo_unknown_action", "geoAllowCidrs": "geo_allow_cidrs"}
-var siteDefaults = M{"systemName": "ScrcpyGate", "language": "", "themeMode": "system", "expiryReminderDays": 3, "stopAlasOnExpiry": false, "logRetentionDays": 30, "runtimeRetentionDays": 30, "accessLogEnabled": false, "accessRetentionDays": 7, "geoMode": "off", "geoAllowedCountries": "CN", "geoUnknownAction": "deny", "geoAllowCidrs": ""}
+var siteKeys = map[string]string{"systemName": "ui_system_name", "language": "ui_language", "themeMode": "ui_theme_mode", "expiryReminderDays": "expiry_reminder_days", "logRetentionDays": "log_retention_days", "runtimeRetentionDays": "runtime_retention_days", "accessLogEnabled": "access_log_enabled", "accessRetentionDays": "access_retention_days", "geoMode": "geo_mode", "geoAllowedCountries": "geo_allowed_countries", "geoUnknownAction": "geo_unknown_action", "geoAllowCidrs": "geo_allow_cidrs"}
+var siteDefaults = M{"systemName": "ScrcpyGate", "language": "", "themeMode": "system", "expiryReminderDays": 3, "logRetentionDays": 30, "runtimeRetentionDays": 30, "accessLogEnabled": false, "accessRetentionDays": 7, "geoMode": "off", "geoAllowedCountries": "CN", "geoUnknownAction": "deny", "geoAllowCidrs": ""}
 
 // siteValues converts stored strings to the types consumed by the administration form.
 func (s *Server) siteValues() M {
@@ -103,7 +103,7 @@ func siteUpdates(input M) (map[string]string, bool) {
 		case "expiryReminderDays":
 			n, e := strconv.Atoi(raw)
 			valid = e == nil && n >= 0 && n <= 90
-		case "accessLogEnabled", "stopAlasOnExpiry":
+		case "accessLogEnabled":
 			b, e := strconv.ParseBool(raw)
 			raw = strconv.FormatBool(b)
 			valid = e == nil
@@ -238,6 +238,12 @@ func (s *Server) importSections(payload M, changes map[string]string) (M, bool) 
 						return nil, false
 					}
 					values["alas_base_url"] = c.Base
+				case "hidden_tasks", "hidden_webui_menus":
+					value, valid := menuSetting(raw)
+					if !valid {
+						return nil, false
+					}
+					values["alas_"+k] = value
 				case "enabled", "workbench_alas_visible":
 					b, valid := raw.(bool)
 					if !valid {

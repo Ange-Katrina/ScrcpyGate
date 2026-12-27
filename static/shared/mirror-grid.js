@@ -724,8 +724,7 @@
       resetStreamState(tile);
       if (keepError !== true) setState(tile, 'idle', '');
       if (token) {
-        // 先让服务端结束本观看端（此时 WebSocket 仍在），再断开连接，
-        // 否则 stop-self 会因为客户端已被移除而返回 404。
+        // 先释放观看名额，再关闭本地连接。
         return apiCall('sessions.viewer.stop', {
           deviceId: tile.deviceId,
           clientId: clientId,

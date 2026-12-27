@@ -92,6 +92,8 @@
             </div>
             <div class="alas-head-actions">
               <button class="btn-ghost" id="alasRefreshAllBtn" type="button" title="刷新" aria-label="刷新"><i data-lucide="refresh-cw"></i><span>刷新</span></button>
+              <a class="btn-ghost alas-webui-link" id="alasWebUI" href="/api/admin/alas/webui/" target="_blank" rel="noopener noreferrer" hidden><i data-lucide="external-link"></i><span>原生 WebUI</span></a>
+              <button class="btn-ghost" id="alasMenuBtn" type="button" disabled><i data-lucide="eye-off"></i><span>隐藏菜单</span></button>
               <button class="btn-ghost" id="alasConnBtn" type="button"><i data-lucide="settings"></i><span>连接设置</span></button>
             </div>
           </div>
@@ -164,7 +166,7 @@
                   <span class="alas-avatar bot"><i data-lucide="bot"></i></span>
                   <div><h2 id="alasCfgDetailName" data-i18n-skip>—</h2><div class="alas-chips" id="alasCfgDetailChips"></div></div>
                 </div>
-                <button class="btn-ghost" id="alasCfgOpenAlas" type="button" disabled><i data-lucide="sliders-horizontal"></i><span>配置与日志</span></button>
+                <button class="btn-ghost" id="alasCfgOpenAlas" type="button" disabled><i data-lucide="sliders-horizontal"></i><span>ALAS 配置</span></button>
               </div>
               <div class="alas-config-grid">
                 <div class="alas-config-fact"><span>所属用户</span><strong id="alasCfgOwner">—</strong></div>
@@ -179,6 +181,7 @@
                 <span class="alas-cfg-note">配置内容由 ALAS 页面管理</span>
                 <div class="alas-cfg-actions">
                   <button class="row-btn" id="alasCfgRefreshState" type="button"><i data-lucide="refresh-cw"></i><span>刷新状态</span></button>
+                  <button class="row-btn" id="alasCfgGuardBtn" type="button" aria-pressed="false"><i data-lucide="shield-check"></i><span>开启异常恢复</span></button>
                   <button class="row-btn" id="alasCfgAssignBtn" type="button" hidden><i data-lucide="user-plus"></i><span>分配配置</span></button>
                   <button class="btn-primary" id="alasCfgPrimaryBtn" type="button">启动配置</button>
                 </div>
@@ -192,6 +195,28 @@
   </main>
 
 
+  <dialog class="alas-task-dialog" id="alasMenu" aria-labelledby="alasMenuTitle" aria-describedby="alasMenuHint">
+    <header><h2 id="alasMenuTitle">隐藏菜单</h2><form method="dialog"><button type="submit" class="btn-ghost">关闭</button></form></header>
+    <div class="alas-menu-tools">
+      <p id="alasMenuHint">勾选后对所有配置生效。普通用户无法查看或编辑勾选的任务。原生 WebUI 仅隐藏管理员页面中的入口，刷新页面后生效。</p>
+      <div class="alas-input-row">
+        <select class="alas-select" id="alasMenuConfig" aria-label="从该配置读取菜单" data-i18n-skip></select>
+        <input class="alas-input" id="alasMenuSearch" type="search" placeholder="搜索菜单名称或标识" aria-label="搜索菜单名称或标识">
+      </div>
+      <span id="alasMenuStatus" role="status"></span>
+    </div>
+    <div class="alas-menu-list">
+      <table>
+        <thead><tr><th scope="col">菜单</th><th scope="col">普通用户</th><th scope="col">原生 WebUI</th></tr></thead>
+        <tbody id="alasMenuRows" data-i18n-skip></tbody>
+        <tfoot id="alasMenuEmpty" hidden><tr><td colspan="3">没有匹配的功能</td></tr></tfoot>
+      </table>
+    </div>
+    <div class="alas-drawer-actions">
+      <button class="btn-ghost" id="alasMenuReset" type="button">恢复默认</button>
+      <button class="btn-primary" id="alasMenuSave" type="button">保存</button>
+    </div>
+  </dialog>
   <dialog class="alas-task-dialog" id="alasTasks" aria-labelledby="alasTaskTitle">
     <header><h2 id="alasTaskTitle" data-i18n-skip></h2><form method="dialog"><button type="submit" class="btn-ghost">关闭</button></form></header>
     <div class="alas-native" id="alasNative"></div>

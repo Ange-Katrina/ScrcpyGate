@@ -59,6 +59,7 @@
 .push-choices input {position:absolute;opacity:0;inset:0;cursor:pointer;width:100%;height:100%}
 .push-choices span {padding:6px;justify-content:center;color:var(--admin-muted);min-height:36px;border-radius:10px;font-weight:600;font-size:13px;transition:background .18s,color .18s}
 .push-choices input:checked+span {color:var(--admin-brand);background:var(--admin-surface);box-shadow:0 1px 5px #0002}
+#push-providers {grid-template-columns:repeat(auto-fit,minmax(110px,1fr));max-height:240px;overflow:auto}
 .push-page :focus-visible,.push-choices input:focus-visible+span {outline:2px solid var(--admin-brand);outline-offset:2px}
 .push-page .push-grid {grid-template-columns:minmax(0,1fr) auto;gap:10px}
 #push-method {width:104px}

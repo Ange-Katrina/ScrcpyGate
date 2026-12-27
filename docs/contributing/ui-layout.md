@@ -66,11 +66,8 @@ Validation uses isolated synthetic APIs and frames with the real page/grid contr
 - The admin language selector uses one outer capsule surface. The native select is transparent and borderless with a custom chevron, preserving keyboard and screen-reader behavior without a second square frame.
 - At medium device-detail widths, the device title and action group occupy separate rows; geo country fields and CIDR exceptions use the same compact desktop width and return to full width on phones.
 
-## Workbench video capsule regression
+## Workbench video regression
 
-Run `python -m tools.check_video_capsule` from the checkout with Python Playwright,
-Chromium with H.264/MediaSource support, ffmpeg with libx264, and the normal app
-dependencies installed. Set `SG_QA_CHROMIUM` for a non-default executable.
-The test starts a temporary loopback service and exercises the actual login,
-workbench, video WebSocket, H.264 decode and MSE fallback. The Android source
-and WebRTC signaling/statistics are simulated; it is not an ICE or UDP test.
+Run `node --test tools/check_video_startup.js tools/check_rtc_viewer.js` from the
+checkout. These browser-side checks cover MSE startup, H.264 capability handling,
+and WebRTC fallback behavior.

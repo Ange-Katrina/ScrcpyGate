@@ -55,7 +55,7 @@ func (m *Manager) codec(ctx context.Context, d Device, force bool) *Codec {
 		return nil
 	}
 	ttl := m.cfg.Int("cache_seconds", 86400)
-	// Match json.dumps spacing used by app/codec_probe.py for Android identifiers.
+	// Match the existing JSON spacing used in persisted codec cache keys.
 	h := sha256.New()
 	fmt.Fprintf(h, "[%+q, %+q, %+q]", d.ID, d.Address, fingerprint)
 	h.Write(data)

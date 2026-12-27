@@ -6,18 +6,28 @@ import (
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/storage"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
+// TestProviderCatalogCoversOnePush verifies the complete 1.10.0 channel set.
+func TestProviderCatalogCoversOnePush(t *testing.T) {
+	want := strings.Fields("bark custom gocqhttp dingtalk discord pushplus pushdeer qmsg serverchan serverchanturbo smtp telegram wechatworkapp wechatworkbot lark gotify ntfy wpush")
+	got := providerCatalog()
+	if len(got) != len(want) {
+		t.Fatalf("provider count = %d, want %d", len(got), len(want))
+	}
+	for i, entry := range got {
+		if entry["name"] != want[i] || len(entry["fields"].([]string)) == 0 {
+			t.Fatalf("provider entry %d is incomplete: %#v", i, entry)
+		}
+	}
+}
+
 // TestDelivery uses a real one-shot Python process with a loopback recipient.
 func TestDelivery(t *testing.T) {
-	if os.Getenv("SG_PYTHON_INTEROP") != "1" {
-		t.Skip("set SG_PYTHON_INTEROP=1 to use OnePush")
-	}
 	s, e := storage.Open(t.TempDir())
 	if e != nil {
 		t.Fatal(e)
@@ -29,7 +39,7 @@ func TestDelivery(t *testing.T) {
 	if e = s.Provision(); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = s.Exec("UPDATE users SET qq='123456',expires_at=unixepoch()+1000"); e != nil {
+	if _, e = s.Exec("UPDATE users SET expires_at=unixepoch()+1000"); e != nil {
 		t.Fatal(e)
 	}
 	messages := make(chan string, 5)
@@ -72,6 +82,9 @@ func TestDelivery(t *testing.T) {
 	}
 	if e = q.Tick(context.Background(), now+130); e != nil || len(messages) != 0 {
 		t.Fatal("duplicate")
+	}
+	if _, e = s.Exec("UPDATE users SET qq='123456'"); e != nil {
+		t.Fatal(e)
 	}
 	conf.Provider = "gocqhttp"
 	if e = q.Save(conf); e != nil {

@@ -8,6 +8,7 @@ import (
 	"go.yaml.in/yaml/v3"
 	"io"
 	"net/netip"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -25,7 +26,10 @@ func Load() (*Config, error) {
 	if c.Bool("SCRCPYGATE_COMPOSE_DEFAULTS", false) {
 		c.file["VIDEO_QUEUE_SOFT_LIMIT"] = "0"
 		c.file["MAX_VIDEO_CONNECTIONS_PER_USER"] = "4"
-		if c.String("PUBLIC_BASE_URL", "") != "" {
+		if public := c.String("PUBLIC_BASE_URL", ""); public != "" {
+			if u, err := url.Parse(public); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && rtcAddress(u.Hostname(), true) {
+				c.file["SG_RTC_PUBLIC_HOST"] = u.Hostname()
+			}
 			c.file["TRUST_PROXY"] = "true"
 			if route, err := os.ReadFile("/proc/net/route"); err == nil {
 				if ip := bridgeGateway(string(route)); ip != "" {
@@ -60,7 +64,7 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("invalid configuration group %q", group)
 		}
 		for k, v := range m {
-			if !strings.Contains(" "+names+" ", " "+k+" ") {
+			if !names[k] {
 				return nil, fmt.Errorf("invalid setting %q", k)
 			}
 			c.file[k] = v
@@ -68,8 +72,6 @@ func Load() (*Config, error) {
 	}
 	return c, nil
 }
-
-var fields = map[string]string{}
 
 // bridgeGateway trusts only the host end of the Docker bridge, not sibling containers.
 func bridgeGateway(routes string) string {
@@ -97,20 +99,8 @@ func (c *Config) Apply(raw []byte) error {
 	return nil
 }
 
-// environment preserves explicit Compose overrides including a reset to the inherited value.
+// environment returns a deployment value with surrounding whitespace removed.
 func environment(key string) string {
-	name := ""
-	switch key {
-	case "SG_AUTO_UPLINK_MBPS":
-		name = "AUTO_UPLINK_MBPS"
-	case "SG_RTC_ENABLED", "SG_RTC_TARGET", "SG_RTC_LAN_IP", "SG_RTC_PUBLIC_HOST", "SG_RTC_PUBLIC_PORT":
-		name = key
-	}
-	if name != "" {
-		if v, ok := strings.CutPrefix(os.Getenv("SCRCPYGATE_COMPOSE_"+name), "set:"); ok {
-			return strings.TrimSpace(v)
-		}
-	}
 	return strings.TrimSpace(os.Getenv(key))
 }
 
@@ -142,8 +132,8 @@ func (c *Config) Encoder(raw string) *Config {
 			values[k] = v
 		}
 	}
-	for _, key := range strings.Fields(fields["encoder"] + " webrtc") {
-		if v, ok := local[key]; ok {
+	for key, v := range local {
+		if key == "webrtc" || fields["encoder"][key] {
 			values[key] = v
 		}
 	}

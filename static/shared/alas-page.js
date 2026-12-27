@@ -16,6 +16,7 @@
       var lastCheckText = '—';
       var passwordSet = false;
       var workbenchAlasVisible = true;
+      var savedMenus, menuDraft;
       var syncState = 'loading'; /* loading / empty / error / ready */
       var syncTimeText = '—';
       var dataState = 'loading';
@@ -54,16 +55,6 @@
       function devById(id) { for (var i = 0; i < DEVICES.length; i++) { if (DEVICES[i].id === id) return DEVICES[i]; } return null; }
       function cfgRels(cfgId) { return RELS.filter(function (r) { return r.cfgId === cfgId; }); }
       function userRels(userId) { return RELS.filter(function (r) { return r.userId === userId; }); }
-      function resourceStatus(value) {
-        if (value && typeof value === 'object') {
-          if (typeof value.online === 'boolean') return value.online ? 'online' : 'offline';
-          value = value.status || value.state || value.health;
-        }
-        var state = String(value == null ? '' : value).trim().toLowerCase();
-        if (['online', 'healthy', 'connected', 'running', 'ready', 'ok'].indexOf(state) >= 0) return 'online';
-        if (['offline', 'unreachable', 'disconnected', 'error', 'disabled', 'failed'].indexOf(state) >= 0) return 'offline';
-        return 'unknown';
-      }
       function userInit(u) { return esc(u.name.substring(0, 1).toUpperCase()); }
       function tr(s) { return window.ScrcpyGateI18n ? window.ScrcpyGateI18n.t(String(s == null ? '' : s)) : String(s == null ? '' : s); }
       function statusText(value, fallbackZh, fallbackEn) {
@@ -171,7 +162,6 @@
          if (detail && typeof detail === 'object' && detail.code === 'alas_binding_move_confirm') return detail;
          return null;
        }
-       function apiList(payload) { return window.ScrcpyGateApi ? window.ScrcpyGateApi.list(payload) : []; }
        function unwrapData(payload) {
          if (!payload || typeof payload !== 'object') { return {}; }
          return payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data) ? payload.data : payload;
@@ -182,46 +172,26 @@
          return true;
        }
 
-       function normalizeAlasUser(u) {
-         u = u || {};
-         return { id: String(u.id || u.userId || u.username || ''), name: String(u.name || u.displayName || u.username || u.email || u.id || '未命名用户'), role: String(u.role || 'user'), status: String(u.status || (u.disabled ? 'disabled' : 'active')), expiry: u.expiry || u.expiresAt || '', deviceIds: u.deviceIds === null ? null : (Array.isArray(u.deviceIds) ? u.deviceIds.map(String) : []) };
-       }
-       function normalizeAlasDevice(d) {
-         d = d || {};
-         var status = resourceStatus(d);
-         return { id: String(d.id || d.deviceId || d.serial || ''), name: String(d.name || d.displayName || d.model || d.serial || d.id || '未命名设备'), model: String(d.model || d.product || '—'), connectionLabel: d.connectionLabel, status: status, online: status === 'online' ? true : (status === 'offline' ? false : null) };
-       }
-       function normalizeAlasConfig(c) {
-         c = c || {};
-         return { id: String(c.id || c.configId || c.name || ''), name: String(c.name || c.displayName || c.id || '未命名配置'), task: String(c.task || c.taskName || '—'), available: c.available !== false, device: c.device || c.deviceId || null, bound: c.bound !== false, state: String(c.status || 'unknown').trim().toLowerCase(), stopReason: c.stopReason || null, updatedAt: c.updatedAt || c.updated_at || '—' };
-       }
-       function normalizeAlasRel(r) {
-         r = r || {};
-         return { id: String(r.id || r.relationId || ''), userId: String(r.userId || r.user_id || ''), cfgId: String(r.cfgId || r.configId || r.config_id || ''), device: r.device || r.deviceId || null, def: !!(r.def || r.default || r.isDefault), run: r.run !== false && r.canRun !== false, edit: !!(r.edit || r.canEdit), updatedAt: r.updatedAt || r.updated_at || '—' };
-       }
-       function applyOverview(payload) {
-         var d = unwrapData(payload);
-         var users = d.users || d.accounts || apiList(d.userList);
-         var devices = d.devices || apiList(d.deviceList);
-         var configs = d.configs || d.configurations || apiList(d.configList);
-         var relations = d.relations || d.rels || d.assignments || apiList(d.relationList);
-         USERS = (Array.isArray(users) ? users : []).map(normalizeAlasUser).filter(function (u) { return u.id; });
-         DEVICES = (Array.isArray(devices) ? devices : []).map(normalizeAlasDevice).filter(function (x) { return x.id; });
-         CONFIGS = (Array.isArray(configs) ? configs : []).map(normalizeAlasConfig).filter(function (c) { return c.id; });
-         RELS = (Array.isArray(relations) ? relations : []).map(normalizeAlasRel).filter(function (r) { return r.id && r.userId && r.cfgId; });
-         var serviceValue = d.serviceEnabled !== undefined ? d.serviceEnabled : d.enabled;
-         serviceKnown = typeof serviceValue === 'boolean';
-         serviceEnabled = serviceKnown && serviceValue;
+       // The ALAS adapter supplies the final editor model.
+       function applyOverview(d) {
+         USERS = d.users;
+         DEVICES = d.devices;
+         CONFIGS = d.configs;
+         RELS = d.relations;
+         serviceKnown = typeof d.serviceEnabled === 'boolean';
+         serviceEnabled = serviceKnown && d.serviceEnabled;
          connState = d.connection.state;
          passwordSet = d.passwordSet;
-          workbenchAlasVisible = d.workbenchAlasVisible !== false && d.workbench_alas_visible !== false;
+         workbenchAlasVisible = d.workbenchAlasVisible !== false;
+         savedMenus = {hiddenTasks:d.hiddenTasks, hiddenWebUIMenus:d.hiddenWebUIMenus};
+         $('alasMenuBtn').disabled = false;
          $('alasClearRow').hidden = !passwordSet;
          $('alasKeyWarning').hidden = !d.passwordKey || d.passwordKey.valid !== false;
-         lastCheckText = d.lastCheckAt || d.lastCheckText || '—';
-         syncTimeText = d.syncedAt || d.syncTime || '—';
+         lastCheckText = d.syncedAt;
+         syncTimeText = d.syncedAt;
           $('alasServiceEnabled').checked = serviceEnabled;
           $('alasWorkbenchVisible').checked = workbenchAlasVisible;
-         $('alasBaseUrl').value = d.baseUrl || d.baseURL || '';
+         $('alasBaseUrl').value = d.baseUrl || '';
          dataState = 'ready';
          syncState = CONFIGS.length ? 'ready' : 'empty';
          if (selectedUserId && !userById(selectedUserId)) { selectedUserId = null; }
@@ -323,6 +293,7 @@
         /* 状态条 */
         var dot = $('alasStatusDot');
         dot.className = 'alas-status-dot ' + (c.cls === 'online' ? 'ok' : (c.cls === 'alas-none' ? '' : 'bad'));
+         $('alasWebUI').hidden = !serviceEnabled;
          $('alasStatusWebUI').textContent = dataState === 'error' ? statusText('unreachable', '不可用', 'Unavailable') : (dataState === 'loading' ? tr('加载中…') : c.text);
          $('alasStatusService').textContent = dataState === 'ready' ? (serviceKnown ? (serviceEnabled ? tr('已启用') : statusText('disabled')) : statusText('unknown')) : tr('未加载');
         $('alasStatusConfigs').textContent = CONFIGS.length + ' 个配置';
@@ -578,9 +549,12 @@
         return String(cfg.stopReason);
       }
        function renderCfgDetail() {
-         if (!selectedCfgId || !cfgById(selectedCfgId)) { $('alasCfgDetailName').textContent = tr('请选择配置'); $('alasCfgDetailChips').innerHTML = ''; ['alasCfgOwner','alasCfgDevice','alasCfgDefault','alasCfgRun','alasCfgEdit','alasCfgError','alasCfgRunTask'].forEach(function (id) { $(id).textContent = '—'; }); $('alasCfgOpenAlas').disabled = true; $('alasCfgPrimaryBtn').disabled = true; return; }
+         if (!selectedCfgId || !cfgById(selectedCfgId)) { $('alasCfgDetailName').textContent = tr('请选择配置'); $('alasCfgDetailChips').innerHTML = ''; ['alasCfgOwner','alasCfgDevice','alasCfgDefault','alasCfgRun','alasCfgEdit','alasCfgError','alasCfgRunTask'].forEach(function (id) { $(id).textContent = '—'; }); $('alasCfgOpenAlas').disabled = true; $('alasCfgPrimaryBtn').disabled = true; $('alasCfgGuardBtn').disabled = true; return; }
         var cfg = cfgById(selectedCfgId);
         $('alasCfgDetailName').textContent = cfg.name;
+        $('alasCfgGuardBtn').disabled = !serviceEnabled;
+        $('alasCfgGuardBtn').setAttribute('aria-pressed', cfg.guardEnabled ? 'true' : 'false');
+        $('alasCfgGuardBtn').innerHTML = icon(cfg.guardEnabled ? 'shield-off' : 'shield-check') + '<span>' + esc(tr(cfg.guardEnabled ? '关闭异常恢复' : '开启异常恢复')) + '</span>';
         var rels = cfgRels(cfg.id);
         var dev = devById(cfg.device);
         function permissionSummary(key, yes, no) {
@@ -632,6 +606,18 @@
         renderUserDetail();
         renderConfigs();
         if (selectedCfgId) { renderCfgDetail(); }
+      }
+      // setSelectedGuard updates one configuration's persisted recovery preference.
+      function setSelectedGuard() {
+        var cfg = cfgById(selectedCfgId);
+        if (!cfg || !window.ScrcpyGateApi) { return; }
+        var enabled = !cfg.guardEnabled;
+        var btn = $('alasCfgGuardBtn');
+        btn.disabled = true;
+        window.ScrcpyGateApi.request('/api/admin/alas/guard', { method: 'PUT', body: { config: cfg.name, enabled: enabled } })
+          .then(function () { cfg.guardEnabled = enabled; renderCfgDetail(); toast(enabled ? '已开启异常恢复' : '已关闭异常恢复', 'success'); })
+          .catch(function () { toast('保存异常恢复设置失败', 'error'); })
+          .finally(function () { if (btn.isConnected) { btn.disabled = false; } });
       }
       /* ===== 视图切换 ===== */
       function switchView(v) {
@@ -849,6 +835,105 @@
       document.querySelectorAll('.alas-tab').forEach(function (tab) {
         tab.addEventListener('click', function () { switchView(tab.getAttribute('data-view')); });
       });
+      // Filter the loaded labels locally, preserving changes outside the search results.
+      function filterMenu() {
+        const query = $('alasMenuSearch').value.trim().toLowerCase();
+        const rows = $('alasMenuRows');
+        for (const row of rows.rows) row.hidden = !row.textContent.toLowerCase().includes(query);
+        if (rows.rows.length) $('alasMenuEmpty').hidden = !!rows.querySelector('tr:not([hidden])');
+        rows.closest('.alas-menu-list').scrollTop = 0;
+      }
+
+      // Keep rules for other ALAS versions or offline profiles available for removal.
+      async function loadMenu() {
+        const draft = menuDraft, config = $('alasMenuConfig').value;
+        const status = $('alasMenuStatus');
+        $('alasMenuRows').replaceChildren();
+        $('alasMenuEmpty').hidden = true;
+        status.textContent = tr('加载中…');
+        let data = {}, message = '';
+        if (config) {
+          try {
+            data = await window.ScrcpyGateApi.request('/api/admin/alas/menu', {query:{config}, cache:false});
+          } catch (error) {
+            message = apiError(error);
+          }
+        } else message = tr('请先连接 ALAS');
+        if (draft !== menuDraft || config !== $('alasMenuConfig').value) return;
+        status.textContent = message;
+        const names = new Map((data.items || []).map(t => [t.id, t.label]));
+        const tasks = new Set((data.user_tasks || []).map(t => t.id));
+        const ids = new Set([...names.keys(), ...draft.hiddenTasks, ...draft.hiddenWebUIMenus]);
+        for (const id of ids) {
+          const row = $('alasMenuRows').insertRow();
+          const label = names.get(id) || id;
+          const heading = document.createElement('th');
+          heading.scope = 'row';
+          heading.textContent = label;
+          if (label !== id) heading.append(Object.assign(document.createElement('small'), {textContent:id}));
+          row.append(heading);
+          for (const key of ['hiddenTasks', 'hiddenWebUIMenus']) {
+            const cell = row.insertCell();
+            const user = key === 'hiddenTasks';
+            if (user && !tasks.has(id) && !draft[key].has(id)) {
+              cell.textContent = '—';
+              continue;
+            }
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            box.name = key;
+            box.value = id;
+            box.checked = draft[key].has(id);
+            box.setAttribute('aria-label', tr(user ? '普通用户' : '原生 WebUI') + ' · ' + label);
+            const control = document.createElement('label');
+            control.append(box);
+            cell.append(control);
+          }
+        }
+        filterMenu();
+      }
+
+      // A draft spans all profiles. Closing the dialog discards unsaved changes.
+      $('alasMenuBtn').onclick = function () {
+        menuDraft = {hiddenTasks:new Set(savedMenus.hiddenTasks), hiddenWebUIMenus:new Set(savedMenus.hiddenWebUIMenus)};
+        const select = $('alasMenuConfig');
+        select.replaceChildren(...CONFIGS.filter(c => c.available).map(c => new Option(c.name, c.id)));
+        if (cfgById(selectedCfgId)?.available) select.value = selectedCfgId;
+        select.hidden = !select.length;
+        $('alasMenuSearch').value = '';
+        $('alasMenuSave').disabled = true;
+        $('alasMenu').showModal();
+        loadMenu();
+      };
+      $('alasMenuConfig').onchange = loadMenu;
+      $('alasMenuSearch').oninput = filterMenu;
+      // Update the draft without clearing selections from a different profile.
+      $('alasMenuRows').onchange = function ({target}) {
+        const entries = menuDraft[target.name];
+        if (target.checked) entries.add(target.value);
+        else entries.delete(target.value);
+        $('alasMenuSave').disabled = false;
+      };
+      // Reset the draft only. Saving is still required.
+      $('alasMenuReset').onclick = function () {
+        menuDraft.hiddenTasks.clear();
+        menuDraft.hiddenWebUIMenus.clear();
+        for (const box of $('alasMenuRows').querySelectorAll('input')) box.checked = false;
+        $('alasMenuSave').disabled = false;
+      };
+      // Save only the menu rules, independently from the connection and its credentials.
+      $('alasMenuSave').onclick = async function () {
+        const body = {hiddenTasks:[...menuDraft.hiddenTasks], hiddenWebUIMenus:[...menuDraft.hiddenWebUIMenus]};
+        setLoading(this, true, '保存中…');
+        try {
+          await window.ScrcpyGateApi.configured('alas.settings.update', {method:'PUT', body});
+          savedMenus = body;
+          $('alasMenu').close();
+          toast('菜单设置已保存', 'success');
+        } catch (error) { $('alasMenuStatus').textContent = apiError(error); }
+        finally { setLoading(this, false); }
+      };
+
       $('alasConnBtn').addEventListener('click', function () { openDrawer('alasConnDrawer'); });
       document.querySelectorAll('[data-close-drawer]').forEach(function (btn) {
         btn.addEventListener('click', function () { closeDrawer(btn.getAttribute('data-close-drawer')); });
@@ -862,7 +947,7 @@
       $('alasModalMask').addEventListener('click', closeModal);
       $('alasModalClose').addEventListener('click', closeModal);
       document.addEventListener('keydown', function (e) {
-        if ($('alasTasks').open) return;
+        if ($('alasTasks').open || $('alasMenu').open) return;
         if (e.key === 'Escape') {
           if (!$('alasConfirmModal').hidden) closeModal();
           else if ($('alasLinkDrawer').classList.contains('open')) closeDrawer('alasLinkDrawer');
@@ -1001,6 +1086,7 @@
         restoreListFocus('alasCfgList', 'data-cid', cid);
       });
       $('alasCfgPrimaryBtn').addEventListener('click', runPrimaryCfg);
+      $('alasCfgGuardBtn').addEventListener('click', setSelectedGuard);
       $('alasCfgAssignBtn').addEventListener('click', function () {
         if (!selectedCfgId) { toast('请先选择配置', 'error'); return; }
         openLinkDrawer('add', null, null, selectedCfgId);
@@ -1010,9 +1096,14 @@
          if (!guardService('alas.config.status')) { return; }
         var btn = this;
         setLoading(btn, true, '刷新中…');
-         loadOverview(false).then(function () {
-           var cfg = cfgById(selectedCfgId);
-           toast(cfg && cfg.stopReason ? cfg.stopReason : '状态已刷新', cfg && cfg.stopReason ? 'error' : 'success');
+         var id = selectedCfgId;
+         window.ScrcpyGateApi.configured('alas.config.status', {params: {id: id}}).then(function (update) {
+           var cfg = cfgById(id);
+           if (!cfg) return;
+           Object.assign(cfg, update);
+           renderConfigs();
+           if (selectedCfgId === id) renderCfgDetail();
+           toast(cfg.stopReason || '状态已刷新', cfg.stopReason ? 'error' : 'success');
          }).catch(function (error) { toast(apiError(error), 'error'); }).finally(function () { setLoading(btn, false); });
       });
       $('alasCfgOpenAlas').addEventListener('click', function () {

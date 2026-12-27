@@ -34,29 +34,32 @@ import (
 type M = map[string]any
 type Server struct {
 	*chi.Mux
-	db         *storage.Store
-	cfg        *config.Config
-	events     *audit.Log
-	guard      *auth.Guard
-	cookie     string
-	root       string
-	version    string
-	devices    *device.Manager
-	mirrors    *mirror.Manager
-	leaseMu    [64]sync.Mutex
-	alasWrite  sync.Mutex
-	settingsMu sync.Mutex
-	live       hub
-	records    recordBook
-	logs       logFiles
-	geoMu      sync.Mutex
-	geoCtx     context.Context
-	geoCancel  context.CancelFunc
-	geoRunning atomic.Bool
-	geoBytes   atomic.Int64
-	geoSize    atomic.Int64
-	geoUpdated atomic.Int64
-	rtcHub     rtc.Hub
+	db           *storage.Store
+	cfg          *config.Config
+	events       *audit.Log
+	guard        *auth.Guard
+	cookie       string
+	root         string
+	version      string
+	devices      *device.Manager
+	mirrors      *mirror.Manager
+	leaseMu      [64]sync.Mutex
+	alasWrite    sync.Mutex
+	webUITickets sync.Map
+	settingsMu   sync.Mutex
+	alasStatusMu sync.Mutex
+	alasStatuses map[string]*alasStatusEntry
+	live         hub
+	records      recordBook
+	logs         logFiles
+	geoMu        sync.Mutex
+	geoCtx       context.Context
+	geoCancel    context.CancelFunc
+	geoRunning   atomic.Bool
+	geoBytes     atomic.Int64
+	geoSize      atomic.Int64
+	geoUpdated   atomic.Int64
+	rtcHub       rtc.Hub
 }
 type requestKey struct{}
 type request struct {
@@ -123,6 +126,7 @@ func New(db *storage.Store, c *config.Config, events *audit.Log, root string) (*
 	}
 	s.Get("/api/auth/challenge", s.challenge)
 	s.Post("/api/auth/login", s.login)
+	s.Get(webUIPath+"socket", s.webUISocket)
 	s.Group(func(r chi.Router) {
 		r.Use(s.authorize)
 		s.mirrorRoutes(r)
@@ -146,7 +150,6 @@ func New(db *storage.Store, c *config.Config, events *audit.Log, root string) (*
 		r.Post("/api/admin/geo/preview", s.geoRequest)
 		r.Post("/api/admin/alas/auto-bind", s.alasMatches)
 		r.Get("/api/admin/alas/config-matches", s.alasMatches)
-		r.Get("/api/alas/logs", s.nativeView)
 		r.Get("/api/alas/config-fields", s.nativeView)
 		r.Put("/api/alas/config-fields", s.nativeView)
 		r.Get("/api/admin/video/runtime", s.runtimeEditor)
@@ -182,6 +185,8 @@ func New(db *storage.Store, c *config.Config, events *audit.Log, root string) (*
 		r.Post("/api/account/password-reminder/dismiss", s.dismiss)
 		r.Post("/api/admin/alas/check", s.alasCheck)
 		r.Get("/api/admin/alas/configs", s.alasCatalog)
+		r.Get("/api/admin/alas/menu", s.alasMenu)
+		r.Get(webUIPath, s.webUI)
 		r.Put("/api/admin/alas", s.alasSettings)
 		r.Get("/api/admin/alas", s.alasSettings)
 		r.Get("/api/admin/alas/permissions", s.alasPermissions)
@@ -212,6 +217,7 @@ func New(db *storage.Store, c *config.Config, events *audit.Log, root string) (*
 		r.Put("/api/alas/exit-guard", s.exitGuard)
 		r.Post("/api/alas/toggle", s.workbenchAlas)
 		r.Post("/api/admin/alas/toggle", s.workbenchAlas)
+		r.Put("/api/admin/alas/guard", s.alasGuardPreference)
 		r.Get("/api/admin/login-guard", s.policy)
 		r.Put("/api/admin/login-guard", s.policy)
 		r.Post("/api/admin/login-guard/unlock", s.policy)
@@ -353,7 +359,7 @@ func (s *Server) boundary(next http.Handler) http.Handler {
 					permitted = true
 				}
 			}
-			if !permitted {
+			if !permitted && !(origin == "null" && r.URL.Path == webUIPath+"socket" && r.Method == "GET") {
 				fail(w, 403, "invalid origin")
 				return
 			}
@@ -430,6 +436,14 @@ func (s *Server) authorize(next http.Handler) http.Handler {
 		u := current(r)
 		path := r.URL.Path
 		if u.Name == "" {
+			// A sandbox navigation to another ALAS app omits the Strict cookie.
+			// A blank top-level document can retry same-origin without relaxing cookie policy.
+			if path == webUIPath && r.Header.Get("Sec-Fetch-Site") == "cross-site" && r.Header.Get("Sec-Fetch-Mode") == "navigate" {
+				w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				io.WriteString(w, `<!doctype html><meta http-equiv="refresh" content="0"><title>ALAS</title>`)
+				return
+			}
 			u.action = "authentication"
 			fail(w, 401, "login required")
 			return

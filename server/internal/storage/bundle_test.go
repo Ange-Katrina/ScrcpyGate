@@ -25,7 +25,8 @@ func TestBundleFirstBoot(t *testing.T) {
 	var n int
 	err = s.QueryRow(`SELECT count(*) FROM user_alas_configs a JOIN user_devices u USING(username, device_id)
         JOIN devices d ON d.id=u.device_id WHERE username='admin' AND config_name='alas' AND config_key='alas'
-        AND is_default AND can_view AND can_control AND can_edit AND can_run AND enabled AND address='redroid:5555'`).Scan(&n)
+        AND is_default AND can_view AND can_control AND can_edit AND can_run AND enabled AND address='redroid:5555'
+        AND name='ReDroid 01' AND lower(name)<>lower(d.id)`).Scan(&n)
 	if err != nil || n != 1 {
 		t.Fatal(n, err)
 	}

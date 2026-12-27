@@ -645,10 +645,7 @@ document.addEventListener('DOMContentLoaded',function(){
       }
       function openDeviceFromGrid(deviceId,options){
         if(!deviceId) return;
-        // 先切回单画面并拿到「停止宫格观看端」的 Promise（setViewMode 内部只停一次，
-        // 避免第二次 stopTile 在 stop-self 请求返回前就断开 WebSocket 导致 404），
-        // 等它们真正结束再开单画面：否则服务端会判定「仍有人在看」，
-        // 单画面会继承宫格的 1fps 缩略档位而不是用户自己的画质。
+        // 等宫格观看端全部释放后再开单画面，避免沿用缩略图的帧率。
         var stopped=setViewMode('single');
         selectDevice(deviceId);
         var generation=watchRequestGeneration;
@@ -5433,16 +5430,16 @@ document.addEventListener('DOMContentLoaded',function(){
       var dockLayout=null;
       function dockMenuLayout(){
         var layout=dockLayout&&typeof dockLayout==='object'?dockLayout:null;
-        var level1=layout&&layout.level1&&layout.level1.length?layout.level1.slice():DOCK_MENU_DEFAULT.level1.slice();
+        var level1=layout&&layout.level1?layout.level1.slice():DOCK_MENU_DEFAULT.level1.slice();
         var level2=layout&&layout.level2?layout.level2.slice():DOCK_MENU_DEFAULT.level2.slice();
-        // Navigation is a primary Android control group. Migrate older or
-        // custom layouts that placed it in More before rendering the dock.
+        // Migrate navigation only when an old layout actually placed it in More.
+        var moveNav=level2.indexOf('nav')>=0;
         level2=level2.filter(function(id){ return id!=='nav'&&id!=='@alas'&&DOCK_MENU_IDS[id]; });
         if(level1.indexOf('@alas')<0){
           var alasInsertAt=level1.indexOf('acquire');
           level1.splice(alasInsertAt<0?0:alasInsertAt+1,0,'@alas');
         }
-        if(level1.indexOf('nav')<0){
+        if(moveNav&&level1.indexOf('nav')<0){
           var navInsertAt=level1.indexOf('fullscreen');
           if(navInsertAt<0) navInsertAt=level1.indexOf('rotate');
           if(navInsertAt<0) navInsertAt=level1.length;
@@ -5667,6 +5664,7 @@ document.addEventListener('DOMContentLoaded',function(){
           apConfigChip.textContent=tr(apStateText(s.state));
           apConfigChip.className='ap-config-state '+alasStateClass(s.state);
         }
+        document.getElementById('ap-webui').hidden = !mirrorIsAdmin() || !workbenchAlasEnabled;
         apOpenLink.disabled = !cfg || !apDevice();
         apOpenLink.classList.toggle('disabled', apOpenLink.disabled);
         apSyncBottomToggle();

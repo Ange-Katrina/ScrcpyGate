@@ -4,7 +4,7 @@
 
 1. 双击 `start-preview.bat`，打开 [本机登录页](http://127.0.0.1:15000/login)。
 2. 首次登录时，在页面为 `admin` 设置并确认密码（默认至少 12 个字符），即可进入工作台。
-3. 在「ALAS 管理 → 连接设置」填写测试 ALAS 的 WebUI 地址和可选密码。检查配置目录、读写与日志。
+3. 在「ALAS 管理 → 连接设置」填写测试 ALAS 的 WebUI 地址和可选密码。检查配置目录、读写和管理员原生页面。
 4. 结束试用时按 Ctrl+C。保留 `preview-data` 可继续使用试用账号。该目录含私密数据，请勿分享。
 
 Windows 启动器使用本机 TCP 15000 和 UDP 15001，默认关闭地域库联网更新。需要时，可先设置 `GEO_UPDATE_ENABLED=true` 再运行启动器，或从后台上传本地 MMDB。解压包包含 Pion 网关及两种设备助手。
@@ -36,7 +36,7 @@ docker compose -p scrcpygate-preview stop
 
 1. 停服后备份两份 SQLite 数据库、配置、密钥和 ADB 身份文件。演练使用数据副本。避免两个版本同时写入同一目录、控制同台设备或消费同一推送队列。
 2. `credential-status --check` 仅返回脱敏状态。需要换密钥时，`rotate-credentials` 会在同一事务中轮换 ALAS 与 OnePush 配置。确认 `ok` 为 `true` 且 `needs_rotation` 为 `false` 后再撤掉旧密钥。
-3. 检查登录、设备、多人观看、控制权、推送与 ALAS。确认工作台只显示获授权的配置，日志在撤权后停止。
+3. 检查登录、设备、多人观看、控制权、推送与 ALAS。确认工作台只显示获授权的配置，退出管理员登录后原生 WebUI 连接会断开。
 4. 回退时先停止 Go 服务，再使用原镜像、原始快照和对应密钥启动旧服务。隔离预览使用独立数据卷，直接停止预览即可。
 
 已在 Linux AMD64 的 ReDroid 和 ALAS 上验证投屏与状态联动。实际手机、跨网 WebRTC 直连和原生 ARM64 部署仍需在目标环境验收。

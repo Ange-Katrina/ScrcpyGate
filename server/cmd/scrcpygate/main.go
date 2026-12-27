@@ -63,13 +63,6 @@ func resetAdmin(s *storage.Store, password string) error {
 
 // run validates CLI intent before provisioning any state.
 func run(args []string) error {
-	// Compose run passes the legacy command after the Go image entrypoint.
-	if len(args) >= 3 && args[0] == "python" && args[1] == "-m" && args[2] == "app.cli" {
-		args = args[3:]
-		if len(args) == 0 || args[0] == "serve" {
-			return errors.New("unknown legacy command")
-		}
-	}
 	cmd := "serve"
 	if len(args) > 0 {
 		cmd, args = args[0], args[1:]

@@ -45,6 +45,24 @@ func TestNativeMatchesAndFields(t *testing.T) {
 	if code, e := s.saveGrant(grant{User: "viewer", Name: "Demo", Device: &device, View: true}); code != 200 {
 		t.Fatal(code, e)
 	}
+	// One overview should supply the permission editor without a second device grid request.
+	var overview struct {
+		Devices []struct {
+			ID    string `json:"device_id"`
+			State string `json:"adb_state"`
+		}
+		Users []struct {
+			Username string
+			Devices  []string `json:"device_ids"`
+		}
+	}
+	w := call(s, "GET", "/api/admin/alas", "", admin, key)
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &overview) != nil || len(overview.Devices) != 1 || overview.Devices[0].ID != device || overview.Devices[0].State == "" || strings.Contains(w.Body.String(), "raw-id") {
+		t.Fatal("overview device projection", w.Code)
+	}
+	if len(overview.Users) != 2 || overview.Users[1].Username != "viewer" || len(overview.Users[1].Devices) != 1 || overview.Users[1].Devices[0] != device {
+		t.Fatal("missing device grants", overview.Users)
+	}
 	path := "/api/alas/config-fields"
 	query := "?device_id=" + device + "&config=Demo"
 	if w := call(s, "GET", path+query, "", user, k); w.Code != 200 || strings.Contains(w.Body.String(), "private-field") || !strings.Contains(w.Body.String(), "Main_Scheduler_Enable") {
@@ -57,7 +75,7 @@ func TestNativeMatchesAndFields(t *testing.T) {
 	if w := call(s, "GET", path+query+"&task=Alas", "", user, k); w.Code != 400 {
 		t.Fatal(w.Code, w.Body)
 	}
-	if w := call(s, "GET", "/api/alas/logs?device_id="+device+"&config=Loop", "", user, k); w.Code != 403 {
+	if w := call(s, "GET", path+"?device_id="+device+"&config=Loop", "", user, k); w.Code != 403 {
 		t.Fatal(w.Code)
 	}
 	if w := call(s, "PUT", path+query+"&task=Main", data, admin, key); w.Code != 409 {
@@ -66,9 +84,20 @@ func TestNativeMatchesAndFields(t *testing.T) {
 	if w := call(s, "GET", path+query+"&config=Loop", "", user, k); w.Code != 400 {
 		t.Fatal(w.Code, w.Body)
 	}
-	v, _ := s.alasSettingsSnapshot()
-	s.checkAlasHealth(t.Context(), v, map[string]string{"Demo": "running"})
-	if restarts.Load() != 1 {
-		t.Fatal("restarted intentionally idle task", restarts.Load())
+	if restarts.Load() != 0 {
+		t.Fatal("did not start a task while assigning a binding", restarts.Load())
+	}
+}
+
+// TestConfirmedALASFailureLimitsRestartReasons excludes normal and uncertain states from recovery.
+func TestConfirmedALASFailureLimitsRestartReasons(t *testing.T) {
+	for state, want := range map[string]bool{
+		"error": true, "crashed": true, "failed": true, "startup_failed": true,
+		"idle": false, "stopped": false, "disconnected": false, "unreachable": false,
+		"unknown": false, "": false,
+	} {
+		if got := confirmedALASFailure(state); got != want {
+			t.Errorf("confirmedALASFailure(%q) = %v, want %v", state, got, want)
+		}
 	}
 }

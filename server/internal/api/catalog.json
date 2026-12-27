@@ -278,7 +278,7 @@
             "id": "nav",
             "group": "dock",
             "label": "导航键",
-            "hint": "返回 / 主页 / 多任务三个按键，始终显示在一级控制栏",
+            "hint": "返回、主页和多任务按键可放在一级菜单，也可隐藏",
             "icon": "arrow-left",
             "dock_group": "nav",
             "levels": [

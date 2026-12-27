@@ -23,6 +23,7 @@ def main():
         }""")
         page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared/raw-v2.js"))
         page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared/viewer-policy.js"))
+        page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared/mirror-transport.js"))
         page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared/v2-adapter.js"))
         page.evaluate("""async () => {
           function check(value, name) { if (!value) throw Error(name); }
@@ -103,6 +104,17 @@ def main():
         }""")
         # Exercise the page coordinator with delayed HTTP responses, without a live Android device.
         source = (Path(__file__).resolve().parents[1] / "static/shared/mirror-page.js").read_text()
+        # Explicitly hidden navigation stays hidden. Migrate only existing secondary navigation.
+        dock = source[source.index("var DOCK_MENU_IDS="):source.index("function dockFeatureEnabled(")]
+        page.evaluate("""() => {
+        """ + dock + """
+          if (!dockMenuLayout().level1.includes('nav')) throw Error('default navigation missing');
+          dockLayout = {level1:['watch','rotate'],level2:[]};
+          if (dockMenuLayout().level1.includes('nav')) throw Error('hidden navigation restored');
+          dockLayout.level2.push('nav');
+          const menu = dockMenuLayout();
+          if (!menu.level1.includes('nav') || menu.level2.includes('nav')) throw Error('legacy navigation');
+        }""")
         coordinator = source[source.index("var fullscreenRequest="):source.index("function applyFullscreenState(")]
         page.evaluate("""async () => {
           let watchRequestGeneration=1, selectedDevice={id:'B'}, fullscreenActive=true, watchState='idle';
@@ -448,6 +460,19 @@ def main():
             throw Error('occupied tab must remain view-only without releasing or retrying');
           ScrcpyGateV2.suspendWatchForSwitch();
         }""")
+        # Both ALAS entry points render the same task editor after a successful read.
+        page.set_content('<div id="alasNative"></div>')
+        page.evaluate("""() => {
+          window.ScrcpyGateI18n = {t: String};
+          ScrcpyGateApi.request = async () => ({
+            task:'Main', tasks:[{id:'Main',label:'Main'}], can_edit:true,
+            fields:[{name:'Main_Test',type:'text',value:'sample'}]
+          });
+        }""")
+        page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared/alas-native.js"))
+        page.evaluate("ScrcpyGateAlas.open('Demo','device')")
+        assert page.locator("#alasNative select").input_value() == "Main", page.locator("#alasNative").inner_text()
+        assert page.locator("#alasNative input").input_value() == "sample"
         browser.close()
         print("Watch lifecycle checks passed")
 

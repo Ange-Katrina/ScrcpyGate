@@ -101,7 +101,7 @@ func (s *Server) refreshMedia(user string) {
 	devices := map[string]bool{}
 	for p, active := range h.pages {
 		if active && p.user == user && p.device != "" {
-			if p.logStream {
+			if p.webUI {
 				h.pages[p] = false
 				close(p.revoked)
 			} else {
@@ -276,12 +276,8 @@ func (s *Server) mirrorRequest(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "missing viewer")
 			return
 		}
-		stopped := session != nil && session.Disconnect(u.Name, client, token, idle)
-		if !idle && !stopped {
-			fail(w, 404, "viewer not found")
-			return
-		}
-		result["stopped"] = stopped
+		// A normal socket close may remove the viewer before the HTTP cleanup arrives.
+		result["stopped"] = session != nil && session.Disconnect(u.Name, client, token, idle)
 		if !idle {
 			result["viewer"] = M{"username": u.Name, "client_id": client}
 		}

@@ -74,7 +74,7 @@ test('idle, sequence gaps, clock reversal and stream resets restart timing per p
 });
 
 const vm = require('node:vm');
-const adapter = require('node:fs').readFileSync(require.resolve('../static/shared/v2-adapter.js'), 'utf8');
+const adapter = require('node:fs').readFileSync(require.resolve('../static/shared/mirror-transport.js'), 'utf8');
 function section(start, end) {
   const i = adapter.indexOf(start);
   const j = adapter.indexOf(end, i);
