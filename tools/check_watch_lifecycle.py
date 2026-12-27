@@ -104,6 +104,17 @@ def main():
         }""")
         # Exercise the page coordinator with delayed HTTP responses, without a live Android device.
         source = (Path(__file__).resolve().parents[1] / "static/shared/mirror-page.js").read_text()
+        # Explicitly hidden navigation stays hidden. Migrate only existing secondary navigation.
+        dock = source[source.index("var DOCK_MENU_IDS="):source.index("function dockFeatureEnabled(")]
+        page.evaluate("""() => {
+        """ + dock + """
+          if (!dockMenuLayout().level1.includes('nav')) throw Error('default navigation missing');
+          dockLayout = {level1:['watch','rotate'],level2:[]};
+          if (dockMenuLayout().level1.includes('nav')) throw Error('hidden navigation restored');
+          dockLayout.level2.push('nav');
+          const menu = dockMenuLayout();
+          if (!menu.level1.includes('nav') || menu.level2.includes('nav')) throw Error('legacy navigation');
+        }""")
         coordinator = source[source.index("var fullscreenRequest="):source.index("function applyFullscreenState(")]
         page.evaluate("""async () => {
           let watchRequestGeneration=1, selectedDevice={id:'B'}, fullscreenActive=true, watchState='idle';

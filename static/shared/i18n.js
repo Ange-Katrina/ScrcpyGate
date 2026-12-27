@@ -1494,7 +1494,7 @@
     // 目录里工作台按钮上的小字示例
     '窗口': 'Window', '复制': 'Copy', '预览': 'Preview',
     '选中条目后用 ↑ / ↓ 调整顺序。': 'Select a chip, then use ↑ / ↓ to reorder.',
-    '返回 / 主页 / 多任务三个按键（放到二级会变成三个菜单项）': 'Back / Home / Recents — three keys, or three menu entries at level 2',
+    '返回、主页和多任务按键可放在一级菜单，也可隐藏': 'Show Back, Home and Recents on the primary bar or hide them',
     '把电脑键盘输入发送到设备（放到二级就是「键盘输入」菜单项）': 'Send this keyboard to the device (a “Keyboard” menu entry at level 2)',
     '键盘失灵时的补救入口（放到一级就是一个普通按钮）': 'Recovery entry when the keyboard stops responding (a plain button at level 1)',
     '顶部右侧的通知铃铛与消息面板': 'Notification bell and message panel at the top right',

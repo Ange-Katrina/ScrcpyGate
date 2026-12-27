@@ -5430,16 +5430,16 @@ document.addEventListener('DOMContentLoaded',function(){
       var dockLayout=null;
       function dockMenuLayout(){
         var layout=dockLayout&&typeof dockLayout==='object'?dockLayout:null;
-        var level1=layout&&layout.level1&&layout.level1.length?layout.level1.slice():DOCK_MENU_DEFAULT.level1.slice();
+        var level1=layout&&layout.level1?layout.level1.slice():DOCK_MENU_DEFAULT.level1.slice();
         var level2=layout&&layout.level2?layout.level2.slice():DOCK_MENU_DEFAULT.level2.slice();
-        // Navigation is a primary Android control group. Migrate older or
-        // custom layouts that placed it in More before rendering the dock.
+        // Migrate navigation only when an old layout actually placed it in More.
+        var moveNav=level2.indexOf('nav')>=0;
         level2=level2.filter(function(id){ return id!=='nav'&&id!=='@alas'&&DOCK_MENU_IDS[id]; });
         if(level1.indexOf('@alas')<0){
           var alasInsertAt=level1.indexOf('acquire');
           level1.splice(alasInsertAt<0?0:alasInsertAt+1,0,'@alas');
         }
-        if(level1.indexOf('nav')<0){
+        if(moveNav&&level1.indexOf('nav')<0){
           var navInsertAt=level1.indexOf('fullscreen');
           if(navInsertAt<0) navInsertAt=level1.indexOf('rotate');
           if(navInsertAt<0) navInsertAt=level1.length;

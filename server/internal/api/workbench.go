@@ -39,7 +39,7 @@ func (s *Server) workbenchMenu(reset bool) M {
 	return out
 }
 
-// normalizeMenu enforces single placement and restores navigation and the two permanent anchors.
+// normalizeMenu enforces single placement and restores only the two permanent anchors.
 func normalizeMenu(raw M) (M, bool) {
 	seen := map[string]bool{}
 	menu := M{}
@@ -54,14 +54,19 @@ func normalizeMenu(raw M) (M, bool) {
 			if !ok || !slices.Contains(catalog.Dock, id) {
 				return nil, false
 			}
-			if seen[id] || level == "level2" && (slices.Contains(catalog.Anchors, id) || id == "nav") {
+			if seen[id] {
 				continue
 			}
 			seen[id] = true
+			// Older layouts allowed navigation in More. An omitted group stays hidden.
+			if level == "level2" && id == "nav" {
+				menu["level1"] = append(menu["level1"].([]string), id)
+				continue
+			}
 			list = append(list, id)
 		}
 		if level == "level1" {
-			for _, id := range []string{"nav", "@alas", "rotate"} {
+			for _, id := range catalog.Anchors {
 				if !seen[id] {
 					list = append(list, id)
 					seen[id] = true
