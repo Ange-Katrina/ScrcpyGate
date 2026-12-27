@@ -6,18 +6,15 @@ name: Upstream Canary
 # Go 和 Python 的投屏与控制协议需与内置版本匹配。所以上游发新版时
 # **不能**直接把它当成正式镜像推 `latest` —— 那样等于把一个没人验证过的二进制
 # 发给所有部署。这条流水线只做两件事：
-#   1. 每周检查上游最新 release，和仓库内置版本比对；
+#   1. 手动检查上游最新 release，和仓库内置版本比对；
 #   2. 上游更新时，用官方资产 `scrcpy-server-v<版本>`（按上游 SHA256SUMS.txt 校验）
 #      构建 canary 镜像并推 `scrcpy-<版本>-canary` / `canary` / `sha-<短sha>`，
 #      然后在仓库里开/更新一个 issue 提醒人工验证。**`latest` 与正式版本标签一动不动。**
 #
 # 人工验证通过后，维护者替换仓库里的 `scrcpy-server`、更新 THIRD_PARTY.md 的
-# Version/SHA-256，正式镜像由既有的 Builds.yml 按 `v*` 标签发布。
+# Version/SHA-256，正式镜像由 Builds.yml 按主分支和 `v*` 标签发布。
 
 on:
-  schedule:
-    # 每周一 02:00 UTC（北京时间 10:00）
-    - cron: "0 2 * * 1"
   workflow_dispatch:
     inputs:
       scrcpy_version:
@@ -28,10 +25,6 @@ on:
         description: "即使该 canary 标签已存在也重新构建"
         type: boolean
         default: false
-  push:
-    # 只看这条工作流自己的改动：改完立刻自测一次「检测 + 跳过」路径。
-    paths:
-      - ".github/workflows/Upstream-Canary.yml"
 
 permissions:
   contents: read
@@ -247,7 +240,7 @@ jobs:
           exit 1
 
       - name: Open or refresh the verification issue
-        if: steps.decide.outputs.action == 'canary' && steps.exists.outputs.skip != 'true'
+        if: github.event.repository.has_issues && steps.decide.outputs.action == 'canary' && steps.exists.outputs.skip != 'true'
         # 仓库没开 Issues 时不要让整条流水线失败：镜像已经推上去了，摘要里也有同样信息。
         continue-on-error: true
         env:
@@ -271,7 +264,7 @@ jobs:
           验证通过后请：
           1. 用该版本官方资产替换仓库里的 \`scrcpy-server\`；
           2. 更新第三方声明和校验值，同步 Go 和 Python 的启动参数与协议实现，重新构建定制包。
-          3. 打 \`v*\` 标签，由 Builds.yml 发布正式镜像（\`latest\` 只在正式发布时移动）。
+          3. 打 \`v*\` 标签，由 Builds.yml 发布正式镜像（\`latest\` 跟随 main 主分支）。
 
           验证不通过就直接关闭本 issue，并记录不兼容点。
           EOF

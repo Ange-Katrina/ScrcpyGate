@@ -54,3 +54,41 @@ class SourceValidationTests(unittest.TestCase):
         (self.root / "VERSION").unlink()
         with self.assertRaisesRegex(ValueError, "Tracked paths missing or not regular files: VERSION"):
             ci.check_files()
+
+
+class ImagePublicationTests(unittest.TestCase):
+    """Only the independent repository can move the public gateway tags."""
+
+    def metadata(self, ref, event="push", repository="NEANC/ScrcpyGate"):
+        """Use a deterministic checkout version without reading a live repository."""
+        with patch.object(ci, "source_version", return_value="3.0.0"):
+            return ci.image_metadata(event, ref, "d" * 40, repository)
+
+    def test_main_publishes_to_the_project(self):
+        """Automatic and manual builds must agree on the image consumed by Compose."""
+        for event in ("push", "workflow_dispatch"):
+            data = self.metadata("refs/heads/main", event)
+            self.assertEqual(data["image"], "ghcr.io/neanc/scrcpygate")
+            self.assertEqual(data["publish"], "true")
+            self.assertIn(data["image"] + ":latest", data["tags"])
+            self.assertIn(data["image"] + ":sha-" + "d" * 40, data["tags"])
+
+    def test_other_sources_never_publish(self):
+        """A fork, old branch or PR cannot publish this gateway."""
+        for ref, event, repo in (
+            ("heads/dev", "push", "NEANC/ScrcpyGate"),
+            ("heads/dev-WebRTC", "workflow_dispatch", "NEANC/ScrcpyGate"),
+            ("heads/main", "push", "other/ScrcpyGate"),
+            ("pull/1/merge", "pull_request", "NEANC/ScrcpyGate"),
+        ):
+            data = self.metadata("refs/" + ref, event, repo)
+            self.assertEqual((data["publish"], data["tags"]), ("false", []))
+
+    def test_tag_does_not_move_main(self):
+        """Rebuilding a release must never downgrade the rolling tag."""
+        data = self.metadata("refs/tags/v3.0.0")
+        self.assertEqual(data["version"], "3.0.0")
+        self.assertIn(data["image"] + ":v3.0.0", data["tags"])
+        self.assertNotIn(data["image"] + ":latest", data["tags"])
+        with self.assertRaises(ValueError):
+            self.metadata("refs/tags/v2.11.1")

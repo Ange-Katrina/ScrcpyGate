@@ -38,31 +38,25 @@ def source_version() -> str:
 
 
 def image_metadata(event: str, ref: str, sha: str, repository: str) -> dict[str, object]:
+    """Only validated builds from this repository's main branch move the rolling tags."""
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError("Expected a full commit SHA")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
         raise ValueError("Invalid repository name")
-    image = f"ghcr.io/{repository.split('/')[0].lower()}/scrcpygate"
+    image = "ghcr.io/neanc/scrcpygate"
     source = source_version()
-    channel = "pr" if event == "pull_request" else "preview"
-    branch_tag = {"refs/heads/main": "edge", "refs/heads/dev": "dev", "refs/heads/dev-WebRTC": "dev-WebRTC"}.get(ref)
-    if branch_tag:
-        channel = ref.rsplit("/", 1)[-1]
+    publish = repository.lower() == "neanc/scrcpygate" and event in {"push", "workflow_dispatch"}
+    channel = "pr" if event == "pull_request" else "main"
     build_version = f"{source}-dev.{channel}.g{sha[:12]}"
-    publish = event in {"push", "workflow_dispatch"}
-    tags = [f"{image}:sha-{sha}"]
-    if branch_tag:
-        tags.append(f"{image}:{branch_tag}")
+    tags = []
+    if ref == "refs/heads/main":
+        tags = [f"{image}:sha-{sha}", f"{image}:edge", f"{image}:latest"]
     elif ref.startswith("refs/tags/"):
         version = ref.removeprefix("refs/tags/")
-        match = validate_release_tag(version)
         if version != "v" + source:
             raise ValueError("Release tag must match the version recorded in VERSION")
         build_version = source
-        prerelease = match.group(4)
-        tags.append(f"{image}:{version}")
-        if prerelease is None:
-            tags.append(f"{image}:latest")
+        tags = [f"{image}:{version}"]
     else:
         publish = False
     validate_release_tag("v" + build_version)
