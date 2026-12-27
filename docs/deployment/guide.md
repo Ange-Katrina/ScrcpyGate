@@ -4,7 +4,7 @@
 
 ## Quick start
 
-Use Docker Engine with Compose 2.24+ in the directory containing the Compose files. By default the host listens on `127.0.0.1:5000` only. For remote setup, keep this tunnel open on your computer and visit [the login page](http://127.0.0.1:5000). If you have already configured an HTTPS URL, use that address.
+Use Docker Engine with Compose 2.24+ in the directory containing the Compose files. By default the host listens on `127.0.0.1:5000` only. For remote setup, keep this tunnel open on your computer and visit [the login page](http://127.0.0.1:5000). For an initialized site with HTTPS configured, use that address.
 
 ```sh
 ssh -N -L 5000:127.0.0.1:5000 user@server
@@ -19,17 +19,21 @@ Download `compose.yaml` as shown in [Quick start](../../README.md#quick-start). 
 | Use a phone or emulator you already have | `docker compose up -d --wait` | Add the device and optionally enable ALAS |
 | Include an emulator and ALAS | `docker compose -f compose.full.yaml up -d --wait` | Automatically bind `admin → ReDroid → alas` |
 
-Choose one command. The projects are `scrcpygate` and `scrcpygate-full`. Each runs independently. The commands below and the admin recovery prompts assume the standalone gateway. For the full project, add `-f compose.full.yaml` after `docker compose` in every command, including password retrieval, logging and shutdown.
+Choose one command. The projects are `scrcpygate` and `scrcpygate-full`. Each runs independently. The commands below and the admin recovery prompts assume the standalone gateway. For the full project, add `-f compose.full.yaml` after `docker compose` in every command, including password reset, logging and shutdown.
 
 ```sh
 docker compose ps
-docker compose exec scrcpygate cat /app/data/initial_admin_password.txt
 ```
 
-Sign in as `admin` and change the password. This removes the password file. To reset a forgotten admin password, run the following command in a private terminal and store the output securely.
+**Keep the gateway private during setup.** Open [the login page](http://127.0.0.1:5000/login) locally or via SSH. On an empty site the first person to complete setup becomes the administrator. Enter and confirm a password for `admin` (at least 12 characters by default). You go straight to the workbench. The database stores only a password hash. Enable the public reverse proxy after signing in.
 
-```sh
-docker compose exec -e SCRCPYGATE_SHOW_GENERATED_PASSWORD=true scrcpygate /app/bin/scrcpygate reset-admin
+Existing accounts keep their passwords. On startup the gateway removes any old initial password file. If you forgot your password, never signed in to an older installation or imported users without an administrator, use Bash on the server to enter a new password. The command reads it from standard input and revokes all sessions for `admin`.
+
+```bash
+read -rs -p "New admin password: " password
+printf '\n'
+printf '%s\n' "$password" | docker compose exec -T scrcpygate /app/bin/scrcpygate reset-admin
+unset password
 ```
 
 ### First boot of the full project

@@ -42,7 +42,9 @@ The Auto preset shares one encoder per device. `SG_AUTO_UPLINK_MBPS` defaults to
 
 To reuse runtime YAML, mount it read-only and point `SCRCPYGATE_CONFIG_FILE` to its container path. The limit is 64 KiB. Supported groups are `encoder`, `adb`, `transport`, `logs`, `sessions` and `login`. See the [runtime catalog](../../server/internal/config/runtime.json) for keys. No YAML is mounted by default. Keep secrets and deployment ports outside runtime settings.
 
-The initial password is random by default. To supply one, mount a file and set `INITIAL_ADMIN_PASSWORD_FILE` before first boot. It only affects creation of the initial admin. The ALAS and OnePush encryption key lives in `.alas-token-encryption-key` in the data volume by default. Use `ALAS_TOKEN_ENCRYPTION_KEY_FILE` for an external key file. [Back up](guide.md#backups-and-recovery) before rotating keys.
+Set the `admin` password on the login page before publishing the gateway. For unattended deployments, an explicitly supplied `INITIAL_ADMIN_PASSWORD_FILE` still works on an empty database. The gateway never writes a plaintext password file.
+
+The ALAS and OnePush encryption key lives in `.alas-token-encryption-key` in the data volume by default. Use `ALAS_TOKEN_ENCRYPTION_KEY_FILE` for an external key file. [Back up](guide.md#backups-and-recovery) before rotating keys.
 
 ## Automatic stream cleanup
 

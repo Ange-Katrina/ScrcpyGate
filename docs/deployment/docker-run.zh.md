@@ -11,10 +11,9 @@ docker run -d --name scrcpygate --restart unless-stopped \
   -e SCRCPYGATE_COMPOSE_DEFAULTS=true -e SCRCPYGATE_WS_ONLY=true \
   ghcr.io/neanc/scrcpygate:latest
 docker logs --tail 20 scrcpygate
-docker exec scrcpygate cat /app/data/initial_admin_password.txt
 ```
 
-等待容器健康后，在 [登录页](http://127.0.0.1:5000) 使用 `admin` 登录并修改初始密码。按 [连接设备](guide.zh.md#连接设备) 添加设备。网关容器以 `app` 用户运行。
+等待容器健康后，在 [登录页](http://127.0.0.1:5000) 为 `admin` 设置密码，再开放外部访问。按 [连接设备](guide.zh.md#连接设备) 添加设备。网关容器以 `app` 用户运行。
 
 对外部署时，在镜像名之前添加 `-e PUBLIC_BASE_URL=https://gate.example.com` 并替换为自己的地址。代理配置见 [安全与反向代理](guide.zh.md#安全与反向代理)。
 

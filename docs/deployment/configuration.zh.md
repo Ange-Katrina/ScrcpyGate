@@ -42,7 +42,9 @@ PUBLIC_BASE_URL=https://gate.example.com
 
 旧站点可手动只读挂载运行参数 YAML，用 `SCRCPYGATE_CONFIG_FILE` 指向容器内路径。文件上限为 64 KiB，支持 `encoder`、`adb`、`transport`、`logs`、`sessions` 和 `login`，键名见 [运行参数表](../../server/internal/config/runtime.json)。默认不挂载 YAML。请将密钥和部署端口保留在运行参数之外。
 
-首次管理员密码默认随机生成。需预置时，可通过挂载文件并设置 `INITIAL_ADMIN_PASSWORD_FILE` 提供。该值仅影响首次创建管理员。ALAS 和 OnePush 的加密密钥默认保存在数据卷内的 `.alas-token-encryption-key`，外部密钥可用 `ALAS_TOKEN_ENCRYPTION_KEY_FILE` 指定。切换密钥前请先 [备份](guide.zh.md#备份与恢复)。
+先在登录页为 `admin` 设置密码，再对外开放。自动化部署可显式指定 `INITIAL_ADMIN_PASSWORD_FILE` 读取预置密码，仅对空库生效。网关不会生成密码或写入明文密码文件。
+
+ALAS 和 OnePush 的加密密钥默认保存在数据卷内的 `.alas-token-encryption-key`，外部密钥可用 `ALAS_TOKEN_ENCRYPTION_KEY_FILE` 指定。切换密钥前请先 [备份](guide.zh.md#备份与恢复)。
 
 ## 投屏自动停止策略
 

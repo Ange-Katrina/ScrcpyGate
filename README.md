@@ -26,7 +26,7 @@ ScrcpyGate is a self-hosted [scrcpy](https://github.com/Genymobile/scrcpy) gatew
 
 ## Quick start
 
-Use Docker Engine with Compose 2.24+ in an empty directory. **Choose one deployment.** Compose pulls `ghcr.io/neanc/scrcpygate:latest`. No source checkout or `.env` file is needed. The last command in each block shows the initial password.
+Use Docker Engine with Compose 2.24+ in an empty directory. **Choose one deployment.** Compose pulls `ghcr.io/neanc/scrcpygate:latest`. No source checkout or `.env` file is needed.
 
 ### Gateway only
 
@@ -35,7 +35,6 @@ Use [compose.yaml](compose.yaml) with an existing emulator or phone. Only Scrcpy
 ```sh
 curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/master/compose.yaml
 docker compose up -d --wait
-docker compose exec scrcpygate cat /app/data/initial_admin_password.txt
 ```
 
 In **Devices → Add device**, enter an ADB address. A bare IP uses port `5555`. The name is optional. For wireless debugging use the device's connection port and accept the authorization prompt. You can [connect ALAS](#connect-alas) later.
@@ -48,14 +47,13 @@ Use [compose.full.yaml](compose.full.yaml) on an x86_64 Linux host with BinderFS
 curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/master/compose.yaml
 curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/master/compose.full.yaml
 docker compose -f compose.full.yaml up -d --wait
-docker compose -f compose.full.yaml exec scrcpygate cat /app/data/initial_admin_password.txt
 ```
 
-On first boot the gateway connects to ALAS on the private network and binds the `ReDroid` device and default `alas` profile to `admin`. No game is installed or started. The two projects use separate data volumes and the same default host port.
+When you create the first administrator, the gateway connects to ALAS on the private network and binds the `ReDroid` device and default `alas` profile to `admin`. No game is installed or started. The two projects use separate data volumes and the same default host port.
 
 ### Sign in and share access
 
-Open [127.0.0.1:5000](http://127.0.0.1:5000) as `admin` and change the password. This removes the initial password file. Use an [SSH tunnel](docs/deployment/guide.md#quick-start) for remote setup. Select a device in the workbench to view it and acquire control for input.
+**Before exposing the gateway**, open [the login page](http://127.0.0.1:5000/login) locally or through an [SSH tunnel](docs/deployment/guide.md#quick-start). Choose and confirm a password for `admin` (at least 12 characters by default). You will enter the workbench immediately. Existing accounts keep their passwords.
 
 For external access, proxy HTTPS and WebSockets to `127.0.0.1:5000`. Set `PUBLIC_BASE_URL=https://gate.example.com` in `.env` using your own URL and recreate the gateway. Keep ADB, ALAS and UDP ports private. [See the Nginx example](docs/deployment/guide.md#security-model).
 

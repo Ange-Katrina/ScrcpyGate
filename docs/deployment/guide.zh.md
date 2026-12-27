@@ -4,7 +4,7 @@
 
 ## 快速开始
 
-安装 Docker Engine 和 Compose 插件 2.24+，在存放 Compose 文件的目录操作。默认只监听宿主机 `127.0.0.1:5000`。远程部署时，在自己的电脑上保持下列 SSH 连接，再打开 [本机登录页](http://127.0.0.1:5000)。已设置 HTTPS 公网地址时直接访问该域名。
+安装 Docker Engine 和 Compose 插件 2.24+，在存放 Compose 文件的目录操作。默认只监听宿主机 `127.0.0.1:5000`。远程部署时，在自己的电脑上保持下列 SSH 连接，再打开 [本机登录页](http://127.0.0.1:5000)。已完成初始化并配置 HTTPS 的站点可直接访问该域名。
 
 ```sh
 ssh -N -L 5000:127.0.0.1:5000 user@server
@@ -19,17 +19,21 @@ ssh -N -L 5000:127.0.0.1:5000 user@server
 | 已有手机或模拟器 | `docker compose up -d --wait` | 添加设备，需要时启用 ALAS |
 | 同时创建模拟器和 ALAS | `docker compose -f compose.full.yaml up -d --wait` | 自动建立 `admin → ReDroid → alas` 关联 |
 
-只执行一行。独立版使用项目 `scrcpygate`，整套版使用 `scrcpygate-full`，文件不能叠加。下文命令和后台解封提示以独立版为例，整套版在 `docker compose` 后始终加 `-f compose.full.yaml`，包括查看密码、日志和备份前停服。
+只执行一行。独立版使用项目 `scrcpygate`，整套版使用 `scrcpygate-full`，文件不能叠加。下文命令和后台解封提示以独立版为例，整套版在 `docker compose` 后始终加 `-f compose.full.yaml`，包括重置密码、查看日志和备份前停服。
 
 ```sh
 docker compose ps
-docker compose exec scrcpygate cat /app/data/initial_admin_password.txt
 ```
 
-用 `admin` 登录后改密，密码文件随即删除。忘记密码时，在可信终端执行以下命令重置管理员密码并妥善保存输出。
+**首次设密前保持端口仅本机可用。** 在本机或通过 SSH 隧道打开 [登录页](http://127.0.0.1:5000/login)。空站点上第一个成功提交的人会成为管理员。为 `admin` 设置并确认新密码（默认至少 12 个字符）后直接进入工作台，再启用公开反向代理。网关仅在数据库中保存密码哈希。
 
-```sh
-docker compose exec -e SCRCPYGATE_SHOW_GENERATED_PASSWORD=true scrcpygate /app/bin/scrcpygate reset-admin
+已有账户沿用原密码。升级启动时网关会清除旧版遗留的初始密码文件。如果忘记密码、从未登录过旧版，或旧数据库只有普通用户，请在服务器的 Bash 终端输入新密码。命令从标准输入读取密码，会注销 `admin` 的所有会话。
+
+```bash
+read -rs -p "New admin password: " password
+printf '\n'
+printf '%s\n' "$password" | docker compose exec -T scrcpygate /app/bin/scrcpygate reset-admin
+unset password
 ```
 
 ### 整套版的首次启动

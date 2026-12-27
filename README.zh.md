@@ -26,7 +26,7 @@ ScrcpyGate 是基于 [scrcpy](https://github.com/Genymobile/scrcpy) 的自托管
 
 ## 快速开始
 
-安装 Docker Engine 和 Compose 2.24+，在空目录中**任选一套**。Compose 会拉取 `ghcr.io/neanc/scrcpygate:latest`，无需源码或 `.env`。每组最后一条命令显示初始密码。
+安装 Docker Engine 和 Compose 2.24+，在空目录中**任选一套**。Compose 会拉取 `ghcr.io/neanc/scrcpygate:latest`，无需源码或 `.env`。
 
 ### 独立网关
 
@@ -35,7 +35,6 @@ ScrcpyGate 是基于 [scrcpy](https://github.com/Genymobile/scrcpy) 的自托管
 ```sh
 curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/master/compose.yaml
 docker compose up -d --wait
-docker compose exec scrcpygate cat /app/data/initial_admin_password.txt
 ```
 
 在「设备管理 → 新建设备」填写 ADB 地址。只填 IP 会补上 `:5555`，名称可留空。无线调试请使用设备显示的连接端口并按提示授权。需要时再 [连接 ALAS](#连接-alas)。
@@ -48,14 +47,13 @@ docker compose exec scrcpygate cat /app/data/initial_admin_password.txt
 curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/master/compose.yaml
 curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/master/compose.full.yaml
 docker compose -f compose.full.yaml up -d --wait
-docker compose -f compose.full.yaml exec scrcpygate cat /app/data/initial_admin_password.txt
 ```
 
-新装时，网关通过内部网络连接 ALAS，将 `ReDroid` 和默认配置 `alas` 绑定到 `admin`。不会安装游戏或启动游戏任务。两套部署使用独立数据卷，默认占用相同的本机端口。
+创建首个管理员时，网关通过内部网络连接 ALAS，将 `ReDroid` 和默认配置 `alas` 绑定到 `admin`。不会安装游戏或启动游戏任务。两套部署使用独立数据卷，默认占用相同的本机端口。
 
 ### 登录和对外访问
 
-打开 [127.0.0.1:5000](http://127.0.0.1:5000)，使用 `admin` 登录并改密。改密后初始密码文件自动删除。远程首次登录可用 [SSH 隧道](docs/deployment/guide.zh.md#快速开始)。在工作台选中设备开始投屏，取得控制权后即可操作。
+**先设密，再开放反向代理。** 在本机或通过 [SSH 隧道](docs/deployment/guide.zh.md#快速开始) 打开 [登录页](http://127.0.0.1:5000/login)，为 `admin` 输入两次新密码（默认至少 12 个字符）。点击「设置密码并登录」即可进入工作台。已有账户继续使用原密码。
 
 对外只需将支持 WebSocket 的 HTTPS 反向代理指向 `127.0.0.1:5000`。把 `PUBLIC_BASE_URL=https://gate.example.com` 换成自己的地址写入 `.env`，重新创建网关。无需公开 ADB、ALAS 或 UDP 端口。[查看 Nginx 示例](docs/deployment/guide.zh.md#安全与反向代理)
 

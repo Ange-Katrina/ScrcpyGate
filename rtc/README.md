@@ -97,9 +97,9 @@ rtc_lab() {
         -f rtc/lab.yaml "$@"
 }
 rtc_lab up -d --build --wait
-rtc_lab exec -T scrcpygate cat /app/data/initial_admin_password.txt
 ~~~
 
+在可信内网打开试跑站点的登录页，为 `admin` 设置并确认密码。
 预检读取 Compose 的实际配置，检查宿主网卡、HTTP 和 UDP 端口占用及两个 helper 的 ELF 架构。ADB 授权和 UDP 连通性需另外实测。用 `ip -br -4 addr show up` 找宿主内网地址。试跑环境的 HTTP 与 UDP 可同为 5001，协议相互独立。若有冲突，分别调整 `SG_RTC_LAB_HTTP_PORT` 和 `SG_RTC_UDP_PORT` 后重新预检。
 
 试跑容器使用自身文件系统内的 ADB socket，不占用或复用宿主机的 TCP 5037。已有的宿主机 ADB 授权不会自动复用。若手机使用「无线调试」配对，在容器启动后运行 `rtc_lab exec scrcpygate adb pair <设备IPv4:配对端口>` 并在提示时输入手机显示的配对码；添加设备仍使用手机显示的**连接端口**，不是配对端口。普通已开启 TCP 调试的测试机按设备提示授权。查看容器内状态用 `rtc_lab exec -T scrcpygate adb devices -l`；不要重启宿主机的 ADB 来修复试跑实例。

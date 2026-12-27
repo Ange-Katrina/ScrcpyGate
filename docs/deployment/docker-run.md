@@ -11,10 +11,9 @@ docker run -d --name scrcpygate --restart unless-stopped \
   -e SCRCPYGATE_COMPOSE_DEFAULTS=true -e SCRCPYGATE_WS_ONLY=true \
   ghcr.io/neanc/scrcpygate:latest
 docker logs --tail 20 scrcpygate
-docker exec scrcpygate cat /app/data/initial_admin_password.txt
 ```
 
-Wait for the container to become healthy, then open [the login page](http://127.0.0.1:5000) as `admin` and change the password. Follow [Connect a device](guide.md#connect-a-device). The gateway runs as the `app` user.
+Wait for the container to become healthy, then open [the login page](http://127.0.0.1:5000) and set the `admin` password before enabling external access. Follow [Connect a device](guide.md#connect-a-device). The gateway runs as the `app` user.
 
 For external access add `-e PUBLIC_BASE_URL=https://gate.example.com` with your own URL before the image name. See the [proxy example](guide.md#security-model).
 
