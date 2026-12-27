@@ -20,11 +20,11 @@ Release 或 GHCR。
 
 - 源码运行和本地 Docker 构建读取 `VERSION`。
 - 管理后台侧栏、登录页底部和 OpenAPI 版本保持一致。
-- CI 分支构建附带开发标识，例如 `1.0.0-dev.main.g0123456789ab`；PR 使用
+- CI 分支构建附带开发标识，例如 `1.0.0-dev.master.g0123456789ab`；PR 使用
   `dev.pr`。这些标识包含提交缩写，方便追踪具体镜像。
 - 标签构建必须与 `VERSION` 完全匹配；`VERSION=1.0.0` 时仅接受 `v1.0.0`。
   CI 同时写入 OCI 镜像版本标签。
-- `main` 验证通过后发布 `latest`、`edge` 和 `sha-<完整提交哈希>`。
+- `master` 验证通过后发布 `latest`、`edge` 和 `sha-<完整提交哈希>`。
   标签构建只发布带 `v` 前缀的对应版本。
 - 旧 `.env` 中的 `SCRCPYGATE_VERSION` 仅作为旧部署兼容回退，不能覆盖当前
   镜像内的版本。

@@ -64,10 +64,11 @@ class ImagePublicationTests(unittest.TestCase):
         with patch.object(ci, "source_version", return_value="3.0.0"):
             return ci.image_metadata(event, ref, "d" * 40, repository)
 
-    def test_main_publishes_to_the_project(self):
+    def test_master_publishes_to_the_project(self):
         """Automatic and manual builds must agree on the image consumed by Compose."""
         for event in ("push", "workflow_dispatch"):
-            data = self.metadata("refs/heads/main", event)
+            data = self.metadata("refs/heads/master", event)
+            self.assertEqual(data["version"], "3.0.0-dev.master.g" + "d" * 12)
             self.assertEqual(data["image"], "ghcr.io/neanc/scrcpygate")
             self.assertEqual(data["publish"], "true")
             self.assertIn(data["image"] + ":latest", data["tags"])
@@ -78,13 +79,15 @@ class ImagePublicationTests(unittest.TestCase):
         for ref, event, repo in (
             ("heads/dev", "push", "NEANC/ScrcpyGate"),
             ("heads/dev-WebRTC", "workflow_dispatch", "NEANC/ScrcpyGate"),
-            ("heads/main", "push", "other/ScrcpyGate"),
+            ("heads/main", "push", "NEANC/ScrcpyGate"),
+            ("heads/main", "workflow_dispatch", "NEANC/ScrcpyGate"),
+            ("heads/master", "push", "other/ScrcpyGate"),
             ("pull/1/merge", "pull_request", "NEANC/ScrcpyGate"),
         ):
             data = self.metadata("refs/" + ref, event, repo)
             self.assertEqual((data["publish"], data["tags"]), ("false", []))
 
-    def test_tag_does_not_move_main(self):
+    def test_tag_does_not_move_master(self):
         """Rebuilding a release must never downgrade the rolling tag."""
         data = self.metadata("refs/tags/v3.0.0")
         self.assertEqual(data["version"], "3.0.0")

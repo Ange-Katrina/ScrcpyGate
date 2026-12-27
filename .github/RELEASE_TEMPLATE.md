@@ -28,7 +28,7 @@ Do not present PR checks as proof that the tagged image has been published. -->
 | Verified Docker image | <!-- ghcr.io/neanc/scrcpygate@sha256:<verified digest> --> |
 | Architectures | <!-- List the architectures verified for this exact image --> |
 
-Server deployment is manual. Follow the [deployment guide](https://github.com/NEANC/ScrcpyGate/blob/main/docs/deployment/ci-cd.md#deploy-manually).
+Server deployment is manual. Follow the [deployment guide](https://github.com/NEANC/ScrcpyGate/blob/master/docs/deployment/ci-cd.md#deploy-manually).
 
 ## Full changelog
 

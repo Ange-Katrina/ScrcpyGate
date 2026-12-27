@@ -2,10 +2,10 @@ name: Builds
 
 on:
   push:
-    branches: [main]
+    branches: [master]
     tags: ["v*"]
   pull_request:
-    branches: [main]
+    branches: [master]
   workflow_dispatch:
 
 permissions:
@@ -254,11 +254,11 @@ jobs:
             test "$revision" = "$GITHUB_SHA"
             test "$(docker inspect --format '{{.Architecture}}' "scrcpygate-ci:$arch")" = "$arch"
           done
-      - name: Reject a superseded main build before publishing
-        if: github.ref == 'refs/heads/main'
+      - name: Reject a superseded master build before publishing
+        if: github.ref == 'refs/heads/master'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha)" = "$GITHUB_SHA"
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io

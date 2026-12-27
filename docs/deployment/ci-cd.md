@@ -8,10 +8,10 @@
 
 | Event | Result |
 | --- | --- |
-| PR targeting `main` | Validation only |
-| Push to `main` | Publish `latest`, `edge` and `sha-<full-commit>` |
+| PR targeting `master` | Validation only |
+| Push to `master` | Publish `latest`, `edge` and `sha-<full-commit>` |
 | Git tag matching `VERSION` | Publish only that tag, e.g. `v3.0.0`, leaving `latest` unchanged |
-| Manual run | Publish only from `main` or a matching version tag |
+| Manual run | Publish only from `master` or a matching version tag |
 
 The workflow checks Go, Python, frontend code, both Compose configurations, dependencies and secrets. Native amd64 and arm64 jobs build the gateway and check first login, password rotation, persistence and the ALAS companion. After both images pass scanning, the publishing job verifies the files, assembles the multi-platform image, attests provenance and software bills of materials (SBOMs), then updates the tags.
 

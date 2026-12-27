@@ -38,7 +38,7 @@ def source_version() -> str:
 
 
 def image_metadata(event: str, ref: str, sha: str, repository: str) -> dict[str, object]:
-    """Only validated builds from this repository's main branch move the rolling tags."""
+    """Only validated builds from this repository's master branch move the rolling tags."""
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError("Expected a full commit SHA")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
@@ -46,10 +46,10 @@ def image_metadata(event: str, ref: str, sha: str, repository: str) -> dict[str,
     image = "ghcr.io/neanc/scrcpygate"
     source = source_version()
     publish = repository.lower() == "neanc/scrcpygate" and event in {"push", "workflow_dispatch"}
-    channel = "pr" if event == "pull_request" else "main"
+    channel = "pr" if event == "pull_request" else "master"
     build_version = f"{source}-dev.{channel}.g{sha[:12]}"
     tags = []
-    if ref == "refs/heads/main":
+    if ref == "refs/heads/master":
         tags = [f"{image}:sha-{sha}", f"{image}:edge", f"{image}:latest"]
     elif ref.startswith("refs/tags/"):
         version = ref.removeprefix("refs/tags/")

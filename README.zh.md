@@ -6,7 +6,7 @@
 
 **在浏览器里共享 Android 设备。多人同时观看，一人操作。**
 
-[![Builds](https://github.com/NEANC/ScrcpyGate/actions/workflows/Builds.yml/badge.svg?branch=main)](https://github.com/NEANC/ScrcpyGate/actions/workflows/Builds.yml?query=branch%3Amain)
+[![Builds](https://github.com/NEANC/ScrcpyGate/actions/workflows/Builds.yml/badge.svg?branch=master)](https://github.com/NEANC/ScrcpyGate/actions/workflows/Builds.yml?query=branch%3Amaster)
 [![Container](https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-2496ED.svg)](https://github.com/users/NEANC/packages/container/package/scrcpygate)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
@@ -33,7 +33,7 @@ ScrcpyGate 是基于 [scrcpy](https://github.com/Genymobile/scrcpy) 的自托管
 已有模拟器或手机时使用 [compose.yaml](compose.yaml)。只启动 ScrcpyGate，ALAS 默认关闭。
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/main/compose.yaml
+curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/master/compose.yaml
 docker compose up -d --wait
 docker compose exec scrcpygate cat /app/data/initial_admin_password.txt
 ```
@@ -45,8 +45,8 @@ docker compose exec scrcpygate cat /app/data/initial_admin_password.txt
 [compose.full.yaml](compose.full.yaml) 适用于支持 BinderFS 和 PSI 的 Linux x86_64 主机。仅 ReDroid 需要特权容器。首次启动会从 GitHub 下载 [ALAS 源码](https://github.com/LmeSzinc/AzurLaneAutoScript)，使用 [NEANC 的 Pixi Docker 镜像](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker)。
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/main/compose.yaml
-curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/main/compose.full.yaml
+curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/master/compose.yaml
+curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/master/compose.full.yaml
 docker compose -f compose.full.yaml up -d --wait
 docker compose -f compose.full.yaml exec scrcpygate cat /app/data/initial_admin_password.txt
 ```

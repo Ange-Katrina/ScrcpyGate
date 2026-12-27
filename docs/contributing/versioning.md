@@ -25,11 +25,11 @@ Check the image and GitHub Release separately for publication status.
 - Source runs and local Docker builds use `VERSION`.
 - The API's OpenAPI version, administrator sidebar and login footer share the
   same runtime version.
-- `main` and PR builds append a development identifier, for example
-  `1.0.0-dev.main.g0123456789ab`. This distinguishes snapshots from a release.
+- `master` and PR builds append a development identifier, for example
+  `1.0.0-dev.master.g0123456789ab`. This distinguishes snapshots from a release.
 - A tag build requires the exact tag `v` plus `VERSION`. Its image version is
   the source version; CI also records it in `org.opencontainers.image.version`.
-- Verified `main` builds publish `latest`, `edge` and `sha-<full-commit>`.
+- Verified `master` builds publish `latest`, `edge` and `sha-<full-commit>`.
   A tag build publishes only the matching version, including its `v` prefix.
 - `SCRCPYGATE_VERSION` remains a compatibility fallback for legacy runtime
   layouts without a valid version file. An old `.env` value cannot override the

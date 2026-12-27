@@ -20,7 +20,7 @@ and device examples when preparing a reproduction.
 
 ## Making a change
 
-1. Create a focused branch from the current `main`, for example
+1. Create a focused branch from the current `master`, for example
    `git switch -c fix/describe-the-change`.
 2. Keep changes limited to one problem and update affected documentation.
    Keep the English and Chinese README/deployment guides consistent.
@@ -90,11 +90,11 @@ for English titles, concise before/after descriptions, validation results,
 upgrade notes and release category labels. New PRs use the repository template;
 GitHub's generated release notes group merged PRs by label.
 
-Target `NEANC/ScrcpyGate:main` when opening a pull request. Check
+Target `NEANC/ScrcpyGate:master` when opening a pull request. Check
 `Source and workflow checks`, `Verify image (amd64)`, and `Verify image (arm64)`.
-Keep your branch current with `main` and resolve review conversations before merging.
+Keep your branch current with `master` and resolve review conversations before merging.
 
-PRs only run checks. Verified `main` builds publish `latest`, `edge` and a full
+PRs only run checks. Verified `master` builds publish `latest`, `edge` and a full
 commit SHA tag to `ghcr.io/neanc/scrcpygate`. A Git tag matching `v` plus
 `VERSION` publishes the corresponding version without moving `latest`. See the [release guide](docs/deployment/ci-cd.md) for digest deployment,
 prereleases, and publication recovery.

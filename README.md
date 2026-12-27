@@ -6,7 +6,7 @@
 
 **Share Android devices in a browser. Many viewers, one controller per device.**
 
-[![Builds](https://github.com/NEANC/ScrcpyGate/actions/workflows/Builds.yml/badge.svg?branch=main)](https://github.com/NEANC/ScrcpyGate/actions/workflows/Builds.yml?query=branch%3Amain)
+[![Builds](https://github.com/NEANC/ScrcpyGate/actions/workflows/Builds.yml/badge.svg?branch=master)](https://github.com/NEANC/ScrcpyGate/actions/workflows/Builds.yml?query=branch%3Amaster)
 [![Container](https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-2496ED.svg)](https://github.com/users/NEANC/packages/container/package/scrcpygate)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
@@ -33,7 +33,7 @@ Use Docker Engine with Compose 2.24+ in an empty directory. **Choose one deploym
 Use [compose.yaml](compose.yaml) with an existing emulator or phone. Only ScrcpyGate starts. ALAS is off by default.
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/main/compose.yaml
+curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/master/compose.yaml
 docker compose up -d --wait
 docker compose exec scrcpygate cat /app/data/initial_admin_password.txt
 ```
@@ -45,8 +45,8 @@ In **Devices → Add device**, enter an ADB address. A bare IP uses port `5555`.
 Use [compose.full.yaml](compose.full.yaml) on an x86_64 Linux host with BinderFS and PSI. Only ReDroid runs privileged. The first boot downloads [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) from GitHub and runs it with [NEANC's Pixi Docker image](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker).
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/main/compose.yaml
-curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/main/compose.full.yaml
+curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/master/compose.yaml
+curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/master/compose.full.yaml
 docker compose -f compose.full.yaml up -d --wait
 docker compose -f compose.full.yaml exec scrcpygate cat /app/data/initial_admin_password.txt
 ```

@@ -17,7 +17,7 @@ availability; there is no guaranteed response time or bug bounty program.
 
 ## Supported versions
 
-Security fixes currently target the latest `main` commit and its published
+Security fixes currently target the latest `master` commit and its published
 `latest` image. There are no maintained historical release branches yet.
 The `canary` channel is experimental. Report vulnerabilities found in any channel privately.
 
