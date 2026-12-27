@@ -22,7 +22,7 @@
 
 ## 为独立网关启用 WebRTC
 
-两个部署入口默认都使用 WebSocket，无需发布 UDP。要单独测试 WebRTC，请在源码根目录自建 `rtc.local.yaml`，按实际网络调整绑定并限制防火墙来源。
+两个部署入口默认都使用 WebSocket，无需发布 UDP。要单独测试 WebRTC，请在 `compose.yaml` 所在目录自建 `rtc.local.yaml`，按实际网络调整绑定并限制防火墙来源。
 
 ```yaml
 services:
@@ -34,7 +34,7 @@ services:
 ```
 
 ```sh
-docker compose -f compose.yaml -f rtc.local.yaml up -d --build --wait
+docker compose -f compose.yaml -f rtc.local.yaml up -d --wait
 docker compose -f compose.yaml -f rtc.local.yaml port --protocol udp scrcpygate 5001
 ```
 

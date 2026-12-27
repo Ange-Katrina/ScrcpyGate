@@ -90,15 +90,11 @@ for English titles, concise before/after descriptions, validation results,
 upgrade notes and release category labels. New PRs use the repository template;
 GitHub's generated release notes group merged PRs by label.
 
-Changes to `main` go through pull requests. Required checks are
+Target `NEANC/ScrcpyGate:main` when opening a pull request. Check
 `Source and workflow checks`, `Verify image (amd64)`, and `Verify image (arm64)`.
-Keep the branch current with `main` and resolve review conversations before
-merging. A second maintainer's approval is not required for this solo-maintained
-project. Direct pushes, force pushes, and branch deletion are blocked by the
-main ruleset.
+Keep your branch current with `main` and resolve review conversations before merging.
 
-PRs do not publish images. After merge, `main` publishes `edge` and a full commit
-SHA tag. Maintainers publish stable images by creating a `vMAJOR.MINOR.PATCH` tag;
-only stable version tags update `latest`. Do not add a version tag merely to run
-CI. See the [release guide](docs/deployment/ci-cd.md) for digest deployment,
+PRs only run checks. Verified `main` builds publish `latest`, `edge` and a full
+commit SHA tag to `ghcr.io/neanc/scrcpygate`. A Git tag matching `v` plus
+`VERSION` publishes the corresponding version without moving `latest`. See the [release guide](docs/deployment/ci-cd.md) for digest deployment,
 prereleases, and publication recovery.

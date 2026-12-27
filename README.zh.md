@@ -6,15 +6,17 @@
 
 **在浏览器里共享 Android 设备。多人同时观看，一人操作。**
 
-[![Builds](https://github.com/Ange-Katrina/ScrcpyGate/actions/workflows/Builds.yml/badge.svg?branch=dev)](https://github.com/Ange-Katrina/ScrcpyGate/actions/workflows/Builds.yml?query=branch%3Adev)
-[![Container](https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-2496ED.svg)](https://github.com/Ange-Katrina/ScrcpyGate/pkgs/container/scrcpygate)
+[![Builds](https://github.com/NEANC/ScrcpyGate/actions/workflows/Builds.yml/badge.svg?branch=main)](https://github.com/NEANC/ScrcpyGate/actions/workflows/Builds.yml?query=branch%3Amain)
+[![Container](https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-2496ED.svg)](https://github.com/users/NEANC/packages/container/package/scrcpygate)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 [English](README.md) · 简体中文
 
-[快速开始](#快速开始) · [界面预览](#界面预览) · [连接 ALAS](#连接-alas) · [使用文档](#使用文档) · [问题反馈](https://github.com/Ange-Katrina/ScrcpyGate/issues)
+[快速开始](#快速开始) · [界面预览](#界面预览) · [连接 ALAS](#连接-alas) · [使用文档](#使用文档) · [问题反馈](#反馈与致谢)
 
 </div>
+
+本版本由 [NEANC](https://github.com/NEANC/ScrcpyGate) 独立维护，基于 [Ange-Katrina/ScrcpyGate](https://github.com/Ange-Katrina/ScrcpyGate) 开发。
 
 ScrcpyGate 是基于 [scrcpy](https://github.com/Genymobile/scrcpy) 的自托管投屏平台。把手机或模拟器接入服务器后，团队成员登录网页就能查看获授权的设备，无需在自己的电脑上安装 ADB。
 
@@ -24,14 +26,15 @@ ScrcpyGate 是基于 [scrcpy](https://github.com/Genymobile/scrcpy) 的自托管
 
 ## 快速开始
 
-在本分支的源码根目录使用 Docker Engine 和 Compose 2.24 或更高版本。**任选一套**，首次启动无需准备 `.env`。以下每组第二条命令用于查看初始密码。
+安装 Docker Engine 和 Compose 2.24+，在空目录中**任选一套**。Compose 会拉取 `ghcr.io/neanc/scrcpygate:latest`，无需源码或 `.env`。每组最后一条命令显示初始密码。
 
 ### 独立网关
 
 已有模拟器或手机时使用 [compose.yaml](compose.yaml)。只启动 ScrcpyGate，ALAS 默认关闭。
 
 ```sh
-docker compose up -d --build --wait
+curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/main/compose.yaml
+docker compose up -d --wait
 docker compose exec scrcpygate cat /app/data/initial_admin_password.txt
 ```
 
@@ -42,7 +45,9 @@ docker compose exec scrcpygate cat /app/data/initial_admin_password.txt
 [compose.full.yaml](compose.full.yaml) 适用于支持 BinderFS 和 PSI 的 Linux x86_64 主机。仅 ReDroid 需要特权容器。首次启动会从 GitHub 下载 [ALAS 源码](https://github.com/LmeSzinc/AzurLaneAutoScript)，使用 [NEANC 的 Pixi Docker 镜像](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker)。
 
 ```sh
-docker compose -f compose.full.yaml up -d --build --wait
+curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/main/compose.yaml
+curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/main/compose.full.yaml
+docker compose -f compose.full.yaml up -d --wait
 docker compose -f compose.full.yaml exec scrcpygate cat /app/data/initial_admin_password.txt
 ```
 
@@ -107,10 +112,10 @@ flowchart LR
 | 参与开发 | [本地运行](docs/deployment/guide.zh.md#本地开发) · [贡献指南](CONTRIBUTING.md) · [持续集成与发布](docs/deployment/ci-cd.zh.md) |
 
 > [!IMPORTANT]
-> 升级前停服并备份全部数据卷、`.env` 和外部密钥。旧版绑定目录请先按 [迁移说明](server/PREVIEW.md#迁移演练与回退) 演练。
+> **3.0.0 升级提示**　Compose 改用预构建的 Go 网关。请同时更新所用的 Compose 文件，整套版需保留两个文件。升级前停服并备份全部数据卷、`.env` 和外部密钥。旧版绑定目录请先按 [迁移说明](server/PREVIEW.md#迁移演练与回退) 演练。
 
 ## 反馈与致谢
 
-遇到问题可在 [Issues](https://github.com/Ange-Katrina/ScrcpyGate/issues) 搜索或提交复现步骤。请先隐去设备地址、账号和密钥。安全漏洞请按[安全政策](SECURITY.md)私下报告。
+向[维护者](https://github.com/NEANC)反馈时，请附上镜像版本和复现步骤，隐去设备地址、账号和密钥。安全漏洞请按[安全政策](SECURITY.md)私下报告。
 
 感谢 [scrcpy](https://github.com/Genymobile/scrcpy)、[FastAPI](https://github.com/fastapi/fastapi) 和 [Lucide](https://lucide.dev/) 等开源项目。ScrcpyGate 采用 [Apache 2.0 许可证](LICENSE)，随附组件详见[第三方声明](THIRD_PARTY.md)。

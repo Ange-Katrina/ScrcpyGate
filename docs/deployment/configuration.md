@@ -4,7 +4,7 @@
 
 ## Start without configuration files
 
-A local deployment needs no configuration files. For a public HTTPS proxy create `.env` in the source root and set the actual browser URL.
+Local deployments need no `.env` file. For a public HTTPS proxy create `.env` next to `compose.yaml` and set the actual browser URL.
 
 ```dotenv
 PUBLIC_BASE_URL=https://gate.example.com
@@ -20,7 +20,7 @@ Apply changes with `docker compose up -d --wait scrcpygate` or `docker compose -
 | `WEB_SCRCPY_BIND` | `127.0.0.1` | Bind a protected LAN address for a remote proxy and restrict sources |
 | `TRUSTED_PROXY_IPS` | With a public URL, trust only the host end of the Docker bridge | For another proxy, enter the actual source IP seen by the gateway. Separate multiple IPs with commas |
 | `WEB_SCRCPY_DATA_HOST` | Project-specific `data` volume | Use an absolute writable directory when migrating |
-| `SCRCPYGATE_IMAGE` | Build this checkout | Select a [prebuilt image](ci-cd.md#deploy-manually) matching the project files |
+| `SCRCPYGATE_IMAGE` | `ghcr.io/neanc/scrcpygate:latest` | Select a [versioned or local image](ci-cd.md#deploy-manually) matching the project files |
 | `SCRCPYGATE_WS_ONLY` | `true` | Set to `false` when adding [direct WebRTC over UDP](../../rtc/README.md) |
 | `ADB_SERVER_SOCKET` | The gateway's own ADB service | Reuse a reachable, protected ADB server |
 | `ALAS_ALLOWED_HOSTS` / `ALAS_ALLOWED_CIDRS` | Local and selected private networks | Restrict or authorize specific ALAS destinations |

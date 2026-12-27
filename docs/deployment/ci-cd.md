@@ -4,33 +4,50 @@
 
 ## Triggers and checks
 
+[Builds](https://github.com/NEANC/ScrcpyGate/actions/workflows/Builds.yml) publishes from `NEANC/ScrcpyGate` to `ghcr.io/neanc/scrcpygate`. It needs no access to deployment servers.
+
 | Event | Result |
 | --- | --- |
-| PR targeting `main`, `dev` or `dev-WebRTC` | Source and image validation |
-| Push to those branches | Publish `edge`, `dev` or `dev-WebRTC` respectively |
-| Version tag matching `VERSION` | Publish the version tag and update `latest` for stable releases |
-| Manual run | Publish only on a release branch above or a valid version tag |
+| PR targeting `main` | Validation only |
+| Push to `main` | Publish `latest`, `edge` and `sha-<full-commit>` |
+| Git tag matching `VERSION` | Publish only that tag, e.g. `v3.0.0`, leaving `latest` unchanged |
+| Manual run | Publish only from `main` or a matching version tag |
 
-Every publication also creates `sha-<full-commit>`. The workflow publishes to `ghcr.io/<owner>/scrcpygate` and has no deployment server login.
+The workflow checks Go, Python, frontend code, both Compose configurations, dependencies and secrets. Native amd64 and arm64 jobs build the gateway and check first login, password rotation, persistence and the ALAS companion. After both images pass scanning, the publishing job verifies the files, assembles the multi-platform image, attests provenance and software bills of materials (SBOMs), then updates the tags.
 
-1. Check source files, workflows, dependencies and secrets. Validate both Compose configurations.
-2. Build the gateway on native amd64 and arm64 runners. Check RTC tools, container startup, first login, password rotation and persistence. Scan the image and generate an SBOM.
-3. Assemble verified images, attest provenance and SBOMs, and promote the tags. Grant the publishing job write access to Packages, OIDC and attestations. Check package visibility before distributing it.
-
-Image verification covers the gateway. Test privileged ReDroid, ALAS and real device streaming separately on a compatible Linux host.
+Test privileged ReDroid, ALAS and real device streaming separately. The manual `Upstream Canary` workflow tests newer [scrcpy](https://github.com/Genymobile/scrcpy) versions and leaves `latest` unchanged.
 
 ## Publish a release
 
-Follow the [versioning guide](../contributing/versioning.md) and merge the change to `VERSION`. Create the corresponding `vMAJOR.MINOR.PATCH` or prerelease tag on that commit. Prereleases leave `latest` unchanged. Verify platforms and the digest in the run summary. If publication is interrupted, check the candidate, attestations and tags before rerunning the failed jobs on the same ref.
+1. Enable Actions on this repository. The publishing job uses `GITHUB_TOKEN` with write access to Packages, OIDC and attestations.
+2. For `permission_denied: write_package`, check that `NEANC/ScrcpyGate` has **Write** under **Manage Actions access** in the [package settings](https://github.com/users/NEANC/packages/container/package/scrcpygate). Anonymous pulls require a public package. See [GitHub package permissions](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility).
+3. Follow the [versioning guide](../contributing/versioning.md) and create the matching `vMAJOR.MINOR.PATCH` or prerelease tag on the verified commit. Check platforms, digest and tags in the run summary. If interrupted, check the candidate and attestations before rerunning failed jobs on the same ref.
 
 ## Deploy manually
 
-Choose a matching Go image from a trusted successful build. Save the full reference as `SCRCPYGATE_IMAGE` in `.env`. Keep the previous reference and back up the data before updating. For a standalone gateway run the following commands.
+For a fresh installation see [Quick start](../../README.md#quick-start). Before upgrading, [back up the project](guide.md#backups-and-recovery) and keep the previous image reference. Use matching Compose files. The default tracks `latest`. To pin a verified digest set `SCRCPYGATE_IMAGE=ghcr.io/neanc/scrcpygate@sha256:<verified-digest>` in `.env`.
+
+Update a standalone gateway with these commands.
 
 ```sh
 docker compose pull scrcpygate
-docker compose up -d --no-build --wait scrcpygate
-docker compose ps
+docker compose up -d --wait
 ```
 
-For the full project add `-f compose.full.yaml` after `docker compose` in each command. Omit the trailing service name in the second command when starting the full project for the first time. Keep the matching checkout for the read-only ALAS companion module. To roll back, stop the project, restore the previous image reference and its data snapshot, and recreate the service. See [backups and recovery](guide.md#backups-and-recovery).
+For the full project recreate ALAS to load the matching companion. The ALAS checkout and profiles remain in their volume.
+
+```sh
+docker compose -f compose.full.yaml pull scrcpygate
+docker compose -f compose.full.yaml up -d --wait --force-recreate scrcpygate alas
+```
+
+### Import an Actions artifact
+
+Download `ScrcpyGate-linux-amd64` or `ScrcpyGate-linux-arm64` from the publishing run's Artifacts within seven days. Extract it on the target host and run the following commands.
+
+```sh
+sha256sum -c SHA256SUMS
+docker load -i image.tar
+```
+
+In `.env` next to `compose.yaml`, set `SCRCPYGATE_IMAGE=scrcpygate-ci:amd64` or `SCRCPYGATE_IMAGE=scrcpygate-ci:arm64` and run the startup command without the pull step. The full project still needs to download ALAS and ReDroid. For a local source build run `docker build -t scrcpygate:local .` in the source root and select `SCRCPYGATE_IMAGE=scrcpygate:local`.

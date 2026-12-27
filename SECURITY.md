@@ -2,8 +2,8 @@
 
 ## Reporting a vulnerability
 
-Use [GitHub private vulnerability reporting](https://github.com/Ange-Katrina/ScrcpyGate/security/advisories/new)
-to report a suspected vulnerability. Do not open a public issue with exploit
+Contact the [maintainer](https://github.com/NEANC) to arrange a private
+channel for reporting a suspected vulnerability. Do not open a public issue with exploit
 details or sensitive deployment information.
 
 Include the affected commit or image digest, deployment mode, expected and
@@ -18,9 +18,8 @@ availability; there is no guaranteed response time or bug bounty program.
 ## Supported versions
 
 Security fixes currently target the latest `main` commit and its published
-`edge` image. There are no maintained historical release branches yet.
-The `dev` and `canary` image channels are experimental and are not supported
-production releases. Report vulnerabilities found in any channel privately.
+`latest` image. There are no maintained historical release branches yet.
+The `canary` channel is experimental. Report vulnerabilities found in any channel privately.
 
 Deployments pinned to an older digest must explicitly update to receive fixes.
 An image passing CI does not establish that all device or ALAS integrations have

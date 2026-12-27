@@ -6,15 +6,17 @@
 
 **Share Android devices in a browser. Many viewers, one controller per device.**
 
-[![Builds](https://github.com/Ange-Katrina/ScrcpyGate/actions/workflows/Builds.yml/badge.svg?branch=dev)](https://github.com/Ange-Katrina/ScrcpyGate/actions/workflows/Builds.yml?query=branch%3Adev)
-[![Container](https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-2496ED.svg)](https://github.com/Ange-Katrina/ScrcpyGate/pkgs/container/scrcpygate)
+[![Builds](https://github.com/NEANC/ScrcpyGate/actions/workflows/Builds.yml/badge.svg?branch=main)](https://github.com/NEANC/ScrcpyGate/actions/workflows/Builds.yml?query=branch%3Amain)
+[![Container](https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-2496ED.svg)](https://github.com/users/NEANC/packages/container/package/scrcpygate)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 English · [简体中文](README.zh.md)
 
-[Quick start](#quick-start) · [Screenshots](#screenshots) · [Connect ALAS](#connect-alas) · [Docs](#docs) · [Get help](https://github.com/Ange-Katrina/ScrcpyGate/issues)
+[Quick start](#quick-start) · [Screenshots](#screenshots) · [Connect ALAS](#connect-alas) · [Docs](#docs) · [Get help](#support-and-credits)
 
 </div>
+
+[NEANC](https://github.com/NEANC/ScrcpyGate) maintains this fork of [Ange-Katrina/ScrcpyGate](https://github.com/Ange-Katrina/ScrcpyGate) independently.
 
 ScrcpyGate is a self-hosted [scrcpy](https://github.com/Genymobile/scrcpy) gateway for Android phones and emulators. Connect devices to one server, then give teammates access to the ones they need. Each viewer needs only a browser.
 
@@ -24,14 +26,15 @@ ScrcpyGate is a self-hosted [scrcpy](https://github.com/Genymobile/scrcpy) gatew
 
 ## Quick start
 
-Use Docker Engine and Compose 2.24 or later from the root of this checkout. **Choose one deployment.** Both work without a `.env` file. The second command in each pair reads the initial password.
+Use Docker Engine with Compose 2.24+ in an empty directory. **Choose one deployment.** Compose pulls `ghcr.io/neanc/scrcpygate:latest`. No source checkout or `.env` file is needed. The last command in each block shows the initial password.
 
 ### Gateway only
 
 Use [compose.yaml](compose.yaml) with an existing emulator or phone. Only ScrcpyGate starts. ALAS is off by default.
 
 ```sh
-docker compose up -d --build --wait
+curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/main/compose.yaml
+docker compose up -d --wait
 docker compose exec scrcpygate cat /app/data/initial_admin_password.txt
 ```
 
@@ -42,7 +45,9 @@ In **Devices → Add device**, enter an ADB address. A bare IP uses port `5555`.
 Use [compose.full.yaml](compose.full.yaml) on an x86_64 Linux host with BinderFS and PSI. Only ReDroid runs privileged. The first boot downloads [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) from GitHub and runs it with [NEANC's Pixi Docker image](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker).
 
 ```sh
-docker compose -f compose.full.yaml up -d --build --wait
+curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/main/compose.yaml
+curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/main/compose.full.yaml
+docker compose -f compose.full.yaml up -d --wait
 docker compose -f compose.full.yaml exec scrcpygate cat /app/data/initial_admin_password.txt
 ```
 
@@ -127,10 +132,10 @@ bitrate on the next stream. Go raw streams and Python WebRTC keep keyframe reque
 | Contribute | [Local development](docs/deployment/guide.md#development) · [Contributing](CONTRIBUTING.md) · [CI and releases](docs/deployment/ci-cd.md) |
 
 > [!IMPORTANT]
-> Stop the project and back up every volume, `.env` and external keys before upgrading. Test migration from an older bind mount on a copy.
+> **Upgrading to 3.0.0** — Compose now pulls a prebuilt Go gateway. Update the Compose files together and keep both files for the full deployment. Stop the project and back up every volume, `.env` and external keys before upgrading. Test migration from an older bind mount on a copy.
 
 ## Support and credits
 
-Search [Issues](https://github.com/Ange-Katrina/ScrcpyGate/issues) or open a report with steps to reproduce the problem. Remove device addresses, account details and secrets first. Report vulnerabilities privately through the [security policy](SECURITY.md).
+When contacting the [maintainer](https://github.com/NEANC), include the image version and reproduction steps. Remove device addresses, account details and secrets first. Report vulnerabilities privately through the [security policy](SECURITY.md).
 
 Built with [scrcpy](https://github.com/Genymobile/scrcpy), [FastAPI](https://github.com/fastapi/fastapi) and [Lucide](https://lucide.dev/). ScrcpyGate is licensed under [Apache 2.0](LICENSE). See [third-party notices](THIRD_PARTY.md) for bundled components.

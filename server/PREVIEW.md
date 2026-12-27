@@ -22,10 +22,10 @@ Windows 使用 Go 1.27 和 Git，在仓库根目录运行 `powershell -NoProfile
 
 ## Linux 与 Docker
 
-默认镜像使用 Go 网关。参见 [两个独立的 Docker 入口](../docs/deployment/guide.zh.md#docker-compose)。使用全新项目和数据卷试运行时，可在一份干净的源码中执行以下命令。
+默认镜像使用 Go 网关。参见 [两个独立的 Docker 入口](../docs/deployment/guide.zh.md#docker-compose)。使用全新项目和数据卷试运行时，可在仅含 `compose.yaml` 的目录中执行以下命令。
 
 ```sh
-WEB_SCRCPY_PORT=15000 docker compose -p scrcpygate-preview up -d --build --wait
+WEB_SCRCPY_PORT=15000 docker compose -p scrcpygate-preview up -d --wait
 docker compose -p scrcpygate-preview exec scrcpygate cat /app/data/initial_admin_password.txt
 docker compose -p scrcpygate-preview stop
 ```
@@ -47,6 +47,6 @@ Extract the Windows archive into a new writable directory. Run `start-preview.ba
 
 Windows keeps GeoIP downloads off by default. Set `GEO_UPDATE_ENABLED=true` before launching to enable them, or upload a local database. Go connects to an existing ADB server at `localhost:5037` or the TCP endpoint in `ADB_SERVER_SOCKET`. Install Android Platform Tools on PATH or set `ADB_PATH` to start a local daemon automatically. Unix sockets use the CLI fallback. Keep ADB private. The package includes the official and modified scrcpy 5.1 Android servers and the Pion helpers. Go handles login PoW. Notification delivery uses Python with `workers/onepush/requirements.txt`. Download the offline companion from ALAS administration and use an existing test ALAS installation.
 
-On Linux the default image runs the Go gateway. Use the [Compose guide](../docs/deployment/guide.md#docker-compose) or run `WEB_SCRCPY_PORT=15000 docker compose -p scrcpygate-preview up -d --build --wait` in a clean checkout. Retrieve the initial password with `docker compose -p scrcpygate-preview exec scrcpygate cat /app/data/initial_admin_password.txt`. Run `docker compose -p scrcpygate-preview stop` to stop the preview.
+On Linux the default image runs the Go gateway. Use the [Compose guide](../docs/deployment/guide.md#docker-compose) or run `WEB_SCRCPY_PORT=15000 docker compose -p scrcpygate-preview up -d --wait` in a directory containing only `compose.yaml`. Retrieve the initial password with `docker compose -p scrcpygate-preview exec scrcpygate cat /app/data/initial_admin_password.txt`. Run `docker compose -p scrcpygate-preview stop` to stop the preview.
 
 Use a writable data copy and complete legacy `data/.env` imports with the original service first. Never share live databases, notification queues or controlled devices. Keep a stopped backup with matching keys. `migrate-alas-token` rotates ALAS and OnePush together. Check `alas-token-status --check` before retiring the previous key. To roll back, stop Go and restore the original image, snapshot and keys. Linux AMD64 tests covered ReDroid and ALAS. Physical devices, cross-network WebRTC and native ARM64 still require validation.

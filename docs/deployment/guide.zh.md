@@ -4,7 +4,7 @@
 
 ## 快速开始
 
-安装 Docker Engine 和 Compose 插件 2.24+，在源码根目录操作。默认只监听宿主机 `127.0.0.1:5000`。远程部署时，在自己的电脑上保持下列 SSH 连接，再打开 [本机登录页](http://127.0.0.1:5000)。已设置 HTTPS 公网地址时直接访问该域名。
+安装 Docker Engine 和 Compose 插件 2.24+，在存放 Compose 文件的目录操作。默认只监听宿主机 `127.0.0.1:5000`。远程部署时，在自己的电脑上保持下列 SSH 连接，再打开 [本机登录页](http://127.0.0.1:5000)。已设置 HTTPS 公网地址时直接访问该域名。
 
 ```sh
 ssh -N -L 5000:127.0.0.1:5000 user@server
@@ -12,12 +12,14 @@ ssh -N -L 5000:127.0.0.1:5000 user@server
 
 ### Docker Compose
 
+按[快速开始](../../README.zh.md#快速开始)下载 `compose.yaml`。整套版还需将 `compose.full.yaml` 放在同一目录。网关默认从 `ghcr.io/neanc/scrcpygate:latest` 拉取，支持 Linux amd64 和 arm64。
+
 | 目标 | 启动命令 | 首次配置 |
 | --- | --- | --- |
-| 已有手机或模拟器 | `docker compose up -d --build --wait` | 添加设备，需要时启用 ALAS |
-| 同时创建模拟器和 ALAS | `docker compose -f compose.full.yaml up -d --build --wait` | 自动建立 `admin → ReDroid → alas` 关联 |
+| 已有手机或模拟器 | `docker compose up -d --wait` | 添加设备，需要时启用 ALAS |
+| 同时创建模拟器和 ALAS | `docker compose -f compose.full.yaml up -d --wait` | 自动建立 `admin → ReDroid → alas` 关联 |
 
-只选一行。独立版使用项目 `scrcpygate`，整套版使用 `scrcpygate-full`，文件不能叠加。下文命令和后台解封提示以独立版为例，整套版在 `docker compose` 后始终加 `-f compose.full.yaml`，包括查看密码、日志和备份前停服。
+只执行一行。独立版使用项目 `scrcpygate`，整套版使用 `scrcpygate-full`，文件不能叠加。下文命令和后台解封提示以独立版为例，整套版在 `docker compose` 后始终加 `-f compose.full.yaml`，包括查看密码、日志和备份前停服。
 
 ```sh
 docker compose ps
@@ -33,7 +35,7 @@ docker compose exec -e SCRCPYGATE_SHOW_GENERATED_PASSWORD=true scrcpygate /app/b
 ### 整套版的首次启动
 
 - 使用支持 BinderFS 和 PSI 的 Linux x86_64 主机。只有 ReDroid 使用 `privileged`。先确认主机允许特权 Android 容器，避免让多个实例争用同一组旧式 Binder 设备。
-- ScrcpyGate 首次创建管理员时生成内部令牌，保存加密凭据，将连接地址设为 `http://alas:22267`。ALAS 通过只读卷获取令牌。已有管理员的网关不会重复创建绑定或覆盖设置。
+- ScrcpyGate 首次创建管理员时生成内部令牌，保存加密凭据，将连接地址设为 `http://alas:22267`。网关把镜像中的配套模块写入 `link` 卷，ALAS 以只读方式加载模块和令牌。已有管理员的网关不会重复创建绑定或覆盖设置。
 - [NEANC 的 ALAS Docker 环境](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker) 使用 `ghcr.io/neanc/alas-pixi-alpine:latest`。空卷会克隆 [AzurLaneAutoScript](https://github.com/LmeSzinc/AzurLaneAutoScript)，从模板生成 `config/alas.json`，设备为 `redroid:5555`。首次启动需能访问镜像仓库及 GitHub。以后使用卷内源码和配置。
 - 三项服务健康后，在工作台打开 ReDroid 即可投屏。新安装只启动 ALAS 界面和配套接口。请自行安装游戏、登录及选择要运行的任务。
 
@@ -154,7 +156,7 @@ location / {
 | 卷 | 内容 |
 | --- | --- |
 | `data` | 数据库、加密密钥、ADB 身份和历史 |
-| `link` | 整套版的内部令牌 |
+| `link` | 整套版的内部令牌和 ALAS 配套模块 |
 | `alas` | 整套版的 ALAS 源码、环境及用户配置 |
 | `redroid` | 整套版的 Android 用户数据 |
 
@@ -164,7 +166,7 @@ location / {
 
 ### 更新版本
 
-先备份。切换到目标版本源码，重新执行所选启动命令，检查登录、设备和投屏。整套版更新网关不会更新卷内 ALAS 源码。使用预构建镜像时请参考 [手动部署](ci-cd.zh.md#手动部署)。回退时恢复原版本与升级前的数据快照。
+先停服备份，再更新对应的 Compose 文件。按[手动部署](ci-cd.zh.md#手动部署)拉取镜像，整套版同时重建 ALAS 容器以加载新模块。卷内 ALAS 源码和配置保留。检查登录、设备和投屏。回退时恢复原镜像、Compose 文件和升级前的数据快照。
 
 ## 常见问题
 

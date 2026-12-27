@@ -4,7 +4,7 @@
 
 ## 从零配置开始
 
-本机部署无需创建任何配置文件。需要 HTTPS 反代时，在源码根目录新建 `.env`，填入自己的地址。
+本机部署无需创建 `.env`。需要 HTTPS 反代时，在 `compose.yaml` 所在目录新建 `.env`，填入自己的地址。
 
 ```dotenv
 PUBLIC_BASE_URL=https://gate.example.com
@@ -20,7 +20,7 @@ PUBLIC_BASE_URL=https://gate.example.com
 | `WEB_SCRCPY_BIND` | `127.0.0.1` | 代理在其他主机时绑定受保护的内网 IP，限制来源 |
 | `TRUSTED_PROXY_IPS` | 配置公网地址后只信任 Docker 网桥的宿主机地址 | 代理在别处时填网关实际看到的代理 IP，多个用逗号分隔 |
 | `WEB_SCRCPY_DATA_HOST` | 项目自己的 `data` 卷 | 迁移时填可写的数据目录绝对路径 |
-| `SCRCPYGATE_IMAGE` | 从本地源码构建 | 指定与本版本匹配的 [预构建镜像](ci-cd.zh.md#手动部署) |
+| `SCRCPYGATE_IMAGE` | `ghcr.io/neanc/scrcpygate:latest` | [固定版本或使用本地镜像](ci-cd.zh.md#手动部署) |
 | `SCRCPYGATE_WS_ONLY` | `true` | 按 [WebRTC 说明](../../rtc/README.md) 另配直连 UDP 时设为 `false` |
 | `ADB_SERVER_SOCKET` | 网关自己的 ADB 服务 | 复用已受保护且可达的 ADB 服务 |
 | `ALAS_ALLOWED_HOSTS` / `ALAS_ALLOWED_CIDRS` | 允许本地和指定的私网范围 | 按实际 ALAS 地址收窄或指定可信目标 |

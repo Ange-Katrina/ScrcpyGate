@@ -4,7 +4,7 @@
 
 ## Quick start
 
-Use Docker Engine with Compose 2.24+ from the source root. By default the host listens on `127.0.0.1:5000` only. For remote setup, keep this tunnel open on your computer and visit [the login page](http://127.0.0.1:5000). If you have already configured an HTTPS URL, use that address.
+Use Docker Engine with Compose 2.24+ in the directory containing the Compose files. By default the host listens on `127.0.0.1:5000` only. For remote setup, keep this tunnel open on your computer and visit [the login page](http://127.0.0.1:5000). If you have already configured an HTTPS URL, use that address.
 
 ```sh
 ssh -N -L 5000:127.0.0.1:5000 user@server
@@ -12,12 +12,14 @@ ssh -N -L 5000:127.0.0.1:5000 user@server
 
 ### Docker Compose
 
+Download `compose.yaml` as shown in [Quick start](../../README.md#quick-start). For the full project, put `compose.full.yaml` in the same directory. Compose pulls the gateway from `ghcr.io/neanc/scrcpygate:latest` for Linux amd64 or arm64.
+
 | Goal | Start | First setup |
 | --- | --- | --- |
-| Use a phone or emulator you already have | `docker compose up -d --build --wait` | Add the device and optionally enable ALAS |
-| Include an emulator and ALAS | `docker compose -f compose.full.yaml up -d --build --wait` | Automatically bind `admin → ReDroid → alas` |
+| Use a phone or emulator you already have | `docker compose up -d --wait` | Add the device and optionally enable ALAS |
+| Include an emulator and ALAS | `docker compose -f compose.full.yaml up -d --wait` | Automatically bind `admin → ReDroid → alas` |
 
-Choose one file. The projects are `scrcpygate` and `scrcpygate-full`. Each runs independently. The commands below and the admin recovery prompts assume the standalone gateway. For the full project, add `-f compose.full.yaml` after `docker compose` in every command, including password retrieval, logging and shutdown.
+Choose one command. The projects are `scrcpygate` and `scrcpygate-full`. Each runs independently. The commands below and the admin recovery prompts assume the standalone gateway. For the full project, add `-f compose.full.yaml` after `docker compose` in every command, including password retrieval, logging and shutdown.
 
 ```sh
 docker compose ps
@@ -33,7 +35,7 @@ docker compose exec -e SCRCPYGATE_SHOW_GENERATED_PASSWORD=true scrcpygate /app/b
 ### First boot of the full project
 
 - Use an x86_64 Linux host with BinderFS and PSI. Only ReDroid runs with `privileged` access. Check that the host permits privileged Android containers. Multiple instances cannot share one legacy set of Binder devices.
-- When creating the first admin, ScrcpyGate generates an internal token, stores an encrypted copy, and sets the endpoint to `http://alas:22267`. ALAS receives the token through a read-only volume. An existing admin prevents reinitialization of the gateway bindings and credentials.
+- When creating the first admin, ScrcpyGate generates an internal token, stores an encrypted copy, and sets the endpoint to `http://alas:22267`. The gateway extracts its companion module into the `link` volume. ALAS reads both the module and token from this read-only mount. An existing admin prevents reinitialization of the gateway bindings and credentials.
 - [NEANC's Docker environment](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker) supplies `ghcr.io/neanc/alas-pixi-alpine:latest`. First boot needs registry and GitHub access to clone [AzurLaneAutoScript](https://github.com/LmeSzinc/AzurLaneAutoScript) into the empty volume and prepare `config/alas.json` for `redroid:5555`. Subsequent starts reuse the source and profile.
 - Once all services are healthy, open ReDroid in the workbench. A fresh installation starts the ALAS interface and companion API. Game installation, sign-in and task execution remain manual.
 
@@ -157,7 +159,7 @@ Run `docker compose stop` before taking a consistent snapshot or archive. Use `d
 | Volume | Contents |
 | --- | --- |
 | `data` | Databases, encryption key, ADB identity and history |
-| `link` | Internal token for the full project |
+| `link` | Internal token and ALAS companion module for the full project |
 | `alas` | ALAS source, environment and user profiles |
 | `redroid` | Android user data |
 
@@ -167,7 +169,7 @@ Older bind mounts require explicit migration. Stop the old service and copy the 
 
 ### Updates
 
-Back up first, switch to the desired source version and repeat the selected startup command. Verify login, device access and streaming. A gateway rebuild preserves the ALAS checkout in its volume. See [manual deployment](ci-cd.md#deploy-manually) for prebuilt images. To roll back, restore the previous version together with its original data snapshot.
+Stop and back up the project. Update the matching Compose files and [pull the image](ci-cd.md#deploy-manually). For the full project, recreate ALAS to load the new module. The ALAS source and profiles remain in their volume. Verify login, device access and streaming. To roll back, restore the previous image, Compose files and matching data snapshot.
 
 ## Troubleshooting
 
