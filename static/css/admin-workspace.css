@@ -31,7 +31,7 @@
 .admin-shell .guard-field { min-height:var(--control-height); height:auto; border-radius:var(--control-radius); }
 .admin-shell .guard-field select { border-radius:0; background:transparent; }
 .admin-shell :is(.sec-inline-actions,.panel-tools,.wb-actions,.quality-actions-btns) { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
-.admin-shell :is(.sec-tab,.alas-tab,.quality-seg,.filter-tab,.view-tab,.seg-btn,.alert-seg-btn) { min-height:var(--control-height); font-size:var(--control-text); line-height:1.5; }
+.admin-shell :is(.sec-tab,.alas-tab,.quality-seg,.filter-tab,.view-tab,.seg-btn) { min-height:var(--control-height); font-size:var(--control-text); line-height:1.5; }
 @media (max-width:767px) {
   .admin-shell { --control-height:44px; --control-text:14px; }
   .admin-shell :is(.dev-btn-sm,.row-btn,.alas-row-action,.alas-btn-sm,.alas-btn-ghost-sm) { min-height:44px; }

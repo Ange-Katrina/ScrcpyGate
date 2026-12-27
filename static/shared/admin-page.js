@@ -9,7 +9,7 @@
     function dashList(payload) { return window.ScrcpyGateApi.list(payload); }
     function dashNormalizeEntry(item) {
       var row = Object.assign({}, item || {});
-      row.eventId = row.eventId || row.event_id || row.alertId || row.alert_id;
+      row.eventId = row.eventId || row.event_id;
       row.action = row.action || row.action_code || row.event || row.event_name || row.action_label || row.actionLabel || '';
       row.actionLabel = row.actionLabel || row.action_label || row.action || '审计事件';
       row.operatorLabel = row.operatorLabel || row.username || row.user_name || row.operator || '未认证用户';
@@ -38,9 +38,6 @@
       row.isAlert = dashIsAlert(row) ||
         severity === 'warn' || severity === 'warning' || severity === 'error' || severity === 'critical' ||
         ['fail', 'failure', 'error', 'denied', 'blocked', 'timeout'].indexOf(String(result || '').toLowerCase()) >= 0;
-      // Normalize legacy rows once at the boundary. This keeps the activity
-      // and alert renderers small and prevents machine labels from leaking
-      // into the dashboard detail drawer.
       // Always pass the action through the shared mapper.  Older producers
       // append the outcome to the action label (for example
       // "开始投屏成功"); retaining that value makes the separate result chip
@@ -140,39 +137,19 @@
       if (state === 'error') return dashLocal('刷新失败，保留上次数据', 'Refresh failed; showing last data');
       return dashLocal('等待数据', 'Waiting for data');
     }
-    var dashAlertItems = [];
-    var dashAlertPendingCount = 0;
     var dashAttentionItems = [];
-    var dashAlertView = 'attention';
     var dashActivityItems = [];
-    var dashDetailCurrent = null;
     var dashDetailPreviousFocus = null;
     var dashDetailNative = false;
     var dashAnnounceTimer = null;
-    var dashLastAlertCount = null;
-    var dashAlertCountChanged = false;
     var dashDashboardRequest = null;
     var dashLastSnapshot = null;
     var dashDashboardHasData = false;
     var dashDashboardTimer = null;
     var dashDashboardRefreshPending = false;
     var DASHBOARD_REFRESH_MS = 30000;
-    function dashAlertClass(a) {
-      var severity = dashAuditSeverity(a), result = dashAuditResult(a);
-      return severity === 'error' || severity === 'critical' || result === 'fail' || result === 'failure' || result === 'error' ? 'red' : 'orange';
-    }
-    function dashAlertIcon(tone) { return icon(tone === 'red' ? 'circle-alert' : 'triangle-alert'); }
-    function dashAlertStateIcon(handled) { return icon(handled ? 'check' : 'clock-3'); }
     function dashResultIcon(resultClass) {
       return icon(({ success: 'check', fail: 'circle-x', denied: 'shield-x', pending: 'loader-circle', unknown: 'circle-help' })[resultClass] || 'circle-help');
-    }
-    function dashAlertPayload(payload) {
-      var data = payload && payload.data && typeof payload.data === 'object' ? payload.data : (payload || {});
-      var source = Array.isArray(data.alerts) ? data.alerts : (Array.isArray(data.items) ? data.items : []);
-      var rawCount = data.pendingCount != null ? data.pendingCount : (data.pending_count != null ? data.pending_count : source.length);
-      var pendingCount = Number(rawCount);
-      if (!isFinite(pendingCount) || pendingCount < 0) pendingCount = source.length;
-      return { items: source, pendingCount: Math.floor(pendingCount) };
     }
     function dashSeverityLabel(entry) {
       return dashDashboard.severityLabel ? dashDashboard.severityLabel(entry) : dashLocal('需关注', 'Needs attention');
@@ -228,27 +205,25 @@
         mask.setAttribute('aria-hidden', 'true');
         if (!dashDetailNative) mask.setAttribute('inert', '');
       }
-      dashDetailCurrent = null;
       var previous = dashDetailPreviousFocus;
       dashDetailPreviousFocus = null;
       if (previous && typeof previous.focus === 'function' && document.contains(previous)) previous.focus();
     }
-    function openDashDetail(entry, alert) {
+    function openDashDetail(entry) {
       dashDetailPreviousFocus = document.activeElement;
-      dashDetailCurrent = { entry: entry, alert: !!alert };
       var grid = document.getElementById('dash-detail-grid');
       var title = document.getElementById('dash-detail-title');
       var logLink = document.getElementById('dash-detail-log');
-      var eventId = entry.eventId || entry.event_id || entry.alertId || '';
+      var eventId = entry.eventId || entry.event_id || '';
       var logUrl = entry.logUrl || entry.log_url || (eventId ? '/logs?event_id=' + encodeURIComponent(eventId) : '/logs');
-      if (title) title.textContent = alert ? dashLocal('告警详情', 'Alert details') : dashLocal('活动详情', 'Activity details');
+      if (title) title.textContent = dashLocal('活动详情', 'Activity details');
       if (grid) {
         var fields = [
           [dashLocal('动作', 'Action'), dashAuditTitle(entry)], [dashLocal('操作者', 'Actor'), dashReadableActor(entry)],
           [dashLocal('设备', 'Device'), entry.deviceName || entry.device_name || entry.target || entry.targetId || '—'], [dashLocal('时间', 'Time'), entry.createdAt || entry.time || '—'],
           [dashLocal('结果', 'Result'), dashResultLabel(entry)], [dashLocal('严重度', 'Severity'), dashSeverityLabel(entry)],
           [dashLocal('事件 ID', 'Event ID'), eventId || '—'], [dashLocal('请求 ID', 'Request ID'), entry.requestId || entry.request_id || '—'],
-          [dashLocal('来源 IP', 'Source IP'), entry.sourceIp || entry.source_ip || '—'], [dashLocal('处理状态', 'State'), entry.handled ? (dashLocal('已处理', 'Handled') + (entry.handledBy ? ' · ' + entry.handledBy : '')) : dashLocal('待处理', 'Pending')],
+          [dashLocal('来源 IP', 'Source IP'), entry.sourceIp || entry.source_ip || '—'],
           [dashLocal('原因', 'Reason'), dashReasonLabel(entry) || '—'], [dashLocal('目标', 'Target'), dashTargetLabel(entry) || '—'], [dashLocal('原始原因', 'Raw reason'), entry.reason || '—'],
           [dashLocal('摘要', 'Summary'), entry.displaySummary || entry.summary || entry.shortSummary || '—'], [dashLocal('详情', 'Details'), entry.displayDetail || entry.detail || entry.message || '—'], [dashLocal('原始动作', 'Raw action'), entry.action || '—']
         ];
@@ -297,8 +272,7 @@
         var el = event.target.closest('[data-dash-detail]');
         if (!el || !list.contains(el)) return;
         var idx = Number(el.getAttribute('data-dash-detail'));
-        var rows = el.getAttribute('data-dash-kind') === 'alert' ? dashAlertItems : dashActivityItems;
-        if (rows[idx]) openDashDetail(rows[idx], el.getAttribute('data-dash-kind') === 'alert');
+        if (dashActivityItems[idx]) openDashDetail(dashActivityItems[idx]);
       });
     }
     function dashAttentionText(item) {
@@ -321,11 +295,7 @@
       return { title: dashLocal('需要处理', 'Needs attention'), detail: target || '—' };
     }
     function dashAttentionNote(count) {
-      if (!count) {
-        return dashAlertPendingCount
-          ? dashLocal('业务项正常 · 服务异常 ', 'No business issues · ') + dashFormatCount(dashAlertPendingCount) + dashLocal(' 条待处理', ' pending')
-          : dashLocal('当前没有需要处理的事项', 'Nothing needs attention');
-      }
+      if (!count) return dashLocal('当前没有需要处理的事项', 'Nothing needs attention');
       var kinds = {};
       dashAttentionItems.forEach(function (item) { var kind = String(item && item.kind || ''); kinds[kind] = (kinds[kind] || 0) + 1; });
       var parts = [];
@@ -339,7 +309,6 @@
       dashAttentionItems = (Array.isArray(items) ? items : []).filter(function (item) { return item && item.kind; });
       var box = document.getElementById('dash-attention-list');
       var count = dashAttentionItems.length;
-      setDash('dash-attention-group-count', dashFormatCount(count));
       setDash('dash-alert-badge', dashFormatCount(count));
       setDash('dash-attention-value', dashFormatCount(count));
       setDash('dash-attention-unit', dashLocal('项待处理', 'pending'));
@@ -354,64 +323,6 @@
       }
       if (window.lucide) lucide.createIcons();
     }
-    // 待处理事项：业务待处理 / 服务异常两组用分段控件切换，一次只显示一组。
-    // 未手动切换前跟随数据（有业务项先看业务组），手动选过之后保持用户的选择。
-    var dashAlertViewPinned = false;
-    // 视图 id 与面板 id 不是同一套命名：服务组沿用既有的 dash-alert-* 前缀。
-    var DASH_ALERT_VIEW_PANELS = { attention: 'dash-attention-panel', service: 'dash-alert-panel' };
-    function dashAlertViewNodes(view) {
-      return {
-        tab: document.getElementById('dash-tab-' + view),
-        panel: document.getElementById(DASH_ALERT_VIEW_PANELS[view] || '')
-      };
-    }
-    function setDashAlertView(view) {
-      ['attention', 'service'].forEach(function (name) {
-        var nodes = dashAlertViewNodes(name);
-        var active = name === view;
-        if (nodes.tab) {
-          nodes.tab.classList.toggle('active', active);
-          nodes.tab.setAttribute('aria-selected', active ? 'true' : 'false');
-          nodes.tab.setAttribute('tabindex', active ? '0' : '-1');
-        }
-        if (nodes.panel) nodes.panel.hidden = !active;
-      });
-      dashAlertView = view;
-    }
-    function syncDashAlertView() {
-      if (dashAlertViewPinned) return;
-      // 业务项随状态恢复会自动消失，所以默认视图每次渲染都跟着数据走。
-      var next = dashAttentionItems.length ? 'attention' : 'service';
-      if (next !== dashAlertView) setDashAlertView(next);
-    }
-    function renderDashAlerts(payload) {
-      var normalized = dashAlertPayload(payload);
-      var alerts = normalized.items.map(dashNormalizeEntry);
-      dashAlertItems = alerts;
-      var alertBox = document.getElementById('dash-alert-list');
-      var count = normalized.pendingCount;
-      dashAlertPendingCount = count;
-      dashAlertCountChanged = dashDashboardHasData && dashLastAlertCount !== null && dashLastAlertCount !== count;
-      if (dashAlertCountChanged) {
-        dashAnnounce(count ? (count + dashLocal(' 条服务异常待处理', ' service issues pending')) : dashLocal('服务异常已清空', 'No service issues'));
-      }
-      dashLastAlertCount = count;
-      // The badge and the 待处理事项 card follow the business items; the service
-      // group reports its own durable pending count.
-      setDash('dash-service-count', dashFormatCount(count));
-      setDash('dash-alert-count', dashLocal('服务异常 ', 'Service issues ') + dashFormatCount(count) + dashLocal(' 条待处理', ' pending'));
-      setDash('dash-attention-note', dashAttentionNote(dashAttentionItems.length));
-      if (alertBox) {
-        alertBox.innerHTML = dashAlertItems.length ? dashAlertItems.slice(0, 4).map(function (a, index) {
-          var stamp = dashEntryTime(a);
-          var tone = dashAlertClass(a);
-          var state = a.handled ? dashLocal('已处理', 'Handled') : dashLocal('待处理', 'Pending');
-          var stateClass = a.handled ? 'handled' : 'pending';
-          var fullLabel = dashAuditTitle(a) + '，' + dashSeverityLabel(a) + '，' + dashAuditMeta(a) + '，' + state;
-          return '<li><button class="alert-item" type="button" data-dash-detail="' + index + '" data-dash-kind="alert" aria-label="' + escDash(fullLabel) + '" title="' + escDash(fullLabel) + '"><span class="alert-dot ' + tone + '" aria-hidden="true"></span><span class="alert-copy"><span class="alert-title-line"><span class="alert-title">' + escDash(dashAuditTitle(a)) + '</span><span class="alert-flags"><span class="alert-severity ' + tone + '">' + dashAlertIcon(tone) + escDash(dashSeverityLabel(a)) + '</span><span class="alert-state ' + stateClass + '">' + dashAlertStateIcon(!!a.handled) + state + '</span></span></span><span class="alert-meta">' + escDash(dashAuditMeta(a)) + '</span></span><time class="alert-time"' + dashTimeAttr(stamp) + ' title="' + escDash(a.createdAt || a.time || stamp || '—') + '">' + escDash(dashTimeLabel(stamp)) + '</time></button></li>';
-        }).join('') : '<li class="table-empty">' + icon('shield-check') + '<span>' + dashLocal('暂无待处理告警', 'No pending alerts') + '</span></li>';
-      }
-    }
     function renderDashActivities(payload) {
       dashActivityItems = dashAuditList(payload);
       var activityBox = document.getElementById('dash-activity-list');
@@ -420,21 +331,16 @@
           var stamp = dashEntryTime(a);
           var resultClass = dashResultClass(a);
           var fullLabel = dashAuditTitle(a) + '，' + dashResultLabel(a) + '，' + dashAuditMeta(a);
-          return '<li><button class="timeline-item" type="button" data-dash-detail="' + index + '" data-dash-kind="activity" aria-label="' + escDash(fullLabel) + '" title="' + escDash(fullLabel) + '"><span class="timeline-dot ' + dashDot(a) + '" aria-hidden="true"></span><span class="timeline-copy"><span class="timeline-title-line"><strong>' + escDash(dashAuditTitle(a)) + '</strong><span class="timeline-result ' + resultClass + '">' + dashResultIcon(resultClass) + escDash(dashResultLabel(a)) + '</span></span><span class="timeline-meta">' + escDash(dashAuditMeta(a)) + '</span></span><time class="timeline-time"' + dashTimeAttr(stamp) + ' title="' + escDash(a.createdAt || a.time || stamp || '—') + '">' + escDash(dashTimeLabel(stamp)) + '</time></button></li>';
+          return '<li><button class="timeline-item" type="button" data-dash-detail="' + index + '" aria-label="' + escDash(fullLabel) + '" title="' + escDash(fullLabel) + '"><span class="timeline-dot ' + dashDot(a) + '" aria-hidden="true"></span><span class="timeline-copy"><span class="timeline-title-line"><strong>' + escDash(dashAuditTitle(a)) + '</strong><span class="timeline-result ' + resultClass + '">' + dashResultIcon(resultClass) + escDash(dashResultLabel(a)) + '</span></span><span class="timeline-meta">' + escDash(dashAuditMeta(a)) + '</span></span><time class="timeline-time"' + dashTimeAttr(stamp) + ' title="' + escDash(a.createdAt || a.time || stamp || '—') + '">' + escDash(dashTimeLabel(stamp)) + '</time></button></li>';
         }).join('') : '<li class="table-empty">' + icon('history') + '<span>' + dashLocal('暂无最近活动', 'No recent activity') + '</span></li>';
       }
     }
-    function renderDashAuditFailure(error) {
-      var message = window.ScrcpyGateApi && window.ScrcpyGateApi.errorMessage ? window.ScrcpyGateApi.errorMessage(error) : '审计服务暂不可用';
-      var alertBox = document.getElementById('dash-alert-list');
+    function renderDashAuditFailure() {
       var attentionBox = document.getElementById('dash-attention-list');
       var activityBox = document.getElementById('dash-activity-list');
-      if (alertBox) alertBox.innerHTML = '<li class="table-empty">' + icon('triangle-alert') + '<span>' + escDash(message) + '</span></li>';
       if (attentionBox) attentionBox.innerHTML = '<li class="table-empty">' + icon('triangle-alert') + '<span>' + dashLocal('概览数据加载失败', 'Overview failed to load') + '</span></li>';
       if (activityBox) activityBox.innerHTML = '<li class="table-empty">' + icon('triangle-alert') + '<span>' + dashLocal('最近活动加载失败', 'Recent activity failed to load') + '</span></li>';
-      setDash('dash-alert-badge', '—'); setDash('dash-alert-count', dashLocal('加载失败', 'Load failed')); setDash('dash-service-count', '—'); setDash('dash-attention-group-count', '—'); setDash('dash-attention-value', '—'); setDash('dash-attention-unit', dashLocal('暂不可用', 'Unavailable')); setDash('dash-attention-note', dashLocal('请检查概览与审计服务后重试', 'Check the overview and audit services and retry'));
-      // 失败信息渲染在服务组里：没手动切换过时把视图挪过去，否则用户看不到错误。
-      if (!dashAlertViewPinned) setDashAlertView('service');
+      setDash('dash-alert-badge', '—'); setDash('dash-attention-value', '—'); setDash('dash-attention-unit', dashLocal('暂不可用', 'Unavailable')); setDash('dash-attention-note', dashLocal('请检查概览与审计服务后重试', 'Check the overview and audit services and retry'));
     }
     function dashDot(a) {
       return dashDashboard.dotClass ? dashDashboard.dotClass(a) : 'blue';
@@ -448,7 +354,7 @@
       dashAnnounceTimer = window.setTimeout(function () { announcer.textContent = String(message); }, 60);
     }
     function setDashboardBusy(busy) {
-      ['dash-alert-list', 'dash-activity-list', 'dash-devices-tbody', 'dash-sessions-tbody'].forEach(function (id) {
+      ['dash-attention-list', 'dash-activity-list', 'dash-devices-tbody', 'dash-sessions-tbody'].forEach(function (id) {
         var element = document.getElementById(id);
         if (element) element.setAttribute('aria-busy', busy ? 'true' : 'false');
       });
@@ -1043,17 +949,16 @@
           updatedAt: updatedAt
         };
         setDashRefreshState('ready', dashRefreshMessage('ready', updatedAt));
-        if (options.manual === true && !dashAlertCountChanged) dashAnnounce(dashLocal('仪表盘已更新', 'Dashboard updated'));
-        dashAlertCountChanged = false;
+        if (options.manual === true) dashAnnounce(dashLocal('仪表盘已更新', 'Dashboard updated'));
         if (window.lucide) lucide.createIcons();
         return p;
-      }).catch(function (error) {
+      }).catch(function () {
         if (dashDashboardHasData) {
           setDashRefreshState('error', dashRefreshMessage('error'));
           if (dashLastSnapshot) dashLastSnapshot.refreshState = 'error';
           if (options.manual === true) dashAnnounce(dashLocal('仪表盘刷新失败，已保留上次数据', 'Dashboard refresh failed; showing last data'));
         } else {
-          renderDashAuditFailure(error);
+          renderDashAuditFailure();
           setDashRefreshState('error', dashLocal('加载失败', 'Load failed'));
           dashAnnounce(dashLocal('仪表盘加载失败，请稍后重试', 'Dashboard failed to load; retry later'));
         }

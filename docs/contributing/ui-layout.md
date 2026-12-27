@@ -16,7 +16,7 @@ These rules cover all pages in `static/pages/`. They apply the hierarchy and int
 | --- | --- | --- | --- |
 | Login | Authenticate | None | Language, theme, and verification stay with the form |
 | Mirror | Prioritize the video viewport | Single/grid mode sits beside the workspace title | Sidebar navigation shows names only; quality, controls, recording, and account stay in their panels |
-| Dashboard | Scan devices and attention items | None | Device filters and alert views stay in their panels |
+| Dashboard | Scan devices and attention items | None | Device filters stay in the device panel |
 | Devices | Browse devices and details | None | Search and filters stay with the list |
 | Users | Browse and manage users | None | Filters stay inside the list; account policy is a separate disclosure |
 | Quality | Configure streaming and connections | Quality / transport / auto-stop / runtime settings | Transport links to global WebRTC settings. Runtime controls cover encoding, transport and ADB discovery |

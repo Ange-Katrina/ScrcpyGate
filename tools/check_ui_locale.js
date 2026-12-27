@@ -82,3 +82,11 @@ test('device status distinguishes network failure from a pending authorization',
     assert.equal(i18n.t(result.connectionLabel), label);
   }
 });
+
+// Keep the collection default and empty state clear when the access panel switches locale.
+test('access detail labels explain opt-in collection in English', () => {
+  const {i18n} = boot('en-US');
+  assert.equal(i18n.t('访问明细'), 'Access records');
+  assert.equal(i18n.t('没有访问明细'), 'No access records');
+  assert.equal(i18n.t('访问明细默认关闭。开启后保存脱敏后的请求记录。'), 'Access logging is off by default. Turn it on to save redacted request records.');
+});

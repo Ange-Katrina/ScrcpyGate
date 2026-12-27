@@ -565,27 +565,6 @@
     };
   }
 
-  function adaptAlertRecord(rec) {
-    rec = rec || {};
-    var adapted = adaptAuditRecord(rec);
-    adapted.handled = !!(rec.handled || rec.handled_at);
-    adapted.handledAt = rec.handled_at ? fmtTs(rec.handled_at) : '';
-    adapted.handledBy = rec.handled_by || '';
-    adapted.pending = !adapted.handled;
-    adapted.alertId = rec.event_id || rec.eventId || rec.id || '';
-    adapted.alertType = rec.alert_type || rec.alertType || (adapted.isAlert ? 'service_failure' : '');
-    // Do not synthesize an alert title from the triggering action. Legacy
-    // records often carry "开始投屏" while the actual incident is in
-    // reason/alert_type (for example "设备离线").
-    adapted.title = auditRecordTitle(Object.assign({}, rec, { title: rec.title || '', action: rec.action || rec.action_code || rec.event_name || adapted.action }));
-    adapted.displaySummary = auditReadableText(rec.summary || rec.detail || '') || adapted.reasonLabel || adapted.title || auditPick('请查看日志了解详情', 'See the logs for details');
-    adapted.summary = adapted.displaySummary;
-    adapted.logUrl = rec.log_url || rec.logUrl || (adapted.alertId ? '/logs?event_id=' + encodeURIComponent(adapted.alertId) : '/logs');
-    adapted.dashboardVisible = rec.dashboard_visible !== false;
-    adapted.shortSummary = adapted.summary;
-    return adapted;
-  }
-
   /* ---------------- 画质 ---------------- */
 
   function bpsToMbps(bps) { return Math.round((Number(bps) || 0) / 100000) / 10; }
@@ -1466,7 +1445,6 @@
         activeSessions: payload.active_sessions || [],
         users: payload.users || [],
         alas: alas,
-        alerts: payload.alerts || {},
         attention: Array.isArray(payload.attention) ? payload.attention : [],
         recent_activities: Array.isArray(payload.recent_activities) ? payload.recent_activities : [],
         updated_at: payload.updated_at || null,

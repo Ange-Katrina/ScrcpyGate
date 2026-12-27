@@ -178,10 +178,10 @@
                 <div class="panel-header">
                   <h2 class="panel-title" id="alerts-title">待处理事项<span class="panel-badge" id="dash-alert-badge">—</span></h2>
                 </div>
-                <div class="alert-group" id="dash-attention-panel" role="tabpanel" aria-labelledby="dash-tab-attention">
+                <div class="alert-group" id="dash-attention-panel">
                   <ul class="alert-list" id="dash-attention-list" aria-label="业务待处理"><li class="table-empty"><i data-lucide="hourglass"></i><span>等待概览数据</span></li></ul>
                 </div>
-                <div class="panel-footer"><span id="dash-alert-count">等待数据</span><span class="panel-health" id="dash-logging-health" role="status" aria-live="off">日志队列等待数据</span></div>
+                <div class="panel-footer"><span class="panel-health" id="dash-logging-health" role="status" aria-live="off">日志队列等待数据</span></div>
               </section>
 
 
@@ -203,7 +203,7 @@
   <dialog class="dash-detail-mask" id="dash-detail-mask" closedby="any" aria-modal="true" aria-hidden="true" inert aria-labelledby="dash-detail-title" aria-describedby="dash-detail-description">
     <div class="dash-detail-card">
       <div class="dash-detail-head"><h2 id="dash-detail-title">事件详情</h2><button class="dash-detail-close" type="button" id="dash-detail-close" aria-label="关闭详情"><i data-lucide="x"></i></button></div>
-      <div class="dash-detail-body"><p class="sr-only" id="dash-detail-description">查看选中告警或活动的完整字段。</p><div class="dash-detail-grid" id="dash-detail-grid"></div></div>
+      <div class="dash-detail-body"><p class="sr-only" id="dash-detail-description">查看选中活动的完整字段。</p><div class="dash-detail-grid" id="dash-detail-grid"></div></div>
       <div class="dash-detail-foot"><a class="dash-log-btn" id="dash-detail-log" href="/logs" hidden><i data-lucide="scroll-text"></i><span>查看日志</span></a></div>
     </div>
   </dialog>

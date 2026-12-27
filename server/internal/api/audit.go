@@ -201,7 +201,7 @@ func (s *Server) auditPage(w http.ResponseWriter, r *http.Request, limit int) {
 	reply(w, 200, M{"logs": rows, "page": M{"total": total, "has_more": more, "next_cursor": next}})
 }
 
-// auditRequest flushes queued writes before reading alerts, history or the integrity chain.
+// auditRequest flushes queued writes before reading history or verifying the integrity chain.
 func (s *Server) auditRequest(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Audit-Consistent", strconv.FormatBool(s.events.Barrier(r.Context())))

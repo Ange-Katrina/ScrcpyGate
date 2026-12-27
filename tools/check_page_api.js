@@ -69,3 +69,13 @@ test('security actions are available without the workbench adapter', async () =>
   const params = {ip:'2001:db8::1'};
   assert.deepEqual(await api.configured('ban.lift',{params}), ['/api/admin/ip-bans/2001%3Adb8%3A%3A1','DELETE']);
 });
+
+// Removed tabs must not leave a section labelled by an element that no longer exists.
+test('dashboard and security panels point to live section labels', () => {
+  for (const page of ['admin','security','logs']) {
+    const html = fs.readFileSync(require.resolve('../static/pages/'+page+'.html'),'utf8');
+    for (const [,names] of html.matchAll(/aria-labelledby="([^"]+)"/g)) {
+      for (const id of names.split(/\s+/)) assert.ok(html.includes('id="'+id+'"'), page+' '+id);
+    }
+  }
+});
