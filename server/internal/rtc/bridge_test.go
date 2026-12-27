@@ -105,6 +105,24 @@ func TestBridge(t *testing.T) {
 	test.Close()
 }
 
+// TestDefaultPreference keeps explicit WebSocket and device restrictions authoritative.
+func TestDefaultPreference(t *testing.T) {
+	t.Setenv("SG_RTC_TARGET", "")
+	t.Setenv("SCRCPYGATE_WS_ONLY", "false")
+	t.Setenv("SG_RTC_ENABLED", "true")
+	c, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !Enabled(c, "redroid:5555") || Enabled(c, "*") || Enabled(c, "") || Enabled(c.Encoder(`{"webrtc":false}`), "redroid:5555") {
+		t.Fatal("expected WebRTC for a selected device unless explicitly disabled")
+	}
+	t.Setenv("SG_RTC_ENABLED", "false")
+	if Enabled(c.Encoder(`{"webrtc":true}`), "redroid:5555") {
+		t.Fatal("global disable ignored")
+	}
+}
+
 // TestDevicePreference preserves deployment target restrictions and the master WebSocket switch.
 func TestDevicePreference(t *testing.T) {
 	t.Setenv("SG_RTC_TARGET", "serial")

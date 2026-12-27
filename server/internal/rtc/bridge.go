@@ -49,10 +49,10 @@ type Stream struct {
 	once        sync.Once
 }
 
-// Enabled keeps a device opt-in subordinate to both deployment switches.
+// Enabled prefers WebRTC unless the deployment or the selected device opts out.
 func Enabled(c *config.Config, target string) bool {
 	allow := c.String("SG_RTC_TARGET", "")
-	return target != "" && target != "*" && (allow == "" || allow == target) && !c.Bool("SCRCPYGATE_WS_ONLY", false) && c.Bool("SG_RTC_ENABLED", true) && c.Bool("webrtc", allow != "")
+	return target != "" && target != "*" && (allow == "" || allow == target) && !c.Bool("SCRCPYGATE_WS_ONLY", false) && c.Bool("SG_RTC_ENABLED", true) && c.Bool("webrtc", true)
 }
 
 // bridgePath matches the native executable in each release package.
