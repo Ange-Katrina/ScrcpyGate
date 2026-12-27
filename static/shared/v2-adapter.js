@@ -2188,6 +2188,7 @@
   var NOTIFICATION_TITLES = {
     account_expiring: ['账户即将到期', 'Account expiring soon'],
     account_expired: ['账户已到期', 'Account expired'],
+    alas_guard_failed: ['ALAS 实例恢复失败', 'ALAS instance recovery failed'],
     login_environment_changed: ['登录环境发生变化', 'Sign-in environment changed'],
     account_updated: ['账户信息已更新', 'Account updated'],
     permission_changed: ['权限已变更', 'Permissions changed'],
@@ -2224,6 +2225,10 @@
     var expires = notificationDate(data.expires_at);
     var device = String(data.device || '').trim();
     var actor = String(data.actor || '').trim();
+    if (kind === 'alas_guard_failed') {
+      var config = String(data.config || '').trim();
+      return (en ? 'Could not recover ALAS instance' : '无法恢复 ALAS 实例') + (config ? ' ' + config : '');
+    }
     if (kind === 'account_expiring') {
       if (en) {
         return (expires ? 'Expires on ' + expires : 'Expiring soon')
@@ -2368,12 +2373,11 @@
     return apiPost('/api/admin/login-guard/unlock', { key: body.key });
   }
 
-  /* 账户到期策略：只读写 /api/admin/settings 里的两个字段，其余设置保持不变。 */
+  /* 账户到期提醒只读写 /api/admin/settings 的对应字段。 */
   function accountPolicyPayload(payload) {
     var settings = (payload && payload.settings) || payload || {};
     return {
-      expiryReminderDays: settings.expiryReminderDays == null ? 3 : Number(settings.expiryReminderDays),
-      stopAlasOnExpiry: settings.stopAlasOnExpiry === true || settings.stopAlasOnExpiry === 'true'
+      expiryReminderDays: settings.expiryReminderDays == null ? 3 : Number(settings.expiryReminderDays)
     };
   }
 
@@ -2385,7 +2389,6 @@
     var body = (opts && opts.body) || {};
     var request = {};
     if (body.expiryReminderDays !== undefined) request.expiryReminderDays = Number(body.expiryReminderDays);
-    if (body.stopAlasOnExpiry !== undefined) request.stopAlasOnExpiry = !!body.stopAlasOnExpiry;
     if (!Object.keys(request).length) return handlerUnsupported('没有需要保存的账户策略');
     return apiPut('/api/admin/settings', request).then(function (payload) { return accountPolicyPayload(payload); });
   }

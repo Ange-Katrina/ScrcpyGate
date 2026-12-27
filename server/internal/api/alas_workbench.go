@@ -50,16 +50,16 @@ func (s *Server) configStatuses(ctx context.Context, v alasSettingsSnapshot, sel
 			for i := range jobs {
 				if names[i] == selected["config"] {
 					out[i] = M{"config": names[i], "status": selected["status"], "task": selected["task"], "ok": selected["ok"]}
-					continue
+				} else if ctx.Err() == nil {
+					out[i] = s.cachedAlasStatus(ctx, v, names[i])
+				} else {
+					// A shared overview deadline says nothing about this instance's connectivity.
+					out[i] = M{"config": names[i], "status": "unknown", "task": "", "ok": false}
 				}
-				if ctx.Err() == nil {
-					out[i] = v.alasStatus(ctx, names[i])
-					if ctx.Err() == nil || out[i]["ok"] == true {
-						continue
-					}
+				if out[i]["status"] == "running" {
+					s.armRunningALASGuard(v, names[i])
 				}
-				// A shared overview deadline says nothing about this instance's connectivity.
-				out[i] = M{"config": names[i], "status": "unknown", "task": "", "ok": false}
+				out[i]["guard_enabled"] = s.alasGuardEnabled(v, names[i])
 			}
 		})
 	}
@@ -189,7 +189,11 @@ func (s *Server) workbenchAlas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if action == "" {
-		status := v.alasStatus(r.Context(), a.Name)
+		status := s.cachedAlasStatus(r.Context(), v, a.Name)
+		if status["status"] == "running" && a.Run {
+			s.armALASGuard(v, a.Name, u.Name)
+		}
+		status["guard_enabled"] = s.alasGuardEnabled(v, a.Name)
 		status["can_run"] = a.Run
 		status["can_edit"] = a.Edit
 		reply(w, 200, status)
@@ -214,7 +218,14 @@ func (s *Server) workbenchAlas(w http.ResponseWriter, r *http.Request) {
 	}
 	result := v.control(r.Context(), action, a.Name, allowed)
 	if result["ok"] == true {
+		s.invalidateAlasStatus(v, a.Name)
 		status := v.alasStatus(r.Context(), a.Name)
+		if status["status"] == "running" {
+			s.armALASGuard(v, a.Name, u.Name)
+		} else if result["action"] == "stop" {
+			s.clearALASGuard(v, a.Name)
+		}
+		status["guard_enabled"] = s.alasGuardEnabled(v, a.Name)
 		status["can_run"] = a.Run
 		status["can_edit"] = a.Edit
 		result["alas"] = status

@@ -54,6 +54,11 @@
     "未设置": 'Not set',
     "设备与配置": "Devices and configurations",
     "设备权限": "Device access",
+    "开启异常恢复": "Enable recovery",
+    "关闭异常恢复": "Disable recovery",
+    "已开启异常恢复": "Recovery enabled",
+    "已关闭异常恢复": "Recovery disabled",
+    "保存异常恢复设置失败": "Failed to save recovery settings",
     "原生 WebUI": "Native WebUI",
     "ALAS 配置": "ALAS configs",
     "未授权设备": "No authorized devices",
@@ -1237,7 +1242,6 @@
     '账户到期策略': 'Account expiry policy', '即将到期的判定与到期后的自动处理': 'Expiring window and post-expiry handling',
     '到期提醒提前天数': 'Expiry reminder lead', '列表与仪表盘在这段时间内标记为「即将到期」，0 表示不提前提醒。':
       'Rows and the dashboard show "expiring soon" within this window; 0 disables the reminder.',
-    '账户到期后自动停止其 ALAS 配置': 'Stop the account\'s ALAS configs on expiry',
     '账户到期或停用后，仅自动停止没有其他有效账户可以运行的 ALAS 配置。':
       'On account expiry or deactivation, only stop ALAS configs that no other active account can run.',
     '开启后：账户到期（会话与控制锁被回收）时，其仍能运行的 ALAS 配置会被自动停止。':
@@ -1973,8 +1977,6 @@
     [/1\s*个账号即将到期\s*·\s*1\s*个 ALAS 异常/g, '1 account expiring · 1 ALAS issue'],
     [/最近检查：\s*(\S+)/g, 'Last check: $1'],
     [/今天\s*(\d{4}-\d{2}-\d{2}\s*\d{0,2}:?\d{0,2})/g, 'Today $1'],
-    [/提前\s*(\d+)\s*天提醒\s*·\s*到期自动停止 ALAS：已关闭/g, '$1-day reminder · ALAS auto-stop on expiry: off'],
-    [/提前\s*(\d+)\s*天提醒\s*·\s*到期自动停止 ALAS：已开启/g, '$1-day reminder · ALAS auto-stop on expiry: on'],
     [/宽度需在\s*(\d+)\s*-\s*(\d+)\s*、\s*高度需在\s*(\d+)\s*-\s*(\d+)\s*之间，\s*最长边至少\s*(\d+)px/g, 'Width $1–$2, height $3–$4; longest edge at least $5px'],
     [/分钟需在\s*(\d+)\s*-\s*(\d+)\s*之间，\s*0\s*为仅保留\s*5\s*秒重连宽限/g, 'Must be $1–$2; 0 keeps a 5 s reconnect grace only'],
     [/小时需在\s*(\d+)\s*-\s*(\d+)\s*、\s*分钟需在\s*(\d+)\s*-\s*(\d+)\s*之间，\s*0\s*为不限制/g, 'Hours $1–$2, minutes $3–$4; 0 means no limit'],
@@ -2002,10 +2004,7 @@
     [/(\d+)\s*个账号将到期/g, '$1 accounts expiring'], [/(\d+)\s*个长时间投屏/g, '$1 long casts'],
     [/(\d+)\s*条安全告警/g, '$1 security alerts'], [/(\d+)\s*项待处理/g, '$1 pending items'],
     [/(\d+)\s*个配置/g, '$1 configs'], [/(\d+)\s*个归属冲突/g, '$1 ownership conflicts'],
-    // 账户到期策略（用户页）：提前 N 天提醒 · 到期自动停止 ALAS：开/关
     [/提前\s*(\d+)\s*天提醒/g, '$1-day reminder'],
-    [/到期自动停止 ALAS：已开启/g, 'ALAS auto-stop on expiry: on'],
-    [/到期自动停止 ALAS：已关闭/g, 'ALAS auto-stop on expiry: off'],
     // 到期提醒弹窗正文（含日期与天数）
     [/你的账户将于\s*(\d{4}-\d{2}-\d{2})\s*到期，还剩\s*(\d+)\s*天。/g, 'Expires on $1 · $2 days left.'],
     [/你的账户将于\s*(\d{4}-\d{2}-\d{2})\s*到期。/g, 'Expires on $1.'],

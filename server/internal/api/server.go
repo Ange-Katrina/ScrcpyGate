@@ -47,6 +47,8 @@ type Server struct {
 	alasWrite    sync.Mutex
 	webUITickets sync.Map
 	settingsMu   sync.Mutex
+	alasStatusMu sync.Mutex
+	alasStatuses map[string]*alasStatusEntry
 	live         hub
 	records      recordBook
 	logs         logFiles
@@ -214,6 +216,7 @@ func New(db *storage.Store, c *config.Config, events *audit.Log, root string) (*
 		r.Put("/api/alas/exit-guard", s.exitGuard)
 		r.Post("/api/alas/toggle", s.workbenchAlas)
 		r.Post("/api/admin/alas/toggle", s.workbenchAlas)
+		r.Put("/api/admin/alas/guard", s.alasGuardPreference)
 		r.Get("/api/admin/login-guard", s.policy)
 		r.Put("/api/admin/login-guard", s.policy)
 		r.Post("/api/admin/login-guard/unlock", s.policy)

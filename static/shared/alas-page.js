@@ -546,9 +546,12 @@
         return String(cfg.stopReason);
       }
        function renderCfgDetail() {
-         if (!selectedCfgId || !cfgById(selectedCfgId)) { $('alasCfgDetailName').textContent = tr('请选择配置'); $('alasCfgDetailChips').innerHTML = ''; ['alasCfgOwner','alasCfgDevice','alasCfgDefault','alasCfgRun','alasCfgEdit','alasCfgError','alasCfgRunTask'].forEach(function (id) { $(id).textContent = '—'; }); $('alasCfgOpenAlas').disabled = true; $('alasCfgPrimaryBtn').disabled = true; return; }
+         if (!selectedCfgId || !cfgById(selectedCfgId)) { $('alasCfgDetailName').textContent = tr('请选择配置'); $('alasCfgDetailChips').innerHTML = ''; ['alasCfgOwner','alasCfgDevice','alasCfgDefault','alasCfgRun','alasCfgEdit','alasCfgError','alasCfgRunTask'].forEach(function (id) { $(id).textContent = '—'; }); $('alasCfgOpenAlas').disabled = true; $('alasCfgPrimaryBtn').disabled = true; $('alasCfgGuardBtn').disabled = true; return; }
         var cfg = cfgById(selectedCfgId);
         $('alasCfgDetailName').textContent = cfg.name;
+        $('alasCfgGuardBtn').disabled = !serviceEnabled;
+        $('alasCfgGuardBtn').setAttribute('aria-pressed', cfg.guardEnabled ? 'true' : 'false');
+        $('alasCfgGuardBtn').innerHTML = icon(cfg.guardEnabled ? 'shield-off' : 'shield-check') + '<span>' + esc(tr(cfg.guardEnabled ? '关闭异常恢复' : '开启异常恢复')) + '</span>';
         var rels = cfgRels(cfg.id);
         var dev = devById(cfg.device);
         function permissionSummary(key, yes, no) {
@@ -600,6 +603,18 @@
         renderUserDetail();
         renderConfigs();
         if (selectedCfgId) { renderCfgDetail(); }
+      }
+      // setSelectedGuard updates one configuration's persisted recovery preference.
+      function setSelectedGuard() {
+        var cfg = cfgById(selectedCfgId);
+        if (!cfg || !window.ScrcpyGateApi) { return; }
+        var enabled = !cfg.guardEnabled;
+        var btn = $('alasCfgGuardBtn');
+        btn.disabled = true;
+        window.ScrcpyGateApi.request('/api/admin/alas/guard', { method: 'PUT', body: { config: cfg.name, enabled: enabled } })
+          .then(function () { cfg.guardEnabled = enabled; renderCfgDetail(); toast(enabled ? '已开启异常恢复' : '已关闭异常恢复', 'success'); })
+          .catch(function () { toast('保存异常恢复设置失败', 'error'); })
+          .finally(function () { if (btn.isConnected) { btn.disabled = false; } });
       }
       /* ===== 视图切换 ===== */
       function switchView(v) {
@@ -969,6 +984,7 @@
         restoreListFocus('alasCfgList', 'data-cid', cid);
       });
       $('alasCfgPrimaryBtn').addEventListener('click', runPrimaryCfg);
+      $('alasCfgGuardBtn').addEventListener('click', setSelectedGuard);
       $('alasCfgAssignBtn').addEventListener('click', function () {
         if (!selectedCfgId) { toast('请先选择配置', 'error'); return; }
         openLinkDrawer('add', null, null, selectedCfgId);
@@ -978,9 +994,14 @@
          if (!guardService('alas.config.status')) { return; }
         var btn = this;
         setLoading(btn, true, '刷新中…');
-         loadOverview(false).then(function () {
-           var cfg = cfgById(selectedCfgId);
-           toast(cfg && cfg.stopReason ? cfg.stopReason : '状态已刷新', cfg && cfg.stopReason ? 'error' : 'success');
+         var id = selectedCfgId;
+         window.ScrcpyGateApi.configured('alas.config.status', {params: {id: id}}).then(function (update) {
+           var cfg = cfgById(id);
+           if (!cfg) return;
+           Object.assign(cfg, update);
+           renderConfigs();
+           if (selectedCfgId === id) renderCfgDetail();
+           toast(cfg.stopReason || '状态已刷新', cfg.stopReason ? 'error' : 'success');
          }).catch(function (error) { toast(apiError(error), 'error'); }).finally(function () { setLoading(btn, false); });
       });
       $('alasCfgOpenAlas').addEventListener('click', function () {

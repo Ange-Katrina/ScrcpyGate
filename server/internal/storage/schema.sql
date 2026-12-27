@@ -31,6 +31,17 @@ CREATE TABLE IF NOT EXISTS user_alas_preferences (
             updated_at INTEGER NOT NULL,
             FOREIGN KEY(username) REFERENCES users(username) ON DELETE CASCADE
         );
+CREATE TABLE IF NOT EXISTS alas_instance_guards (
+            config_key TEXT PRIMARY KEY,
+            config_name TEXT NOT NULL,
+            client_key TEXT NOT NULL,
+            owner TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+            attempts INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL,
+            FOREIGN KEY(owner) REFERENCES users(username) ON DELETE CASCADE
+        );
 CREATE TABLE IF NOT EXISTS login_challenges (
             challenge_id TEXT PRIMARY KEY,
             salt TEXT NOT NULL,
@@ -280,7 +291,6 @@ INSERT OR IGNORE INTO settings(key,value) VALUES('max_size','1280');
 INSERT OR IGNORE INTO settings(key,value) VALUES('scrcpy_enabled_stream_modes','raw');
 INSERT OR IGNORE INTO settings(key,value) VALUES('scrcpy_stream_mode','raw');
 INSERT OR IGNORE INTO settings(key,value) VALUES('session_token_hash_v1','1');
-INSERT OR IGNORE INTO settings(key,value) VALUES('stop_alas_on_expiry','false');
 INSERT OR IGNORE INTO settings(key,value) VALUES('ui_language','');
 INSERT OR IGNORE INTO settings(key,value) VALUES('ui_system_name','ScrcpyGate');
 INSERT OR IGNORE INTO settings(key,value) VALUES('ui_theme_mode','system');

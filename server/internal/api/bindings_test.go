@@ -45,9 +45,16 @@ func TestAlasBindings(t *testing.T) {
 	}
 	var actions atomic.Int32
 	var stopFails atomic.Bool
+	var running atomic.Bool
 	up := serveALAS(t, testALAS{password: "demo-value", names: []string{"Demo"},
-		state:  func(name string) bool { return stopFails.Load() },
-		action: func(name, op string) bool { actions.Add(1); return !stopFails.Load() }})
+		state: func(name string) bool { return running.Load() },
+		action: func(name, op string) bool {
+			actions.Add(1)
+			if !stopFails.Load() {
+				running.Store(op == "start")
+			}
+			return !stopFails.Load()
+		}})
 	defer up.Close()
 	token, e := db.Seal("a1:", "demo-value")
 	if e != nil {
@@ -98,13 +105,26 @@ func TestAlasBindings(t *testing.T) {
 	check("PUT", permissions, binding+`,"can_run":true}`, admin, key, 200, `"can_run":true`)
 	check("PUT", permissions, strings.Replace(binding, "internal", "other", 1)+"}", admin, key, 409, "alas_binding_move_confirm")
 	check("POST", run, selectConfig, user, csrf, 200, `"action":"start"`)
+	var guardOwner string
+	if e = db.QueryRow("SELECT owner FROM alas_instance_guards WHERE config_key='demo'").Scan(&guardOwner); e != nil || guardOwner != "viewer" {
+		t.Fatal("running instance was not guarded", guardOwner, e)
+	}
 	if actions.Load() != 1 {
 		t.Fatal(actions.Load())
 	}
 	stopFails.Store(true)
 	check("POST", run, selectConfig, user, csrf, 200, `"status_code":502`)
+	if e = db.QueryRow("SELECT owner FROM alas_instance_guards WHERE config_key='demo'").Scan(&guardOwner); e != nil || guardOwner != "viewer" {
+		t.Fatal("failed manual stop cleared the guard", guardOwner, e)
+	}
 	if actions.Load() != 2 {
 		t.Fatal("started after stop failure")
+	}
+	stopFails.Store(false)
+	check("POST", run, selectConfig, user, csrf, 200, `"action":"stop"`)
+	var guardEnabled bool
+	if e = db.QueryRow("SELECT EXISTS(SELECT 1 FROM alas_instance_guards WHERE config_key='demo')").Scan(&guardEnabled); e != nil || guardEnabled {
+		t.Fatal("manual stop retained the guard", e)
 	}
 	if _, e = db.Exec("UPDATE users SET expires_at=1 WHERE username='viewer'"); e != nil {
 		t.Fatal(e)
@@ -119,7 +139,7 @@ func TestAlasBindings(t *testing.T) {
 		t.Fatal("permission leak", n, e)
 	}
 	check("POST", run, selectConfig, user, csrf, 403, "")
-	if actions.Load() != 2 {
+	if actions.Load() != 3 {
 		t.Fatal("unexpected task control")
 	}
 }

@@ -12,9 +12,9 @@ import (
 )
 
 type alasSettingsSnapshot struct {
-	client                      alas.Client
-	base, password, name        string
-	enabled, visible, keyFailed bool
+	client                       alas.Client
+	base, password, sealed, name string
+	enabled, visible, keyFailed  bool
 }
 
 // alasSettingsSnapshot reads the endpoint and encrypted credential from one SQLite snapshot.
@@ -50,6 +50,7 @@ func (s *Server) alasSettingsSnapshot() (alasSettingsSnapshot, error) {
 		v.base = alas.DefaultURL
 	}
 	if raw := m["alas_password"]; raw != "" {
+		v.sealed = raw
 		v.password, e = s.db.Unseal("a1:", raw)
 		v.keyFailed = e != nil
 		e = nil
@@ -330,6 +331,15 @@ func (s *Server) alasSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if r.Method == "GET" && r.URL.Query().Has("config") {
+		status := v.alasStatus(r.Context(), n)
+		if status["status"] == "running" {
+			s.armRunningALASGuard(v, n)
+		}
+		status["guard_enabled"] = s.alasGuardEnabled(v, n)
+		reply(w, 200, M{"ok": true, "status": status})
+		return
+	}
 	bound, e := s.boundConfigs()
 	if e != nil {
 		fail(w, 503, "ALAS unavailable")
@@ -337,10 +347,15 @@ func (s *Server) alasSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	names, discoveryErr := v.activeClient().Discover(r.Context())
 	// Only the overview can choose a displayed instance when the default is absent.
-	if !r.URL.Query().Has("config") && len(names) > 0 && !slices.Contains(names, n) {
+	if len(names) > 0 && !slices.Contains(names, n) {
 		n = names[0]
 	}
-	status := v.statusAfterDiscovery(r.Context(), n, discoveryErr)
+	var status M
+	if discoveryErr != nil {
+		status = v.statusAfterDiscovery(r.Context(), n, discoveryErr)
+	} else {
+		status = s.cachedAlasStatus(r.Context(), v, n)
+	}
 	if v.enabled && !v.keyFailed {
 		status["connection_state"] = connectionState(v.client, discoveryErr)
 	}

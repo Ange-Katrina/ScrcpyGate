@@ -125,6 +125,7 @@ GET /api/admin/alas
 PUT /api/admin/alas
 POST /api/admin/alas/check
 POST /api/admin/alas/toggle
+PUT /api/admin/alas/guard
 POST /api/admin/alas/auto-bind
 GET /api/admin/alas/config-matches
 GET /api/admin/alas/configs

@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 )
 
 type testALAS struct {
@@ -17,6 +16,7 @@ type testALAS struct {
 	password string
 	names    []string
 	state    func(string) bool
+	warning  bool
 	action   func(string, string) bool
 	read     func(string) string
 	write    func(string, string)
@@ -85,6 +85,9 @@ func serveALAS(t *testing.T, peer testALAS) *httptest.Server {
 		for _, task := range []string{"Alas", "Main"} {
 			btn("menu", task, "menu", task, "--menu-"+task+"--")
 		}
+		if peer.warning {
+			send("output", M{"scope": "#pywebio-scope-header_status", "content": "<span class='text-warning'>task failed</span>"})
+		}
 		running := peer.state != nil && peer.state(name)
 		for {
 			if running {
@@ -147,14 +150,13 @@ func TestNativeFieldsLoginFailure(t *testing.T) {
 	}
 }
 
-// TestHealthRequiresOptIn prevents an unattended start when a fresh install sees an unavailable scheduler.
-func TestHealthRequiresOptIn(t *testing.T) {
-	t.Setenv("ALAS_HEALTH_CHECK_ENABLED", "")
+// TestHealthChecksStopWithContext keeps the guard worker bound to server shutdown.
+func TestHealthChecksStopWithContext(t *testing.T) {
 	s, _ := fixture(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
 	s.monitorHealth(ctx)
-	if ctx.Err() != nil {
-		t.Fatal("automatic restarts should default to off")
+	if ctx.Err() == nil {
+		t.Fatal("guard worker did not observe shutdown")
 	}
 }

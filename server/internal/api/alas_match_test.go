@@ -84,9 +84,20 @@ func TestNativeMatchesAndFields(t *testing.T) {
 	if w := call(s, "GET", path+query+"&config=Loop", "", user, k); w.Code != 400 {
 		t.Fatal(w.Code, w.Body)
 	}
-	v, _ := s.alasSettingsSnapshot()
-	s.checkAlasHealth(t.Context(), v, map[string]string{"Demo": "running"})
-	if restarts.Load() != 1 {
-		t.Fatal("restarted intentionally idle task", restarts.Load())
+	if restarts.Load() != 0 {
+		t.Fatal("did not start a task while assigning a binding", restarts.Load())
+	}
+}
+
+// TestConfirmedALASFailureLimitsRestartReasons excludes normal and uncertain states from recovery.
+func TestConfirmedALASFailureLimitsRestartReasons(t *testing.T) {
+	for state, want := range map[string]bool{
+		"error": true, "crashed": true, "failed": true, "startup_failed": true,
+		"idle": false, "stopped": false, "disconnected": false, "unreachable": false,
+		"unknown": false, "": false,
+	} {
+		if got := confirmedALASFailure(state); got != want {
+			t.Errorf("confirmedALASFailure(%q) = %v, want %v", state, got, want)
+		}
 	}
 }

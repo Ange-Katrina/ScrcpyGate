@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"github.com/Ange-Katrina/ScrcpyGate/server/internal/alas"
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/storage"
 	"net/http"
 	"net/netip"
@@ -156,74 +155,19 @@ func (s *Server) alasMatches(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, out)
 }
 
-// checkAlasHealth keeps a failed catalog from erasing the previous running baseline.
-func (s *Server) checkAlasHealth(ctx context.Context, v alasSettingsSnapshot, previous map[string]string) map[string]string {
-	names, err := v.activeClient().Discover(ctx)
-	if err != nil {
-		return previous
-	}
-	states := map[string]string{}
-	for _, name := range names {
-		if ctx.Err() != nil {
-			return previous
-		}
-		st := v.alasStatus(ctx, name)
-		state, _ := st["status"].(string)
-		state = strings.ToLower(state)
-		states[name] = state
-		switch state {
-		case "idle", "unknown", "stopped":
-			if previous[name] != "running" {
-				continue
-			}
-		case "error", "crashed", "failed", "startup_failed", "disconnected", "unreachable":
-		default:
-			continue
-		}
-		allowed := func() bool {
-			active, e := s.alasSettingsSnapshot()
-			if e != nil || !active.enabled || v.client != active.client || ctx.Err() != nil {
-				return false
-			}
-			var permit bool
-			e = s.db.QueryRow(`SELECT NOT EXISTS(SELECT 1 FROM user_alas_configs WHERE config_key=?) OR EXISTS(
-    SELECT 1 FROM user_alas_configs b JOIN users u USING(username) WHERE b.config_key=? AND u.enabled=1
-    AND (u.expires_at IS NULL OR u.expires_at>unixepoch()) AND u.must_change_password=0 AND (u.role='admin' OR (b.can_run=1 AND EXISTS(
-    SELECT 1 FROM user_devices g JOIN devices d ON d.id=g.device_id WHERE g.username=u.username AND g.device_id=b.device_id AND g.can_view=1 AND d.enabled=1))))`, strings.ToLower(name), strings.ToLower(name)).Scan(&permit)
-			return e == nil && permit
-		}
-		if allowed() && v.control(ctx, "restart", name, allowed)["ok"] == true {
-			s.guardEvent("system", name, "alas_health_restart")
-		}
-	}
-	return states
-}
-
-// monitorHealth runs independently so a slow remote cannot block expiry or exit handling.
+// monitorHealth checks only configured instance guards and leaves uncertain states untouched.
 func (s *Server) monitorHealth(ctx context.Context) {
-	if !s.cfg.Bool("ALAS_HEALTH_CHECK_ENABLED", false) {
-		return
-	}
-	delay := time.Duration(max(0, min(3600, s.cfg.Int("ALAS_HEALTH_CHECK_STARTUP_DELAY_SECONDS", 60)))) * time.Second
-	interval := time.Duration(max(300, min(604800, s.cfg.Int("ALAS_HEALTH_CHECK_INTERVAL_SECONDS", 86400)))) * time.Second
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	var last alas.Client
-	var previous map[string]string
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-timer.C:
+		case <-ticker.C:
 			v, e := s.alasSettingsSnapshot()
-			if e != nil || !v.enabled || v.client != last {
-				previous = nil
-			}
 			if e == nil && v.enabled && !v.keyFailed {
-				last = v.client
-				previous = s.checkAlasHealth(ctx, v, previous)
+				s.checkALASGuards(ctx, v)
 			}
-			timer.Reset(interval)
 		}
 	}
 }

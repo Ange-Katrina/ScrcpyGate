@@ -14,6 +14,14 @@ window.ScrcpyGateAlasApi = function createAlasApi({
     return 'unchecked';
   }
 
+  // The same state model is used for the overview and for a single-instance refresh.
+  function instanceState(own) {
+    return {
+      state:own ? dashboardAlasEntry(own, null, null).code : 'unknown',
+      task:own?.task || '自动化任务', guardEnabled:own?.guard_enabled === true, stopReason:own?.error || null
+    };
+  }
+
   // One admin snapshot has all grants, devices and the running state of each instance.
   async function adaptAlasOverview(opts) {
     const refresh = !!opts?.refresh;
@@ -39,8 +47,7 @@ window.ScrcpyGateAlasApi = function createAlasApi({
     const configs = Array.from(new Set([...bound.keys(), ...remote]), name => {
       const own = statuses.get(name) || (status.config === name ? status : null);
       return { id:name, name, device:bound.get(name) || '', bound:bound.has(name), available:remote.has(name),
-        state:own ? dashboardAlasEntry(own, null, null).code : 'unknown', task:own?.task || '自动化任务',
-        stopReason:own?.error || null };
+        ...instanceState(own) };
     });
     return {
       users, devices, configs, relations, serviceEnabled:settings.enabled,
@@ -180,7 +187,7 @@ window.ScrcpyGateAlasApi = function createAlasApi({
   function handlerAlasConfigStatus(opts) {
     var config = opts && opts.params && opts.params.id || '';
     return apiRequest('/api/admin/alas', { query: { config: config, refresh: '1' }, force: true }).then(function (admin) {
-      return admin.status || { ok: false, status: 'unknown' };
+      return instanceState(admin.status);
     });
   }
 

@@ -120,6 +120,49 @@ func TestOverviewLoginFailure(t *testing.T) {
 	}
 }
 
+// TestSingleConfigRefreshSkipsCatalogDiscovery checks one remote instance without opening a full catalog session.
+func TestSingleConfigRefreshSkipsCatalogDiscovery(t *testing.T) {
+	s, db := fixture(t)
+	admin, _ := adminSession(t, s)
+	var visits atomic.Int32
+	up := serveALAS(t, testALAS{names: []string{"Demo", "Beta"}, visit: func() { visits.Add(1) }})
+	defer up.Close()
+	if err := db.Save(map[string]string{"alas_enabled": "true", "alas_base_url": up.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if code, detail := s.saveGrant(grant{User: "admin", Name: "Demo"}); code != 200 {
+		t.Fatal(code, detail)
+	}
+	w := call(s, "GET", "/api/admin/alas?config=Demo&refresh=1", "", admin, "")
+	var result struct {
+		Status struct{ Config string }
+		Users  []any
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || visits.Load() != 1 || result.Users != nil || result.Status.Config != "Demo" {
+		t.Fatalf("single config refresh opened %d sessions, status %d: %s", visits.Load(), w.Code, w.Body.String())
+	}
+}
+
+// TestALASStatusCacheSharesRecentResult keeps repeated polling off the remote WebUI.
+func TestALASStatusCacheSharesRecentResult(t *testing.T) {
+	s, db := fixture(t)
+	var visits atomic.Int32
+	up := serveALAS(t, testALAS{names: []string{"Demo"}, visit: func() { visits.Add(1) }})
+	defer up.Close()
+	if err := db.Save(map[string]string{"alas_enabled": "true", "alas_base_url": up.URL}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.alasSettingsSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := s.cachedAlasStatus(t.Context(), v, "Demo")
+	second := s.cachedAlasStatus(t.Context(), v, "Demo")
+	if first["status"] != second["status"] || visits.Load() != 1 {
+		t.Fatalf("status calls opened %d sessions", visits.Load())
+	}
+}
+
 // TestOverviewTimeout keeps unchecked entries distinct from confirmed failures.
 func TestOverviewTimeout(t *testing.T) {
 	s, db := fixture(t)

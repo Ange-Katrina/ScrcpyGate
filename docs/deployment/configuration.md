@@ -60,13 +60,12 @@ On upgrade, existing unattended stream delays are converted from minutes to seco
 
 ## Stopping ALAS on account expiry
 
-The account expiry policy defaults to off. When enabled, an expired or disabled account's running ALAS config is
-stopped automatically only if no other active account is assigned and allowed to run it. A regular co-runner also
-needs view access to the enabled bound device. The guard does not stop anything if it cannot check the permissions.
+## ALAS instance guard
 
-Automatic restart checks default to off. Set `ALAS_HEALTH_CHECK_ENABLED=true` only to let the gateway restart stopped or failed configurations. Each user can opt into the separate exit check.
+After an instance is confirmed running, the gateway guards it automatically. An administrator's manual stop
+removes that guard. Recovery runs only when ALAS explicitly reports `error`, `crashed`, `failed` or
+`startup_failed`. Idle, network failures, authentication failures and unknown states do not trigger a restart.
 
-Access revocation, control lock cleanup and the expiry audit do not wait for ALAS. Automatic
-stops are best effort in a bounded background queue. A slow or unavailable ALAS service can delay the stop,
-and the worker rechecks the current account and shared permissions just before sending it. This does not
-modify the permissions for manual ALAS controls.
+Recovery is limited to three attempts, with delays of 30 seconds, 2 minutes and 10 minutes. A manual start
+confirms the guard again and resets its failure count. Failed recovery is audited and notifies an administrator.
+The post-exit check uses the same recovery path as the scheduled guard to avoid duplicate restarts.
