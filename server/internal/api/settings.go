@@ -11,8 +11,8 @@ import (
 	"time"
 )
 
-var siteKeys = map[string]string{"systemName": "ui_system_name", "language": "ui_language", "themeMode": "ui_theme_mode", "expiryReminderDays": "expiry_reminder_days", "logRetentionDays": "log_retention_days", "runtimeRetentionDays": "runtime_retention_days", "accessLogEnabled": "access_log_enabled", "accessRetentionDays": "access_retention_days"}
-var siteDefaults = M{"systemName": "ScrcpyGate", "language": "", "themeMode": "system", "expiryReminderDays": 3, "logRetentionDays": 30, "runtimeRetentionDays": 30, "accessLogEnabled": false, "accessRetentionDays": 7}
+var siteKeys = map[string]string{"expiryReminderDays": "expiry_reminder_days", "logRetentionDays": "log_retention_days", "runtimeRetentionDays": "runtime_retention_days", "accessLogEnabled": "access_log_enabled", "accessRetentionDays": "access_retention_days"}
+var siteDefaults = M{"expiryReminderDays": 3, "logRetentionDays": 30, "runtimeRetentionDays": 30, "accessLogEnabled": false, "accessRetentionDays": 7}
 
 // siteValues converts stored strings to the types consumed by the administration form.
 func (s *Server) siteValues() M {
@@ -29,15 +29,7 @@ func (s *Server) siteValues() M {
 			if n, e := strconv.Atoi(raw); e == nil {
 				values[key] = n
 			}
-		default:
-			values[key] = raw
 		}
-	}
-	if values["themeMode"] == "system" {
-		values["themeMode"] = "auto"
-	}
-	if values["language"] == "" {
-		values["language"] = "zh-CN"
 	}
 	return values
 }
@@ -53,16 +45,6 @@ func siteUpdates(input M) (map[string]string, bool) {
 		raw := strings.TrimSpace(fmt.Sprint(v))
 		valid := true
 		switch key {
-		case "systemName":
-			_, valid = v.(string)
-			valid = valid && len([]rune(raw)) <= 64
-		case "language":
-			valid = raw == "" || raw == "zh-CN" || raw == "en-US"
-		case "themeMode":
-			if raw == "auto" {
-				raw = "system"
-			}
-			valid = slices.Contains([]string{"system", "light", "dark"}, raw)
 		case "expiryReminderDays":
 			n, e := strconv.Atoi(raw)
 			valid = e == nil && n >= 0 && n <= 90

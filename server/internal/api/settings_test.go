@@ -23,8 +23,8 @@ func TestSiteSettings(t *testing.T) {
 	if got := request("GET", "settings", nil, 200)["settings"].(M)["accessLogEnabled"]; got != false {
 		t.Fatalf("access detail default = %v, want false", got)
 	}
-	request("PUT", "settings", M{"themeMode": "dark", "systemName": "Preview", "geoMode": "enforce", "geoAllowedCountries": "CN"}, 200)
-	if got := request("GET", "settings", nil, 200)["settings"].(M); got["geoMode"] != nil || got["themeMode"] != "dark" {
+	request("PUT", "settings", M{"expiryReminderDays": 9, "themeMode": "dark", "systemName": "Preview", "geoMode": "enforce", "geoAllowedCountries": "CN"}, 200)
+	if got := request("GET", "settings", nil, 200)["settings"].(M); got["geoMode"] != nil || got["themeMode"] != nil || got["systemName"] != nil || got["language"] != nil || got["expiryReminderDays"] != float64(9) {
 		t.Fatal(got)
 	}
 	if err := db.Save(map[string]string{"alas_hidden_tasks": "Main Main2", "alas_hidden_webui_menus": "Update"}); err != nil {
@@ -40,7 +40,7 @@ func TestSiteSettings(t *testing.T) {
 	request("POST", "settings/reset", M{}, 200)
 	out["alas"].(M)["token"] = "private-value"
 	request("POST", "settings/import", out, 400)
-	if db.Setting("ui_system_name", "") == "Preview" {
+	if db.Setting("expiry_reminder_days", "") == "9" {
 		t.Fatal("partial import")
 	}
 	delete(out["alas"].(M), "token")
@@ -50,7 +50,7 @@ func TestSiteSettings(t *testing.T) {
 	}
 	out["alas"].(M)["hidden_webui_menus"] = []string{"bad id"}
 	request("POST", "settings/import", out, 400)
-	if db.Setting("ui_system_name", "") != "Preview" {
+	if db.Setting("expiry_reminder_days", "") != "9" {
 		t.Fatal("round trip")
 	}
 	request("POST", "settings/maintenance", M{"action": "clean-sessions"}, 200)

@@ -101,7 +101,7 @@
   font-variant-numeric: tabular-nums;
 }
 .admin-shell :is(.role-chip, .status-chip, .panel-badge, .readonly-chip) { border-radius: 999px; }
-.admin-shell :is(.panel, .sec-card, .dev-card, .user-card, .geo-preview) {
+.admin-shell :is(.panel, .sec-card, .dev-card, .user-card) {
   border-radius: var(--sg-card-radius);
   box-shadow: none;
 }
@@ -125,7 +125,7 @@
 .admin-shell :is(.modal-close, .q-modal-close, .wb-chip-remove) {
   border-radius: var(--sg-control-radius);
 }
-.admin-shell :is(.select-wrap select, .unit-select, .geo-upload-form select) {
+.admin-shell :is(.select-wrap select, .unit-select) {
   border-radius: var(--sg-control-radius);
 }
 .admin-shell :is(.panel-header, .page-heading, .users-toolbar, .panel-tools) { min-width: 0; }
@@ -133,7 +133,7 @@
 .admin-shell :is(.page-heading, .panel-header) { gap: 8px 12px; }
 .admin-shell :is(.page-heading, .panel-header) :is(h1, h2, h3) { min-width: 0; overflow-wrap: anywhere; }
 .admin-shell :is(.users-toolbar, .panel-tools, .dev-head-actions) { flex-wrap: wrap; gap: 8px; }
-.admin-shell :is(.vis-filter, .policy-field, .param-control, .geo-download-group) { min-width: 0; }
+.admin-shell :is(.vis-filter, .policy-field, .param-control) { min-width: 0; }
 
 .app .topnav-actions .sg-lang-wrap { height: 32px; border: 0; border-radius: var(--sg-control-radius); background: transparent; }
 .app .topnav-actions .sg-lang-wrap:hover { background: var(--c-hover); }
