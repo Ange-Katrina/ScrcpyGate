@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -165,5 +166,30 @@ func TestLoginForm(t *testing.T) {
 				t.Fatalf("got %v, want %v", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestWebUIRecoveryEvents follows the selected native instance and ignores task switches and warnings.
+func TestWebUIRecoveryEvents(t *testing.T) {
+	var observed webUIInstance
+	const selectAlpha = `{"command":"run_script","spec":{"code":"localStorage.setItem(key, value)","args":{"key":"aside","value":"alpha"}}}`
+	const running = `{"command":"output","spec":{"type":"buttons","scope":"#pywebio-scope-scheduler_btn","callback_id":"new","buttons":[{"color":"off","value":0}]}}`
+	const idle = `{"command":"output","spec":{"type":"custom_widget","scope":"#pywebio-scope-header_status","data":{"contents":[{"type":"html","content":"<div class='spinner-border text-secondary'>"}]}}}`
+	for _, tc := range []struct {
+		raw, name string
+		active    bool
+	}{
+		{running, "", false}, {selectAlpha, "", false},
+		{strings.Replace(running, "scheduler_btn", "overview-task_Main", 1), "", false},
+		{running, "alpha", true}, {running, "", false},
+		{strings.Replace(idle, "text-secondary", "text-warning", 1), "", false},
+		{idle, "alpha", false}, {idle, "", false},
+		{strings.Replace(selectAlpha, "alpha", "password", 1), "", false},
+		{running, "password", true}, {selectAlpha, "", false}, {idle, "", false},
+	} {
+		name, active := observed.update([]byte(tc.raw))
+		if name != tc.name || active != tc.active {
+			t.Fatalf("%s: got %s %v", tc.raw, name, active)
+		}
 	}
 }

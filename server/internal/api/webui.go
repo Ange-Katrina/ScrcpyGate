@@ -133,5 +133,16 @@ func (s *Server) webUISocket(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
-	_ = ticket.client.Relay(ctx, ticket.app, conn)
+	_ = ticket.client.Relay(ctx, ticket.app, conn, func(name string, running bool) {
+		v, err := s.alasSettingsSnapshot()
+		if err != nil || v.activeClient() != ticket.client || !s.sessionValid(u) {
+			return
+		}
+		s.invalidateAlasStatus(v, name)
+		if running {
+			s.armALASGuard(v, name, u.Name)
+		} else {
+			s.clearALASGuard(v, name)
+		}
+	})
 }

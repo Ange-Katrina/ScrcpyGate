@@ -1,6 +1,7 @@
 package alas
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -96,8 +97,41 @@ func (c Client) dial(ctx context.Context, app string) (*websocket.Conn, error) {
 	return conn, err
 }
 
+type webUIInstance struct {
+	name    string
+	running bool
+}
+
+// update watches the native scheduler without interpreting the log stream or task buttons.
+func (i *webUIInstance) update(data []byte) (string, bool) {
+	if !bytes.Contains(data, []byte("localStorage.setItem")) && !bytes.Contains(data, []byte("scope-scheduler_btn")) && !bytes.Contains(data, []byte("scope-header_status")) {
+		return "", false
+	}
+	var f frame
+	if json.Unmarshal(data, &f) != nil {
+		return "", false
+	}
+	w := f.Spec
+	if f.Command == "run_script" && w.Code == "localStorage.setItem(key, value)" && w.Args.Key == "aside" {
+		*i = webUIInstance{name: Name(w.Args.Value)}
+	}
+	if f.Command != "output" || i.name == "" {
+		return "", false
+	}
+	if !i.running && w.Scope == "#pywebio-scope-scheduler_btn" && w.Type == "buttons" && w.Callback != "" && len(w.Buttons) == 1 && !w.Buttons[0].Disabled && w.Buttons[0].Color == "off" && w.Buttons[0].Value == float64(0) {
+		i.running = true
+		return i.name, true
+	}
+	// A switch returning to Start also occurs on a crash. Only the inactive header confirms a normal stop.
+	if i.running && w.Scope == "#pywebio-scope-header_status" && len(w.Data.Contents) > 0 && strings.Contains(w.Data.Contents[0].Content, "text-secondary") {
+		i.running = false
+		return i.name, false
+	}
+	return "", false
+}
+
 // Relay copies native text and upload frames. Answer the first password lookup server-side.
-func (c Client) Relay(ctx context.Context, app string, browser *websocket.Conn) error {
+func (c Client) Relay(ctx context.Context, app string, browser *websocket.Conn, changed func(string, bool)) error {
 	dial, done := context.WithTimeout(ctx, 8*time.Second)
 	upstream, err := c.dial(dial, app)
 	done()
@@ -116,6 +150,7 @@ func (c Client) Relay(ctx context.Context, app string, browser *websocket.Conn) 
 			}
 		}
 	}()
+	var instance webUIInstance
 	login := c.password != ""
 	for {
 		kind, data, err := upstream.Read(ctx)
@@ -135,6 +170,11 @@ func (c Client) Relay(ctx context.Context, app string, browser *websocket.Conn) 
 				if msg.Command == "input_group" || msg.Spec.Scope == "#pywebio-scope-aside" {
 					login = false
 				}
+			}
+		}
+		if app == "index" && kind == websocket.MessageText {
+			if name, running := instance.update(data); name != "" {
+				changed(name, running)
 			}
 		}
 		if err := browser.Write(ctx, kind, data); err != nil {
