@@ -1,6 +1,6 @@
-# ScrcpyGate 可选 WebRTC 视频通道
+# ScrcpyGate WebRTC 视频通道
 
-设备默认不启用 WebRTC。此功能支持 Android ARM64 和 x86_64 设备的 raw 模式。普通投屏和 WebRTC 均使用内置的 scrcpy 5.1。设备和浏览器均需通过 UDP 到达网关。
+单设备投屏默认优先使用 WebRTC，支持 Android ARM64 和 x86_64 的 raw 模式。普通投屏和 WebRTC 均使用内置的 scrcpy 5.1。直连时，设备和浏览器均需通过 UDP 到达网关。
 
 ## 实现
 
@@ -20,31 +20,22 @@
 
 自动网络档优先读取观看端最近的 WebRTC 收包、丢包、候选对往返时间、抖动和 NACK 增量。重复、过期或空采样不提供新的调速依据。共享模式下，只有一端持续异常且另有至少两端媒体健康时暂停升码，其他观看端的画质仍受总预算和服务端队列限制。控制者优先策略与旧客户端的探针兼容逻辑保留。
 
-## 为独立网关启用 WebRTC
+## Docker 部署
 
-两个部署入口默认都使用 WebSocket，无需发布 UDP。要单独测试 WebRTC，请在 `compose.yaml` 所在目录自建 `rtc.local.yaml`，按实际网络调整绑定并限制防火墙来源。
-
-```yaml
-services:
-  scrcpygate:
-    environment:
-      SCRCPYGATE_WS_ONLY: "false"
-    ports:
-      - "5001:5001/udp"
-```
+独立版和整套版都已映射 UDP 5001，无需附加 Compose 文件。添加支持 WebSocket 的 HTTPS 反代即可访问。WebRTC 直连成功后切换画面，UDP 不可达时继续用 WebSocket。宫格和控制通道保留原有传输方式。
 
 ```sh
-docker compose -f compose.yaml -f rtc.local.yaml up -d --wait
-docker compose -f compose.yaml -f rtc.local.yaml port --protocol udp scrcpygate 5001
+docker compose port --protocol udp scrcpygate 5001
+docker compose -f compose.full.yaml port --protocol udp scrcpygate 5001
 ```
 
-恢复默认部署时执行 `docker compose up -d --wait`。镜像包含网关和两种设备助手，变更网络后重建网关会中断投屏。
+按所选部署方式执行上面对应的一条命令。若 `SG_RTC_UDP_PORT` 已更改，将 5001 换成实际端口。
 
-打开管理后台的「画质与传输 → 运行设置」，在「配置范围」选中测试设备，开启「WebRTC 视频（5.1 · raw）」并保存。使用 raw 模式，等原投屏会话结束后重新打开单设备投屏。若 UDP 连接失败，页面可回退到 MSE。
+在「画质与传输 → 运行设置」可对单台设备关闭 WebRTC 或恢复继承。全局开关位于「传输与连接」。保存后重新打开投屏验证。
 
-在「画质与传输 → 传输链路」点击「WebRTC 设置」可直接打开全局开关。全局开关默认开启，允许按设备启用 WebRTC。关闭后新投屏走普通 ADB，已有 WebRTC 观看端继续播放，新加入的观看端使用 WebSocket。重新开启后保留单台设备的选择。
+如需强制 WebSocket，在 `.env` 中设置 `SCRCPYGATE_WS_ONLY=true` 并重建网关。此选项不会自动删除 Docker 的 UDP 映射。
 
-可选环境变量 SG_RTC_TARGET 将 WebRTC 限定到一个完整的 ADB 地址。指定后该设备默认开启，后台可对它选择关闭或继承。目标留空时由管理员逐台开启。
+`SG_RTC_TARGET` 可将 WebRTC 限定到一个完整的 ADB 地址，留空时所有兼容设备均可使用。
 
 ## WAF 与共享 UDP 端口
 
@@ -56,7 +47,7 @@ docker compose -f compose.yaml -f rtc.local.yaml port --protocol udp scrcpygate 
 
 1. 以上示例将宿主 UDP 5001 转发至网关容器的同一端口。自定义 `SG_RTC_UDP_PORT` 时需同步修改映射。
 2. 在「画质与传输 → 运行设置 → 全局设置 → 传输与连接」填写「网关内网 IPv4」。桥接模式填设备可达的 Docker 宿主地址，例如 PVE 内运行 Docker 的虚拟机地址。不要填 Android 地址。原生网卡地址已经可达时可留空。允许设备到网关的 UDP 及返回流量。
-3. 仅内网观看可留空「WebRTC 公网地址」。公网观看时，在路由器上将一个外部 UDP 端口转发到宿主机的 UDP 5001，检查各层防火墙。网页填对应的公网 IPv4 或直达该入口的域名及外部端口。域名可使用 DDNS 的 A 记录，不带协议、端口或路径。仅指向 HTTP 代理的域名不能代替 UDP 转发。未指定公网端口时，默认跟随网关监听端口。只有外部端口不同才需要另填，例如公网 UDP 55001 映射到宿主 UDP 5001 时网页填 55001。CGNAT 下需先具备可入站的 UDP 路径。
+3. Compose 默认从 `PUBLIC_BASE_URL` 提取 IPv4 或域名作为候选地址，显式设置优先。公网观看时，在路由器上将一个外部 UDP 端口转发到宿主机的 UDP 5001，检查各层防火墙。网页填对应的公网 IPv4 或直达该入口的域名及外部端口。域名可使用 DDNS 的 A 记录，不带协议、端口或路径。仅指向 HTTP 代理的域名不能代替 UDP 转发。未指定公网端口时，默认跟随网关监听端口。只有外部端口不同才需要另填，例如公网 UDP 55001 映射到宿主 UDP 5001 时网页填 55001。CGNAT 下需先具备可入站的 UDP 路径。
 4. 保存后新观看端使用最新的候选地址，设备上行在下次起流时读取内网地址。网页不会修改路由器、容器或防火墙。内网和公网应分别用单画面验证。原生 ICE 候选保留，域名解析失败时仍可走可达的内网路径。
 
 对应的环境变量为 `SG_RTC_LAN_IP`、`SG_RTC_PUBLIC_HOST`、`SG_RTC_PUBLIC_PORT`。默认部署使用一个应用进程。该进程中的所有设备和观看端共用一个网关 UDP 端口，最后一路采集停止后释放监听。多实例请为各实例安排独立的绑定地址或端口。客户端源端口由系统分配。保持 ADB 和后端 TCP 5000 在受信任网络内。
@@ -130,7 +121,7 @@ SG_RTC_TRACE_GAPS=1 可临时记录本地完整帧间隔至少 90 ms、写入至
 
 运行 `cd rtc && go test -mod=readonly -v -run 'TestAdjacentReorder|TestLeadingReorderCannotSplicePictures|TestMissingFragmentStillWaitsForFreshIDR|TestReorderWindowFailClosed|TestMultipleReorderedFragments'`。回归输入固定为 90 帧，每 30 帧一个 IDR，每组颠倒一个 P 帧的相邻 RTP 分片；还单独覆盖有序输入、确实丢包以及过期乱序。只处理上行同一帧内的有限乱序，不会修复编码器空档、跨帧乱序或浏览器下行丢包。
 
-实机对照：用独立测试服务，先用原版，再同步替换对应版本的设备助手、网关、Python 和浏览器代码。在同一设备、同一画质/网络和相同观看人数下重复播放同一段持续运动画面；不要用静止桌面的低帧率判卡顿。确认浏览器实际显示 WebRTC，记录卡住的次数和持续时间。临时打开 `SG_RTC_TRACE_GAPS=1`，按匹配的 RTP 时间戳对照 source 和 hub 的 gap/holes：若空档在 source 已经出现，应另查采集或编码；若只有浏览器卡，检查下行和解码。完成后关闭诊断。不要对公网开放 ADB。
+实机对照：用独立测试服务，先用原版，再同步替换对应版本的设备助手、Go 网关和浏览器代码。在同一设备、同一画质/网络和相同观看人数下重复播放同一段持续运动画面；不要用静止桌面的低帧率判卡顿。确认浏览器实际显示 WebRTC，记录卡住的次数和持续时间。临时打开 `SG_RTC_TRACE_GAPS=1`，按匹配的 RTP 时间戳对照 source 和 hub 的 gap/holes：若空档在 source 已经出现，应另查采集或编码；若只有浏览器卡，检查下行和解码。完成后关闭诊断。不要对公网开放 ADB。
 
 
 网关有序 24 KiB P 帧分片组装的本地分配基准：`cd rtc && go test -run '^$' -bench BenchmarkGatewayOrderedDelta24KiB -benchmem -cpu=1`。该指标只覆盖组装，不是整机 FPS 或端到端延迟。

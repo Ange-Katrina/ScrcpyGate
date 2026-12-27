@@ -4,7 +4,7 @@
 
 ## 从零配置开始
 
-本机部署无需创建 `.env`。需要 HTTPS 反代时，在 `compose.yaml` 所在目录新建 `.env`，填入自己的地址。
+本机部署无需创建 `.env`。需要 HTTPS 反代时，在所选 Compose 文件的目录中新建 `.env`，填入自己的地址。
 
 ```dotenv
 PUBLIC_BASE_URL=https://gate.example.com
@@ -21,7 +21,10 @@ PUBLIC_BASE_URL=https://gate.example.com
 | `TRUSTED_PROXY_IPS` | 配置公网地址后只信任 Docker 网桥的宿主机地址 | 代理在别处时填网关实际看到的代理 IP，多个用逗号分隔 |
 | `WEB_SCRCPY_DATA_HOST` | 项目自己的 `data` 卷 | 迁移时填可写的数据目录绝对路径 |
 | `SCRCPYGATE_IMAGE` | `ghcr.io/neanc/scrcpygate:latest` | [固定版本或使用本地镜像](ci-cd.zh.md#手动部署) |
-| `SCRCPYGATE_WS_ONLY` | `true` | 按 [WebRTC 说明](../../rtc/README.md) 另配直连 UDP 时设为 `false` |
+| `ALAS_IMAGE` | `ghcr.io/neanc/scrcpygate:alas` | 指定整套版的 amd64 ALAS 镜像 |
+| `SCRCPYGATE_WS_ONLY` | `false` | 设为 `true` 强制使用 WebSocket 投屏。无需 UDP 时也可删除端口映射 |
+| `SG_RTC_UDP_PORT` | `5001` | 同时更改宿主机和容器的 [WebRTC](../../rtc/README.md) UDP 端口 |
+| `SG_RTC_PUBLIC_HOST` | `PUBLIC_BASE_URL` 中可用的主机名 | 媒体入口与网页分开时，填写可接收 UDP 的 IPv4 或域名 |
 | `ADB_SERVER_SOCKET` | 网关自己的 ADB 服务 | 复用已受保护且可达的 ADB 服务 |
 | `ALAS_ALLOWED_HOSTS` / `ALAS_ALLOWED_CIDRS` | 允许本地和指定的私网范围 | 按实际 ALAS 地址收窄或指定可信目标 |
 
@@ -33,8 +36,9 @@ PUBLIC_BASE_URL=https://gate.example.com
 - **ALAS 管理** 负责可选接入、WebUI 密码、工作台入口和用户关联。独立版默认关闭。整套版首次配置见 [部署指南](guide.zh.md#整套版的首次启动)。
 - **安全机制** 管理登录保护、会话和访问记录。默认保留登录、权限、设备、控制权及管理操作审计，日常访问明细默认关闭。需要分析时再展开概览、筛选和访问统计。已有保存的开关继续生效。
 - **画质与传输** 管理全局或单台设备的编码、连接与运行设置。设备覆盖优先于全局设置，其次是环境变量、兼容 YAML 和内置默认值。选择「继承」恢复上一级的值。
+- **[通知推送](notifications.zh.md)** 支持 OnePush 的 18 个渠道。按所选渠道填写参数，用指定收件人测试。
 
-## encoder
+## 自动码率反馈
 
 自动网络档按设备共享编码器。`SG_AUTO_UPLINK_MBPS` 默认 10 Mbps，预留 20% 后由所有观看者共享。`SG_AUTO_RATE_POLICY` 默认 `shared`，持续高延迟或丢包会降低共享目标。`controller_first` 优先采用唯一匹配的控制者反馈，无可用反馈时按共享策略处理。两者均受网关队列和实际输出限制。修改后在该设备下次起流时生效，切回 `shared` 可恢复默认策略。
 
@@ -68,6 +72,8 @@ ALAS 和 OnePush 的加密密钥默认保存在数据卷内的 `.alas-token-encr
 
 ## ALAS 实例守护
 
-确认实例运行后，网关会自动为该实例启用守护。管理员手动停止实例会解除守护。守护仅在 ALAS 明确报告 `error`、`crashed`、`failed` 或 `startup_failed` 时尝试恢复。普通 idle、断网、认证失败和原因不明的状态不会触发重启。
+网关确认实例运行后自动开启异常恢复。直接从原生 WebUI 启动后，可刷新一次配置目录，让网关识别运行状态。后台每 30 秒检查已开启守护的实例。从网关手动停止任务会解除守护。在配置目录显式关闭异常恢复后，再次启动任务也会保留关闭选择。
 
-恢复最多尝试三次，间隔依次为 30 秒、2 分钟和 10 分钟。手动启动实例会重新确认守护并清零失败次数。恢复失败会写入审计记录并通知管理员。「退出后检测 ALAS」和定时守护共用恢复路径，避免重复重启。
+只有明确异常且仍有运行权限时才尝试恢复。空闲、断网、认证失败或状态不明时不会重启。首次尝试后至少等待 30 秒才能第二次尝试，第三次至少再等 2 分钟。尝试三次后需管理员重新开启。请求失败会记录审计并通知管理员。
+
+账户到期只撤销访问权限，ALAS 继续运行。可选的「退出后检测 ALAS」与定时检查共用恢复次数。

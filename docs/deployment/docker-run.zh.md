@@ -8,7 +8,7 @@
 docker run -d --name scrcpygate --restart unless-stopped \
   --cap-drop ALL --security-opt no-new-privileges:true \
   -p 127.0.0.1:5000:5000 -v scrcpygate-standalone:/app/data \
-  -e SCRCPYGATE_COMPOSE_DEFAULTS=true -e SCRCPYGATE_WS_ONLY=true \
+  -p 5001:5001/udp -e SCRCPYGATE_COMPOSE_DEFAULTS=true \
   ghcr.io/neanc/scrcpygate:latest
 docker logs --tail 20 scrcpygate
 ```

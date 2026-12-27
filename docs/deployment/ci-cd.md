@@ -15,7 +15,9 @@
 
 The workflow checks Go, OnePush Python files, frontend code, both Compose configurations, dependencies and secrets. Native amd64 and arm64 jobs build the gateway and check first login, password rotation, persistence and the default ALAS binding. After both images pass scanning, the publishing job verifies the files, assembles the multi-platform image, attests provenance and software bills of materials (SBOMs), then updates the tags.
 
-Test privileged ReDroid, ALAS and real device streaming separately. The manual `Upstream Canary` workflow tests newer [scrcpy](https://github.com/Genymobile/scrcpy) versions and leaves `latest` unchanged.
+[Bundled ALAS](../../.github/workflows/ALAS.yml) builds the amd64 companion image on changes to the image or workflow and tests cold starts and persisted profiles offline. Pull requests only verify the image. A matching push to `master` or manual run on `master` publishes `ghcr.io/neanc/scrcpygate:alas`. Check that tag before the first full deployment.
+
+Test privileged ReDroid and real devices separately. Run `Upstream Canary` manually to try newer [scrcpy](https://github.com/Genymobile/scrcpy) versions.
 
 ## Publish a release
 
@@ -34,11 +36,11 @@ docker compose pull scrcpygate
 docker compose up -d --wait
 ```
 
-For the full project recreate ALAS with the updated Compose configuration. The ALAS checkout and profiles remain in their volume.
+Update the gateway and ALAS together in a full deployment. The image supplies ALAS code. Profiles, logs and screenshots stay on the volume.
 
 ```sh
-docker compose -f compose.full.yaml pull scrcpygate
-docker compose -f compose.full.yaml up -d --wait --force-recreate scrcpygate alas
+docker compose -f compose.full.yaml pull scrcpygate alas
+docker compose -f compose.full.yaml up -d --wait
 ```
 
 ### Import an Actions artifact

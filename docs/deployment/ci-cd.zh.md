@@ -15,7 +15,9 @@
 
 工作流检查 Go、OnePush Python 文件、前端、两套 Compose 配置、依赖和敏感信息。在原生 amd64 和 arm64 环境构建网关，验证首次登录、改密、持久化和 ALAS 默认绑定。两种架构均通过扫描后，发布作业校验镜像文件，组合多架构镜像，生成来源证明和软件物料清单（SBOM），最后更新标签。
 
-特权 ReDroid、ALAS 和真机投屏需另行验收。手动运行的 `Upstream Canary` 只用于试验新版 [scrcpy](https://github.com/Genymobile/scrcpy)，不更新 `latest`。
+[Bundled ALAS](../../.github/workflows/ALAS.yml) 在配套镜像或工作流变更时构建 amd64 镜像，断网验证首次启动和配置保留。PR 仅验证，推送到 `master` 或在 `master` 手动运行时发布 `ghcr.io/neanc/scrcpygate:alas`。首次使用整套版前，确认该标签已发布。
+
+特权 ReDroid 与真机投屏单独验收。手动运行 `Upstream Canary` 可以试验新版 [scrcpy](https://github.com/Genymobile/scrcpy)。
 
 ## 发布版本
 
@@ -34,11 +36,11 @@ docker compose pull scrcpygate
 docker compose up -d --wait
 ```
 
-整套版同时重建 ALAS 容器。卷内配置和 ALAS 源码会保留。
+整套版同时更新网关和 ALAS。配置、日志和截图保留在卷内，ALAS 源码随镜像更新。
 
 ```sh
-docker compose -f compose.full.yaml pull scrcpygate
-docker compose -f compose.full.yaml up -d --wait --force-recreate scrcpygate alas
+docker compose -f compose.full.yaml pull scrcpygate alas
+docker compose -f compose.full.yaml up -d --wait
 ```
 
 ### 从 Actions 导入镜像

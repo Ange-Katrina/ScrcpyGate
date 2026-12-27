@@ -4,7 +4,7 @@
 
 ## Start without configuration files
 
-Local deployments need no `.env` file. For a public HTTPS proxy create `.env` next to `compose.yaml` and set the actual browser URL.
+Local deployments need no `.env` file. For a public HTTPS proxy, create `.env` beside the selected Compose file and set your own URL.
 
 ```dotenv
 PUBLIC_BASE_URL=https://gate.example.com
@@ -21,7 +21,10 @@ Apply changes with `docker compose up -d --wait scrcpygate` or `docker compose -
 | `TRUSTED_PROXY_IPS` | With a public URL, trust only the host end of the Docker bridge | For another proxy, enter the actual source IP seen by the gateway. Separate multiple IPs with commas |
 | `WEB_SCRCPY_DATA_HOST` | Project-specific `data` volume | Use an absolute writable directory when migrating |
 | `SCRCPYGATE_IMAGE` | `ghcr.io/neanc/scrcpygate:latest` | Select a [versioned or local image](ci-cd.md#deploy-manually) matching the project files |
-| `SCRCPYGATE_WS_ONLY` | `true` | Set to `false` when adding [direct WebRTC over UDP](../../rtc/README.md) |
+| `ALAS_IMAGE` | `ghcr.io/neanc/scrcpygate:alas` | Override the full stack’s amd64 ALAS image |
+| `SCRCPYGATE_WS_ONLY` | `false` | Force WebSocket video with `true`. Remove the UDP mapping too if unused |
+| `SG_RTC_UDP_PORT` | `5001` | Change the shared host and container [WebRTC](../../rtc/README.md) UDP port |
+| `SG_RTC_PUBLIC_HOST` | Host from `PUBLIC_BASE_URL` if suitable | Use a separate IPv4 address or DNS name for UDP |
 | `ADB_SERVER_SOCKET` | The gateway's own ADB service | Reuse a reachable, protected ADB server |
 | `ALAS_ALLOWED_HOSTS` / `ALAS_ALLOWED_CIDRS` | Local and selected private networks | Restrict or authorize specific ALAS destinations |
 
@@ -33,6 +36,7 @@ A proxy on the same Docker network can target `http://scrcpygate:5000` directly.
 - **ALAS management** controls the optional service, WebUI password, workbench entry and user bindings. Standalone installations start with ALAS disabled. See [full project setup](guide.md#first-boot-of-the-full-project) for automatic initialization.
 - **Security** manages sign-in, sessions and access logging. Audit events cover authentication, permissions, devices, control ownership and admin actions. Routine access logging defaults to off. Expand the overview, advanced filters or statistics when needed. Existing preferences are preserved.
 - **Quality & transfer** manages device and global settings. Device overrides take precedence over global settings, then environment variables, legacy YAML and built-in defaults. Choose **Inherit** to clear an override.
+- **[Notifications](notifications.md)** offers all 18 OnePush providers. Use the channel-specific fields and test with a designated recipient.
 
 ## Automatic bitrate feedback
 
@@ -58,14 +62,10 @@ The last viewer leaving normally starts a 30-second cleanup timer. Network loss 
 
 On upgrade, existing unattended stream delays are converted from minutes to seconds for both timers. A previous zero preserves the runtime grace setting for normal departures and initializes the network delay to 5 seconds. Both new inactivity timers start disabled on upgrades. Existing visibility and focus durations are retained and now include the warning. Reload workbench tabs after upgrading.
 
-## Stopping ALAS on account expiry
-
 ## ALAS instance guard
 
-After an instance is confirmed running, the gateway guards it automatically. An administrator's manual stop
-removes that guard. Recovery runs only when ALAS explicitly reports `error`, `crashed`, `failed` or
-`startup_failed`. Idle, network failures, authentication failures and unknown states do not trigger a restart.
+The gateway enables recovery when it observes an instance running. Refresh the directory after starting an instance directly in the native WebUI. The background check polls enabled instances every 30 seconds. Stopping a task in the gateway clears its active guard. An explicit opt-out in the config directory survives restarts.
 
-Recovery is limited to three attempts, with delays of 30 seconds, 2 minutes and 10 minutes. A manual start
-confirms the guard again and resets its failure count. Failed recovery is audited and notifies an administrator.
-The post-exit check uses the same recovery path as the scheduled guard to avoid duplicate restarts.
+Recovery requires a confirmed failure and valid run permissions. Idle, authentication errors, disconnections and unknown status never trigger recovery. After the first attempt the next two attempts must wait at least 30 seconds and 2 minutes respectively. After three attempts the administrator must re-enable recovery. Failed requests are audited and an administrator is notified.
+
+Account expiry revokes access and leaves ALAS running. The optional check after sign-out shares the same retry limit.
