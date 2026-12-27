@@ -23,6 +23,14 @@ func TestSQLiteCompatibilityRoundTrip(t *testing.T) {
 	if db.Setting("alas_password", "") != "" {
 		t.Fatal("legacy token used as WebUI password")
 	}
+	// Fixed ciphertext from the legacy Python AES-GCM format with nonce bytes 0 through 11.
+	const legacyPushConfig = "p1:AAECAwQFBgcICQoLdDfVrvb16LGvY44r9cT6RyqQafYMuH9653tkpMJSvj0RxQ"
+	if e = db.Save(map[string]string{"push_onepush_config": legacyPushConfig}); e != nil {
+		t.Fatal(e)
+	}
+	if value, e := db.Unseal("p1:", db.Setting("push_onepush_config", "")); e != nil || value != "legacy-push-config" {
+		t.Fatalf("legacy push config: value=%q error=%v", value, e)
+	}
 	value, e := db.Seal("p1:", "test")
 	if e != nil {
 		t.Fatal(e)

@@ -44,6 +44,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     WEB_SCRCPY_DATA_DIR=/app/data \
     HOME=/app/data
 RUN addgroup -S app && adduser -S -G app app && mkdir /app/data && chown app:app /app/data
+RUN apk add --no-cache android-tools-adb
 COPY workers/onepush/requirements.txt workers/onepush/
 RUN python -m pip install --no-cache-dir -r workers/onepush/requirements.txt
 COPY --from=go-build /src/scrcpygate /app/bin/scrcpygate
