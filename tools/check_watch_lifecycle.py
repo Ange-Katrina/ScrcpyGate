@@ -449,6 +449,19 @@ def main():
             throw Error('occupied tab must remain view-only without releasing or retrying');
           ScrcpyGateV2.suspendWatchForSwitch();
         }""")
+        # Both ALAS entry points render the same task editor after a successful read.
+        page.set_content('<div id="alasNative"></div>')
+        page.evaluate("""() => {
+          window.ScrcpyGateI18n = {t: String};
+          ScrcpyGateApi.request = async () => ({
+            task:'Main', tasks:[{id:'Main',label:'Main'}], can_edit:true,
+            fields:[{name:'Main_Test',type:'text',value:'sample'}]
+          });
+        }""")
+        page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared/alas-native.js"))
+        page.evaluate("ScrcpyGateAlas.open('Demo','device')")
+        assert page.locator("#alasNative select").input_value() == "Main", page.locator("#alasNative").inner_text()
+        assert page.locator("#alasNative input").input_value() == "sample"
         browser.close()
         print("Watch lifecycle checks passed")
 

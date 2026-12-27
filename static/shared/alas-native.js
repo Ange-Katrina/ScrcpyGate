@@ -80,8 +80,6 @@
         query, method:change ? 'PUT' : 'GET', body:change, cache:false, coalesce:false, timeout:22000
       });
       if (view !== current) return;
-      // A successful read lets a paused stream resume with the updated WebUI credential.
-      if (!view.socket) follow(view);
       view.task.replaceChildren(...page.tasks.map(t => new Option(t.label, t.id)));
       view.task.value = page.task;
       const top = change ? view.fields.scrollTop : 0;
