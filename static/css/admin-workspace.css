@@ -340,7 +340,6 @@
 .security-content .vis-stats { margin-block:4px 16px; padding:8px 0 16px; }
 .security-content .vis-stat { padding-inline:12px; }
 .security-content .vis-stat b { font-size:20px; }
-.security-content .vis-extra-grid { padding:12px; }
 .security-content .sec-disclosure-head { padding:12px 16px 4px; }
 .page-quality .quality-grid:not(.quality-grid-single) { grid-template-columns:minmax(250px,280px) minmax(0,1fr); gap:16px; }
 .page-quality .param-list { padding:4px 20px 20px; }

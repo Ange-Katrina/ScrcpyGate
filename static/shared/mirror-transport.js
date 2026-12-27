@@ -2151,10 +2151,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
     return entry;
   }
 
-  function rawRecordState(kind, payload) {
-    return rawRecord('state', kind, payload);
-  }
-
   function rawRecordOut(payload) {
     return rawRecord('ws-out', (payload && payload.type) || 'message', payload);
   }

@@ -1443,7 +1443,6 @@
     .tl-dialog { position:fixed; left:50%; top:50%; z-index:119; width:min(460px,calc(100vw - 32px)); max-height:calc(100dvh - 48px); overflow:auto; padding:20px; border:1px solid var(--c-border); border-radius:16px; background:var(--c-surface); box-shadow:0 24px 64px -12px var(--c-shadow); transform:translate(-50%,-46%); opacity:0; visibility:hidden; transition:opacity var(--motion-base) var(--ease-fade),transform var(--motion-base) var(--ease-standard),visibility 0s linear var(--motion-base); }
     .tl-dialog.open { opacity:1; visibility:visible; transform:translate(-50%,-50%); transition-delay:0s; }
     .tl-dialog-title { margin:0 0 8px; font-size:15px; color:var(--c-text-strong); }
-    .tl-dialog-text { margin:0 0 6px; font-size:12.5px; line-height:1.6; color:var(--c-text); }
     .tl-dialog-note { margin:0 0 12px; font-size:11.5px; line-height:1.55; color:var(--c-text-sub); }
     .tl-dialog-actions { display:flex; flex-direction:column; gap:8px; margin-top:12px; }
     .tl-dialog-actions[hidden] { display:none; }
