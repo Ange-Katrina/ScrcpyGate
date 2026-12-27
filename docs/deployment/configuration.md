@@ -56,13 +56,13 @@ The ALAS and OnePush encryption key lives in `.alas-token-encryption-key` in the
 
 Open **Admin → Quality & transport → Auto-stop**. Settings are stored in SQLite. No Compose changes are needed.
 
-New installations release control after 5 minutes without a successful device command. Viewing continues. The workbench stops watching after 30 minutes without interaction or 5 minutes in a hidden tab, whichever occurs first. Focus loss is optional. Switching tabs does not restart a running focus timer. Grid view can opt out of inactivity only.
+New installations release control after 5 minutes without a successful device command. Viewing continues. With focus mode turned off, the workbench stops watching after 30 minutes without interaction or 5 minutes in a hidden tab, whichever occurs first. Focus loss is optional. Switching tabs does not restart a running focus timer. Grid view can opt out of inactivity only.
 
 The 60-second warning is included in the timeout. Clicks, drags, scrolling and keyboard input count as activity. Heartbeats, pointer movement without dragging, automatic reconnects and incoming frames do not. Keep watching resets inactivity only. Restart stopped views manually. The server checks deadlines using the latest browser reports. Frozen tabs may miss warnings.
 
-The last viewer leaving normally starts a 30-second cleanup timer. Network loss uses a separate 15-second grace period. Returning viewers and pending reservations protect the stream. A device-wide session limit, disabled by default, ends viewing for everyone on that device.
+When all viewers have left or disconnected and no reservations remain, the encoder stops after the transport grace period (`MIRROR_VIEWER_DISCONNECT_GRACE`, 5 seconds by default). Focus mode is enabled by default and uses a 30-second grace period and a 300-second timeout in place of the separate visibility, blur and inactivity timers. With focus mode off, a session limit can be set per viewer. It is disabled by default.
 
-On upgrade, existing unattended stream delays are converted from minutes to seconds for both timers. A previous zero preserves the runtime grace setting for normal departures and initializes the network delay to 5 seconds. Both new inactivity timers start disabled on upgrades. Existing visibility and focus durations are retained and now include the warning. Reload workbench tabs after upgrading.
+If you mount an older runtime YAML file, remove `ADB_ROTATION_RESTART_FALLBACK` and `ADB_ROTATION_POLL_INTERVAL` from adb and `VIEWER_WATCH_RETENTION_DAYS` from logs before upgrading. The database migration removes these obsolete options automatically.
 
 ## ALAS instance guard
 

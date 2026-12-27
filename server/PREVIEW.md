@@ -34,7 +34,7 @@ docker compose -p scrcpygate-preview stop
 
 旧版数据目录需要显式挂载。在测试副本的 `.env` 中将 `WEB_SCRCPY_DATA_HOST` 设为数据副本绝对路径，确保容器里的 `app` 用户可读写。不要与线上实例共用同一数据目录。
 
-1. 停服后备份两份 SQLite 数据库、配置、密钥和 ADB 身份文件。演练使用数据副本。避免两个版本同时写入同一目录、控制同台设备或消费同一推送队列。
+1. 停服后备份整个数据目录、外部配置和密钥。首次启动会[升级主库](../docs/deployment/guide.zh.md#升级网关数据)，请先将原有的地区限制迁到反向代理。演练使用数据副本。避免两个版本同时写入同一目录、控制同台设备或消费同一推送队列。
 2. `credential-status --check` 仅返回脱敏状态。需要换密钥时，`rotate-credentials` 会在同一事务中轮换 ALAS 与 OnePush 配置。确认 `ok` 为 `true` 且 `needs_rotation` 为 `false` 后再撤掉旧密钥。
 3. 检查登录、设备、多人观看、控制权、推送与 ALAS。确认工作台只显示获授权的配置，退出管理员登录后原生 WebUI 连接会断开。
 4. 回退时先停止 Go 服务，再使用原镜像、原始快照和对应密钥启动旧服务。隔离预览使用独立数据卷，直接停止预览即可。
@@ -49,4 +49,4 @@ Extract the Windows archive into a new writable directory. Run `start-preview.ba
 
 On Linux the default image runs the Go gateway. Use the [Compose guide](../docs/deployment/guide.md#docker-compose) or run `WEB_SCRCPY_PORT=15000 docker compose -p scrcpygate-preview up -d --wait` in a directory containing only `compose.yaml`. Set the `admin` password at [the login page](http://127.0.0.1:15000/login). Run `docker compose -p scrcpygate-preview stop` to stop the preview.
 
-Use a writable data copy and complete legacy `data/.env` imports with the original service first. Never share live databases, notification queues or controlled devices. Keep a stopped backup with matching keys. `rotate-credentials` rotates ALAS and OnePush together. Check `credential-status --check` before retiring the previous key. To roll back, stop Go and restore the original image, snapshot and keys. Linux AMD64 tests covered ReDroid and ALAS. Physical devices, cross-network WebRTC and native ARM64 still require validation.
+Use a writable data copy and complete legacy `data/.env` imports with the original service first. See the [gateway data upgrade](../docs/deployment/guide.md#gateway-data-upgrade) before starting. Never share a live database, notification queues or controlled devices. Keep a stopped backup with matching keys. `rotate-credentials` rotates ALAS and OnePush together. Check `credential-status --check` before retiring the previous key. To roll back, stop Go and restore the original image, snapshot and keys. Linux AMD64 tests covered ReDroid and ALAS. Physical devices, cross-network WebRTC and native ARM64 still require validation.

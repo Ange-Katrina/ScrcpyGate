@@ -138,13 +138,21 @@ Run `docker compose stop` before taking a consistent snapshot or archive. Use `d
 
 | Volume | Contents |
 | --- | --- |
-| `data` | Databases, encryption key, ADB identity and history |
+| `data` | Main database `webscrcpy.db`, encryption key, ADB identity and logs |
 | `alas` | ALAS profiles, WebUI settings, logs and screenshots under `/data` |
 | `redroid` | Android user data |
 
 Save `.env`, external keys and custom bind mounts separately. Restrict access to backups. Restore all volumes from the same snapshot with their permissions intact, then start the same project.
 
 Older bind mounts require explicit migration. Stop the old service and copy the complete directory. Set `WEB_SCRCPY_DATA_HOST=/srv/scrcpygate/data-copy` in `.env` and grant the container's `app` user read and write access. Verify encryption keys, ADB identity and the database on the copy. Never have two instances write the same data.
+
+### Gateway data upgrade
+
+Stop the service and back up the entire `data` volume and any external keys. If you used GeoIP restrictions, configure and verify equivalent rules at your reverse proxy before upgrading. IP bans remain available in the gateway.
+
+First startup upgrades `webscrcpy.db` from schema 3 to 4. Accounts, device grants, ALAS bindings, notification settings, basic audit events and access details are preserved. The migration removes personal viewing history, obsolete login challenges, access summaries, region fields and advanced alerts. Login protection continues using proof of work. Restore the pre-upgrade snapshot and matching image to roll back.
+
+The next stream probes encoder capabilities again and caches them in the main database. The gateway leaves existing `codec-cache.db` and `mirror-history.sqlite3` files untouched. Archive them after the rollback window. The SQLite `-wal` and `-shm` files belong to the main database.
 
 ### Updates
 
