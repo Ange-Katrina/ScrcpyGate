@@ -13,7 +13,7 @@
 | Git tag matching `VERSION` | Publish only that tag, e.g. `v3.0.0`, leaving `latest` unchanged |
 | Manual run | Publish only from `master` or a matching version tag |
 
-The workflow checks Go, Python, frontend code, both Compose configurations, dependencies and secrets. Native amd64 and arm64 jobs build the gateway and check first login, password rotation, persistence and the ALAS companion. After both images pass scanning, the publishing job verifies the files, assembles the multi-platform image, attests provenance and software bills of materials (SBOMs), then updates the tags.
+The workflow checks Go, Python, frontend code, both Compose configurations, dependencies and secrets. Native amd64 and arm64 jobs build the gateway and check first login, password rotation, persistence and the default ALAS binding. After both images pass scanning, the publishing job verifies the files, assembles the multi-platform image, attests provenance and software bills of materials (SBOMs), then updates the tags.
 
 Test privileged ReDroid, ALAS and real device streaming separately. The manual `Upstream Canary` workflow tests newer [scrcpy](https://github.com/Genymobile/scrcpy) versions and leaves `latest` unchanged.
 
@@ -34,7 +34,7 @@ docker compose pull scrcpygate
 docker compose up -d --wait
 ```
 
-For the full project recreate ALAS to load the matching companion. The ALAS checkout and profiles remain in their volume.
+For the full project recreate ALAS with the updated Compose configuration. The ALAS checkout and profiles remain in their volume.
 
 ```sh
 docker compose -f compose.full.yaml pull scrcpygate

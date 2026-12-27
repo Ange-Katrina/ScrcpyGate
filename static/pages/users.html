@@ -213,10 +213,10 @@
             <details class="add-alas-details" id="add-alas-details">
               <summary><span><i data-lucide="bot"></i>同时关联 ALAS</span><small id="add-alas-summary">未关联</small><i data-lucide="chevron-down"></i></summary>
               <div class="add-alas-fields">
-                <label class="field" for="add-alas-config"><span class="field-label">Runtime 配置</span><select class="field-select" id="add-alas-config"><option value="">不关联</option></select></label>
+                <label class="field" for="add-alas-config"><span class="field-label">ALAS 配置</span><select class="field-select" id="add-alas-config"><option value="">不关联</option></select></label>
                 <label class="field" for="add-alas-device"><span class="field-label">关联设备</span><select class="field-select" id="add-alas-device" disabled><option value="">先选择可观看设备</option></select></label>
               </div>
-              <p class="add-alas-hint">选设备会自动带出与之匹配的 Runtime 配置，选配置会自动带出设备（只在第一次选择时自动匹配，之后两边可以各自改）；关联后默认给「允许运行 + 允许编辑」，选中的设备会同时获得观看权限。</p>
+              <p class="add-alas-hint">选设备会自动带出与之匹配的 ALAS 配置，选配置会自动带出设备（只在第一次选择时自动匹配，之后两边可以各自改）；关联后默认给「允许运行 + 允许编辑」，选中的设备会同时获得观看权限。</p>
               <div class="field-error add-permission-error" id="er-add-permissions"></div>
             </details>
           </div>
@@ -276,7 +276,7 @@
         <details class="add-alas-details" id="edit-alas-details">
           <summary><span><i data-lucide="bot"></i>ALAS 关联</span><small id="edit-alas-summary">未关联</small><i data-lucide="chevron-down"></i></summary>
           <div class="add-alas-fields">
-            <label class="field" for="edit-alas-config"><span class="field-label">Runtime 配置</span><select class="field-select" id="edit-alas-config"><option value="">不关联</option></select></label>
+            <label class="field" for="edit-alas-config"><span class="field-label">ALAS 配置</span><select class="field-select" id="edit-alas-config"><option value="">不关联</option></select></label>
             <label class="field" for="edit-alas-device"><span class="field-label">关联设备</span><select class="field-select" id="edit-alas-device" disabled><option value="">选择设备</option></select></label>
           </div>
           <p class="add-alas-hint" id="edit-alas-hint">选设备会自动带出与之匹配的配置，选配置会自动带出设备（只在第一次选择时自动匹配，之后两边可以各自改）；保存后该配置给「允许运行 + 允许编辑」。留空不会解除已有绑定，如需解绑请到 ALAS 管理里移除。</p>

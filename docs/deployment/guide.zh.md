@@ -35,9 +35,9 @@ docker compose exec -e SCRCPYGATE_SHOW_GENERATED_PASSWORD=true scrcpygate /app/b
 ### 整套版的首次启动
 
 - 使用支持 BinderFS 和 PSI 的 Linux x86_64 主机。只有 ReDroid 使用 `privileged`。先确认主机允许特权 Android 容器，避免让多个实例争用同一组旧式 Binder 设备。
-- ScrcpyGate 首次创建管理员时生成内部令牌，保存加密凭据，将连接地址设为 `http://alas:22267`。网关把镜像中的配套模块写入 `link` 卷，ALAS 以只读方式加载模块和令牌。已有管理员的网关不会重复创建绑定或覆盖设置。
+- 首次创建管理员时，网关将 ReDroid 和默认配置 `alas` 绑定到 `admin`，通过内部网络访问 `http://alas:22267`。已有管理员时保留设置与绑定。ALAS 默认不设密码，也不向宿主机发布端口。仅允许可信服务加入该网络。
 - [NEANC 的 ALAS Docker 环境](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker) 使用 `ghcr.io/neanc/alas-pixi-alpine:latest`。空卷会克隆 [AzurLaneAutoScript](https://github.com/LmeSzinc/AzurLaneAutoScript)，从模板生成 `config/alas.json`，设备为 `redroid:5555`。首次启动需能访问镜像仓库及 GitHub。ALAS 首次下载预留 30 分钟，接口就绪后即可使用。以后使用卷内源码和配置。
-- 三项服务健康后，在工作台打开 ReDroid 即可投屏。新安装只启动 ALAS 界面和配套接口。请自行安装游戏、登录及选择要运行的任务。
+- 三项服务健康后，在工作台打开 ReDroid 即可投屏。ALAS 默认空闲。请自行安装游戏、登录并选择要运行的任务。
 
 ## 连接设备
 
@@ -70,56 +70,25 @@ docker compose exec scrcpygate adb devices -l
 
 ## 连接 ALAS
 
-整套版已完成连接。独立版默认关闭 ALAS，管理员可在「ALAS 管理」中手动接入或跳过向导。停用后保留原连接和用户绑定，工作台隐藏相关入口。需要时从「连接设置」重新启用。
+整套版已配置。独立版默认关闭，停用后保留连接和用户绑定。
 
-### 1. 在 ALAS 主机上准备 Runtime
+### 连接已有 ALAS
 
-已有 Runtime 的地址、令牌和绑定可继续使用。新部署无需安装 Gyre 客户端。配套包不包含 ALAS、账号或令牌，使用远端 ALAS 原有的 Python 和依赖。模块与原生 WebUI 共用进程和端口，沿用受鉴权的 `/api/gyre` 接口。
+1. 启动 ALAS 自带的 WebUI。打开「ALAS 管理 → 连接设置」，勾选「启用 ALAS 服务」。
+2. 填写网关能访问的 WebUI 根地址。同一个 Docker 网络用 `http://alas:22267`，局域网用 `http://192.168.1.20:22267`。容器里的 `127.0.0.1` 指向容器自身。跨主机建议用可信 HTTPS。保持 ALAS 在内网。
+3. WebUI 有密码时输入原生密码，点击「检查连接」并保存。留空保留原地址已存密码。换地址需重新输入密码，或勾选清除旧密码。网关只在认证时向指定地址提供密码。
+4. 在「配置目录」确认配置。管理员可以按 ADB 地址匹配，只有地址与端口唯一对应时才会自动绑定。回环地址、USB 序列号或匹配冲突需手动选择。
+5. 在「用户与归属 → 新增关联」选择用户、设备和配置，确认观看权限并按需赋予运行、编辑权限。管理员也可以直接在配置目录查看未分配的配置。
 
-1. 在「ALAS 管理」下载配套包，解压到 ALAS 目录旁。镜像已包含离线包。直接运行网关源码时，先在项目根目录创建 `build`，用 Go 1.27 在 POSIX shell 或 PowerShell 7.4 以上运行 `go -C server run ./cmd/alas-package > build/alas-runtime.zip`。
-2. 按包内 README 设置 `ALAS_PYTHON`。Windows 运行 `start.cmd init D:/ALAS`，Linux 运行 `sh start.sh init /srv/ALAS`。首次初始化只写入私有的 `config.json`。默认地址为 `127.0.0.1:22267`。跨机器时用 `--host` 指定受保护的内网接口。Compose 用户按包内示例挂载到原 ALAS 服务。
-3. 停止原 WebUI 后运行 `start.cmd start` 或 `sh start.sh start`。将 `config.json` 中的 `api_token` 填入初始化向导并验证。限制原生面板的网络访问，跨不可信网络使用 HTTPS 或安全隧道。
-4. 升级前备份配置和原入口，解压到新目录，核对 `manifest.json` 并安全复制旧 `config.json`。先停旧再启新。验证失败时停新并恢复原启动入口。不要同时启动两个实例。
+### 查看和修改
 
-### 2. 选择 ScrcpyGate 能访问的地址
+工作台或配置目录打开「配置与日志」，选择任务。运行中只读，停止后一次保存一项。保存后网关重新读取配置。遇到版本冲突或断线时先刷新核对，再决定是否重试。日志断线后自动重连。普通用户只能访问授权配置，实例级设置仅管理员可用。日志可能包含设备地址等信息，只给可信用户授权。
 
-下表示例假设 Runtime 端口为 `22267`。按实际部署替换地址和端口。只填写协议、主机和端口，ScrcpyGate 会自动添加接口路径。
+网关通过 `/?app=index&session=NEW` 连接原生 PyWebIO。浏览器只连接 ScrcpyGate。连接失败时检查 WebUI 监听地址、网络、`ALAS_ALLOWED_HOSTS` 和 `ALAS_ALLOWED_CIDRS`。网页可达但目录加载失败时，检查 WebSocket 升级、密码和 ALAS 版本。上游界面协议变更可能需要更新网关。
 
-| 部署方式 | Runtime URL 示例 |
-| --- | --- |
-| ALAS 位于另一台局域网主机，或运行在桥接容器的宿主机上 | `http://192.168.1.20:22267`，Runtime 需监听可达的内网接口 |
-| 两个容器在同一个 Docker 网络中，Runtime 服务名为 `alas` | `http://alas:22267`，使用容器内的监听端口 |
-| ScrcpyGate 使用 Host 网络，Runtime 在同一宿主机上 | `http://127.0.0.1:22267` |
+### 从旧版升级
 
-桥接模式下，`127.0.0.1` 指向 ScrcpyGate 容器自身。请限制 Runtime 端口的访问来源，跨不可信网络时使用受信任的 HTTPS。不要把 Token 写入 URL。
-
-### 3. 保存并验证连接
-
-管理员打开 **ALAS 管理 → 连接设置**（`/alas`），开启「启用 ALAS 服务」。需要工作台入口时，同时开启「在工作台显示 ALAS」。
-
-![ALAS 连接设置，示例地址已填写，API Token 留空以便演示](../assets/screenshots/zh-CN-alas.png)
-
-填写 **Runtime URL** 和 **API Token**，点击「保存连接设置」。重新打开抽屉，点击「检查连接」，确认成功后返回「配置目录」并刷新，检查能否看到预期的配置名称。
-
-> [!IMPORTANT]
-> 「检查连接」会使用当前填写的地址和**上次保存的 Token**。首次连接或更换 Token 时，请先保存。保存时留空会保留原 Token。远端 API Token 与 ScrcpyGate 的本地加密密钥用途不同。
-
-### 4. 给普通用户关联设备
-
-在「用户与归属」中选择用户，点击「新增关联」，选择设备和 Runtime 配置。确认用户有该设备的观看权限，按需设置「运行与编辑」和「设为默认」，然后点击「创建关联」。多个用户可以共享同一配置和设备。每个用户的权限和默认配置独立保存，修改共享配置内容会影响所有使用者。一个配置只能绑定一台设备，管理员无需为自己创建用户关联。
-
-共享时不会自动覆盖 OnePush 收件人。请检查旧配置的个人推送目标。升级前备份数据，回退到仅支持单用户归属的版本时请恢复升级前的备份，避免旧版启动时删除共享授权。
-
-用该账号进入投屏工作台，选择关联设备并打开 ALAS，核对配置名称和任务状态。如果管理员能看到配置而用户看不到，请检查用户归属、设备观看权限及工作台入口开关。
-
-### 连接故障排查
-
-| 现象 | 检查项 |
-| --- | --- |
-| 超时或无法连接 | 从 ScrcpyGate 所在网络检查 Runtime 的监听地址、端口和防火墙。若提示目标不允许，核对 `ALAS_ALLOWED_HOSTS` 和 `ALAS_ALLOWED_CIDRS`。固定内网地址可用 `ALAS_ALLOWED_CIDRS=192.168.1.20/32` 限定范围，修改 `.env` 后重新创建容器。 |
-| Token 缺失或无效 | 核对启动当前 Runtime 时使用的 API Token，保存后再检查。若提示解密失败，恢复与数据库配套的 `.alas-token-encryption-key`。 |
-| 能打开网页但配置目录为空 | 确认使用配套启动器启动了正确的 ALAS 实例，并且反向代理转发了 `/api/gyre/status` 与 `/api/gyre/configs`。 |
-
+停服备份，保留数据库、密钥、ALAS 配置和设备授权。停用旧启动器，移除旧模块的挂载和启动参数。使用新的两份 Compose 文件重建整套版，或在独立版启动原生 WebUI 并重新检查连接。旧 API 令牌不会转换成密码。新版本不再挂载 `link` 卷，回退期内保留旧卷。不要执行 `docker compose down -v`。
 ## 安全与反向代理
 
 在根目录 `.env` 写入唯一必需的公网设置，替换为浏览器实际使用的 HTTPS 地址，带上非标准端口。
@@ -145,7 +114,7 @@ location / {
 
 执行 `docker compose up -d --wait scrcpygate` 使配置生效，检查 Nginx 配置并重载。通过域名重新登录，验证投屏和控制。HTTPS 会启用 Secure Cookie。本机反代默认只信任 Docker 网桥的宿主端。其他机器或容器反代见 [可选配置](configuration.zh.md)。
 
-只向外开放反向代理。保持 ADB、ALAS 和内部令牌私有。默认视频和控制均可通过 WebSocket 传输。需要另配 UDP 直连时再读 [WebRTC 说明](../../rtc/README.md)。
+只向外开放反向代理。保持 ADB 和 ALAS 私有。默认视频和控制均可通过 WebSocket 传输。需要另配 UDP 直连时再读 [WebRTC 说明](../../rtc/README.md)。
 
 ## 日常维护
 
@@ -156,17 +125,16 @@ location / {
 | 卷 | 内容 |
 | --- | --- |
 | `data` | 数据库、加密密钥、ADB 身份和历史 |
-| `link` | 整套版的内部令牌和 ALAS 配套模块 |
 | `alas` | 整套版的 ALAS 源码、环境及用户配置 |
 | `redroid` | 整套版的 Android 用户数据 |
 
-另存 `.env`、外部密钥和自定义挂载目录。备份含敏感数据，限制访问。恢复时将同一快照的所有卷一并恢复并保留文件权限，再启动同一项目。单独删除 `link` 卷后，已有管理员的网关不会重新签发令牌。`docker compose down -v` 会删除项目卷，日常停服请勿使用。
+另存 `.env`、外部密钥和自定义挂载目录。备份含敏感数据，限制访问。恢复时使用同一快照的所有卷并保留文件权限，再启动同一项目。
 
 旧版绑定目录不会自动导入。迁移时停服并复制完整数据，在 `.env` 设置 `WEB_SCRCPY_DATA_HOST=/srv/scrcpygate/data-copy`，确保容器里的 `app` 用户可读写目录。用 [迁移演练](../../server/PREVIEW.md#迁移演练与回退) 检查密钥和数据。两套服务禁止同时写入同一目录。
 
 ### 更新版本
 
-先停服备份，再更新对应的 Compose 文件。按[手动部署](ci-cd.zh.md#手动部署)拉取镜像，整套版同时重建 ALAS 容器以加载新模块。卷内 ALAS 源码和配置保留。检查登录、设备和投屏。回退时恢复原镜像、Compose 文件和升级前的数据快照。
+先停服备份，再更新对应的 Compose 文件。按[手动部署](ci-cd.zh.md#手动部署)拉取镜像，整套版同时重建 ALAS 容器。卷内 ALAS 源码和配置保留。检查登录、设备和投屏。回退时恢复原镜像、Compose 文件和升级前的数据快照。
 
 ## 常见问题
 

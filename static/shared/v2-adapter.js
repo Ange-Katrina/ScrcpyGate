@@ -1515,14 +1515,10 @@
         var current = byPublicId.get(String(d.device_id)) || d;
         return { id: d.device_id, deviceId: d.device_id, name: d.name, ...deviceConnection(current) };
       });
-      var runtimeConfigs = (status.runtime_configs || []).map(function (name) { return String(name); });
-      function openUrl(name, deviceId) {
-        var query = ['config=' + encodeURIComponent(name)];
-        if (deviceId) query.push('device_id=' + encodeURIComponent(deviceId));
-        return '/alas/embed/?' + query.join('&');
-      }
+      var remoteConfigs = status.remote_configs || [];
+      var connection = Array.isArray(status.remote_configs) ? 'connected' : alasConnState(status.status);
       // 逐配置状态:每行显示各自状态,而不是共享同一个总体状态。
-      var statusByConfig = {};
+      var statusByConfig = Object.create(null);
       (status.config_statuses || []).forEach(function (s) {
         if (s && s.config) statusByConfig[s.config] = s;
       });
@@ -1532,7 +1528,7 @@
         if (!own) return { status: 'unknown', task: '', error: '' };
         return { status: dashboardAlasEntry(own, null, null).code, task: own.task || '', error: own.error || '' };
       }
-      var configSeen = {};
+      var configSeen = Object.create(null);
       var configs = [];
       assignments.forEach(function (a) {
         if (configSeen[a.config_name]) return;
@@ -1544,19 +1540,17 @@
           name: a.config_name,
           displayName: a.config_name,
           task: own.task || '自动化任务',
-          inRuntime: runtimeConfigs.indexOf(a.config_name) >= 0,
+          available: remoteConfigs.indexOf(a.config_name) >= 0,
           device: a.device_id || '',
           deviceId: a.device_id || '',
           bound: true,
-          runtime: own.status,
           status: own.status,
           stopReason: own.error,
-          openUrl: openUrl(a.config_name, a.device_id || '')
         });
       });
-      // 目录始终并入 Runtime 配置:未建立关联的显示"未分配",
-      // 管理员面板的自动授权清单也因此始终覆盖全部 Runtime 配置。
-      runtimeConfigs.forEach(function (name) {
+      // 目录始终并入 ALAS 配置:未建立关联的显示"未分配",
+      // 管理员面板的自动授权清单也因此始终覆盖全部 ALAS 配置。
+      remoteConfigs.forEach(function (name) {
         if (configSeen[name]) return;
         configSeen[name] = true;
         var own = configStatusOf(name);
@@ -1566,14 +1560,12 @@
           name: name,
           displayName: name,
           task: own.task || '自动化任务',
-          inRuntime: true,
+          available: true,
           bound: false,
           device: '',
           deviceId: '',
-          runtime: own.status,
           status: own.status,
           stopReason: own.error,
-          openUrl: openUrl(name, '')
         });
       });
       var relations = [];
@@ -1618,14 +1610,10 @@
              : settings.workbenchAlasVisible,
            true
          ),
-         runtimeUrl: settings.base_url || '',
-        connState: alasConnState(status.status),
-        connection: { state: alasConnState(status.status), status: status.status },
-        tokenConfigured: settings.token_set === true,
-        hasToken: settings.token_set === true,
-        // 服务端 ALAS Token 加密密钥状态（仅布尔与来源）：缺失时页面提前提示，
-        // 而不是等保存 Token 时收到 400。旧服务端没有该字段时为 null，页面不提示。
-        tokenKey: settings.token_key || settings.tokenKey || null,
+         baseUrl: settings.base_url || '',
+         connection: { state: connection, status: status.status },
+         passwordSet: settings.password_set === true,
+         passwordKey: settings.password_key,
         lastCheckText: status.checked_at ? fmtTs(status.checked_at) : '—',
         syncedAt: status.checked_at ? fmtTs(status.checked_at) : '—',
         statusLabel: statusLabel,
@@ -5826,7 +5814,7 @@
         var username = String(user && (user.username || user.user_name) || '').trim();
         if (username) usersByName[username] = user;
       });
-      var statusByConfig = {};
+      var statusByConfig = Object.create(null);
       var statusItems = Array.isArray(alas.config_statuses) ? alas.config_statuses : [];
       statusItems.forEach(function (item) {
         var config = String(item && (item.config || item.config_name || item.configName) || '').trim();
@@ -6888,12 +6876,11 @@
     var body = (opts && opts.body) || {};
     var req = {};
     if (body.enabled !== undefined) req.enabled = !!body.enabled;
-    if (body.runtimeUrl !== undefined) req.base_url = body.runtimeUrl;
+    if (body.baseUrl !== undefined) req.base_url = body.baseUrl;
     var workbenchVisible = body.workbenchAlasVisible;
     if (workbenchVisible === undefined) workbenchVisible = body.workbench_alas_visible;
     if (workbenchVisible !== undefined) req.workbench_alas_visible = settingBoolean(workbenchVisible, true);
-    if (body.token) req.api_token = body.token;
-    if (body.clearToken) req.clear_token = true;
+    if (body.password !== undefined) req.password = body.password;
     return apiPut('/api/admin/alas', req).then(function (r) {
       return r || { ok: true };
     });
@@ -6987,16 +6974,14 @@
   function handlerAlasConnectionCheck(opts) {
     var body = (opts && opts.body) || {};
     var req = {};
-    if (body.runtimeUrl) req.base_url = body.runtimeUrl;
+    if (body.baseUrl) req.base_url = body.baseUrl;
+    if (body.password !== undefined) req.password = body.password;
     return apiPost('/api/admin/alas/check', req).then(function (payload) {
       var d = (payload && payload.data && typeof payload.data === 'object') ? payload.data : (payload || {});
       return {
         state: d.state || (d.ok ? 'connected' : 'unreachable'),
         status: d.state || '',
         checkedAt: new Date().toLocaleString(),
-        runtimeVersion: d.runtime_version || '',
-        companionVersion: d.companion_version || '',
-        tokenConfigured: d.token_configured === true,
         baseUrl: d.base_url || ''
       };
     }).catch(function (error) {
@@ -7005,7 +6990,6 @@
         state: error && error.code === 'TIMEOUT' ? 'timeout' : 'unreachable',
         status: String(status || ''),
         checkedAt: new Date().toLocaleString(),
-        tokenConfigured: false
       };
     });
   }
@@ -7034,11 +7018,10 @@
           can_run: c.can_run === true,
           can_edit: c.can_edit === true,
           is_default: c.is_default === true,
-          // 管理员没有绑定时后端会回退到 Runtime 配置目录，这不是绑定关系；
+          // 管理员没有绑定时后端会回退到 ALAS 配置目录，这不是绑定关系；
           // 顶部 ALAS 状态项据此判断「未绑定不显示」。
           admin_fallback: c.admin_fallback === true,
           state: 'stopped',
-          openUrl: '/alas/embed/'
         };
       });
       return { configs: configs, default_config: payload.default_config || '' };
@@ -7876,7 +7859,7 @@
     'quality.presets.create': function (opts) { return handlerQualityPresets('create', opts); },
     'quality.presets.update': function (opts) { return handlerQualityPresets('update', opts); },
     'quality.presets.delete': function (opts) { return handlerQualityPresets('delete', opts); },
-    // 设备 ↔ Runtime 配置配对（只读）：用户页「选设备自动带出配置 / 选配置自动带出设备」用。
+    // 设备 ↔ ALAS 配置配对（只读）：用户页「选设备自动带出配置 / 选配置自动带出设备」用。
     'alas.configMatches': function () { return apiGet('/api/admin/alas/config-matches'); },
     'alas.configs': handlerAlasConfigs,
     'alas.status': handlerAlasStatus,
@@ -7924,10 +7907,6 @@
         });
     },
     'logs.integrity': handlerLogsIntegrity,
-    'alas.setup': function (opts) {
-      return apiRequest('/api/admin/alas/setup', { method: opts.body ? 'POST' : 'GET', body: opts.body,
-        force: true, cache: false, coalesce: false, timeout: opts.body && ['install', 'start'].indexOf(opts.body.action) >= 0 ? 110000 : 25000 });
-    },
     'alas.overview': handlerAlasOverview,
     'alas.settings.update': handlerAlasSettingsUpdate,
     'alas.config.action': handlerAlasConfigAction,
@@ -7940,7 +7919,7 @@
     'alas.grid.status': function () {
       return apiRequest('/api/admin/overview/alas', { force: true, cache: false });
     },
-    // 打开 ALAS 管理页时扫一次：按 ALAS 配置里的模拟器 ADB 地址补齐缺失的管理员关联。
+    // 仅在管理员明确发起匹配时写入设备绑定。
     'alas.autoBind': function () {
       return apiPost('/api/admin/alas/auto-bind', {}).then(function (payload) { return payload || { ok: true }; });
     },

@@ -51,7 +51,7 @@ docker compose -f compose.full.yaml up -d --wait
 docker compose -f compose.full.yaml exec scrcpygate cat /app/data/initial_admin_password.txt
 ```
 
-A fresh installation generates an internal token and binds the `ReDroid` device and default `alas` profile to `admin`. No game is installed or started. The two projects use separate data volumes and the same default host port.
+On first boot the gateway connects to ALAS on the private network and binds the `ReDroid` device and default `alas` profile to `admin`. No game is installed or started. The two projects use separate data volumes and the same default host port.
 
 ### Sign in and share access
 
@@ -70,15 +70,15 @@ For external access, proxy HTTPS and WebSockets to `127.0.0.1:5000`. Set `PUBLIC
 - **Watch together and take turns.** Grant view and control permissions separately for each device and set account expiry dates. Other viewers stay connected while one person interacts.
 - **Find the device that needs attention.** Check live screens and connection status in the grid, then open a single view to take control.
 - **Match quality to your connection.** Pick a preset and a fullscreen preference. A still screen can stream well below the configured frame rate cap.
-- **Follow automation tasks.** Optionally connect [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) to check task status and open its interface from the workbench.
+- **Follow automation tasks.** Connect [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) to check status, start or stop a task, edit its settings and read live logs in the workbench.
 
 ## Connect ALAS
 
-The full deployment is already connected. To add ALAS to a standalone gateway, download the offline ZIP from **ALAS management**. Extract it beside an existing [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) installation and run the launcher with the ALAS Python interpreter. Existing Runtime addresses, tokens and bindings remain usable. No Gyre desktop client is required.
+The full deployment is already connected. For a standalone gateway, enable ALAS in **ALAS management → Connection settings**. Enter a WebUI address reachable from the gateway, such as `http://192.168.1.20:22267`, and the WebUI password if configured. Test the connection and save.
 
-Choose **Connection settings → Setup wizard → Enter manually**. Verify the address and token, then bind each account to its device and configuration. See [installation, upgrades and rollback](docs/deployment/guide.md).
+Check the config directory. Match admin devices by ADB address or select a user, device and config in **Users & ownership**. The workbench uses the gateway's native WebSocket connection to ALAS. Only ScrcpyGate needs a public reverse proxy.
 
-The workbench opens the native ALAS interface in a floating window. ScrcpyGate checks the device and configuration binding for regular users. The optional Runtime field API is independent of this interface.
+When upgrading, keep your data volumes and bindings. Stop the old launcher and start the built-in ALAS WebUI. Its password is independent of the retired API token.
 
 [See network examples, user bindings and troubleshooting →](docs/deployment/guide.md#connect-alas)
 
@@ -89,7 +89,7 @@ flowchart LR
     B["Browser"] <-->|HTTPS / WSS| P["Reverse proxy"]
     P <-->|HTTP / WS| S["ScrcpyGate · 5000"]
     S <-->|ADB| D["ReDroid or your device"]
-    S -.->|Internal token| A["Optional ALAS"]
+    S -.->|Native WebSocket| A["Optional ALAS"]
     A -.->|On demand| D
 ```
 

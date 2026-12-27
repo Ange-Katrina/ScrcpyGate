@@ -21,7 +21,7 @@ These rules cover all pages in `static/pages/`. They apply the hierarchy and int
 | Users | Browse and manage users | None | Filters stay inside the list; account policy is a separate disclosure |
 | Quality | Configure streaming and connections | Quality / transport / auto-stop / runtime settings | Transport links to global WebRTC settings. Runtime controls cover encoding, transport and ADB discovery |
 | Mirror administration | Configure by role | Admin/user | Button-level choices stay with their settings |
-| ALAS | Manage ownership and configuration | Users/configurations/visibility | Status is shared; list filters stay in the list |
+| ALAS | Manage ownership and configuration | Users/configurations | Status is shared; list filters stay in the list |
 | Security | Manage access and login | Access records / IP bans / geo restrictions / login protection / login sessions | Session limits accompany the active session list |
 | Logs | Search and maintain logs | Audit / runtime logs / storage and maintenance | Logging, rotation and retention belong in maintenance |
 | Site settings | Manage the public login page | None | Deployment diagnostics are read-only |
@@ -54,7 +54,7 @@ Validation uses isolated synthetic APIs and frames with the real page/grid contr
 
 - Cards narrower than 180px hide their footer and resource controls. Their picture opens the matching device in single view through click, Enter, or Space, without requesting control. Growing the card restores its actions; hidden resource panels stop polling.
 - Standard workbench motion replaces the previous system-driven suppression. There is no reduced-motion setting. Workbench and admin initialization delete the obsolete `scrcpygate-workbench-motion` and `scrcpygate-sidebar-motion` keys; the admin account menu no longer writes them.
-- Settings, account, and recording dialogs use reversible opacity and small displacement transitions. Menus become inert as they close, so exit animation cannot leave hidden keyboard targets. Desktop ALAS floating windows fade from their current opacity and release their iframe after closing.
+- Settings, account, and recording dialogs use reversible opacity and small displacement transitions. Menus become inert as they close, so exit animation cannot leave hidden keyboard targets. Desktop ALAS floating windows fade from their current opacity and close the log stream after closing.
 - Selection and switch transitions share 200ms timing. Window and menu timings are project choices, informed by HIG continuity and feedback guidance. The explicit standard-motion behavior is a product choice, not HIG's recommendation to respect Reduce Motion.
 
 ## Admin layout fixes in 2.1.12

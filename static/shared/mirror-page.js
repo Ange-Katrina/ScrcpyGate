@@ -3548,9 +3548,7 @@ document.addEventListener('DOMContentLoaded',function(){
       var alasFloatAnimation=null;
       var alasFloatMotionEpoch=0;
       var alasFloatHead=document.getElementById('alas-float-head');
-      var alasFloatPopout=document.getElementById('alas-float-popout');
       var alasFloatRefresh=document.getElementById('alas-float-refresh');
-      var alasFloatFrame=document.getElementById('alas-float-frame');
       var alasFloatCloseButton=document.getElementById('alas-float-close');
       var alasFloatMaximizeButton=document.getElementById('alas-float-maximize');
       var alasFloatReturnFocus=null;
@@ -5669,19 +5667,13 @@ document.addEventListener('DOMContentLoaded',function(){
           apConfigChip.textContent=tr(apStateText(s.state));
           apConfigChip.className='ap-config-state '+alasStateClass(s.state);
         }
-        apOpenLink.classList.toggle('disabled',!cfg);
-        if(cfg && apDevice()) {
-          apOpenLink.href='/alas/embed/?config='+encodeURIComponent(cfg.name)+'&device_id='+encodeURIComponent(apDevice());
-          apOpenLink.setAttribute('aria-disabled','false');
-        } else {
-          apOpenLink.href='#';
-          apOpenLink.setAttribute('aria-disabled','true');
-        }
+        apOpenLink.disabled = !cfg || !apDevice();
+        apOpenLink.classList.toggle('disabled', apOpenLink.disabled);
         apSyncBottomToggle();
         renderAlasPill(cfg&&cfg.name,s.state);
         if(cfg&&cfg.admin_fallback){
           var block=document.getElementById('mirror-alas-status-block');
-          if(block) block.title='ALAS · '+cfg.name+tr('（运行时默认配置，未单独绑定该设备）');
+          if(block) block.title='ALAS · '+cfg.name+tr('（默认配置，未单独绑定该设备）');
         }
         apRenderDevice();
       }
@@ -5755,7 +5747,6 @@ document.addEventListener('DOMContentLoaded',function(){
             task:String(c.task||c.taskName||'自动化任务'),
             can_run:c.can_run!==false,
             admin_fallback:c.admin_fallback===true,
-            openUrl:String(c.openUrl||c.url||'/alas/embed/')
           }:null;
           apCache[deviceId]={ at:Date.now(), config:apConfig };
           apRenderConfig();
@@ -5989,16 +5980,6 @@ document.addEventListener('DOMContentLoaded',function(){
         if(!window.matchMedia) return window.innerWidth<=640;
         return window.matchMedia('(max-width: 640px)').matches || window.matchMedia('(pointer: coarse)').matches;
       }
-      function alasFloatSafeUrl(raw){
-        var value=String(raw||'').trim();
-        if(!value||value==='#') return '';
-        try{
-          var target=new URL(value,window.location.href);
-          var path=target.pathname.replace(/\/+$/,'');
-          if(target.origin!==window.location.origin || path!='/alas/embed') return '';
-          return target.href;
-        }catch(e){ return ''; }
-      }
       function alasFloatClamp(){
         if(!alasFloatWindow||!alasFloatWindow.open||alasFloatWindow.classList.contains('is-maximized')) return;
         var rect=alasFloatWindow.getBoundingClientRect();
@@ -6060,8 +6041,7 @@ document.addEventListener('DOMContentLoaded',function(){
         alasFloatWindow.classList.remove('is-dragging');
         alasFloatWindow.setAttribute('aria-hidden','true');
         alasFloatWindow.setAttribute('inert','');
-        if(alasFloatFrame) alasFloatFrame.removeAttribute('src');
-        if(alasFloatPopout) alasFloatPopout.removeAttribute('href');
+        window.ScrcpyGateAlas.close();
         alasFloatDrag=null;
         apRefreshStatus();
         var target=alasFloatReturnFocus;
@@ -6091,13 +6071,9 @@ document.addEventListener('DOMContentLoaded',function(){
         });
         alasFloatAnimation.finished.then(finish,function(){});
       }
-      function alasFloatOpen(url,trigger){
+      function alasFloatOpen(trigger){
         if(!workbenchAlasVisible||!workbenchAlasEnabled) return false;
-        if(!alasFloatWindow||!alasFloatFrame) return false;
-        if(typeof alasFloatWindow.show!=='function'){
-          window.location.href=url;
-          return true;
-        }
+        if(!apConfig || !apDevice()) return false;
         alasFloatReturnFocus=document.getElementById('alas-item')||trigger||null;
         vpClose();
         apClose();
@@ -6105,8 +6081,7 @@ document.addEventListener('DOMContentLoaded',function(){
         var subtitle=document.getElementById('alas-float-subtitle');
         subtitle.textContent=[selectedDevice?.name,apConfig?.name].filter(Boolean).join(' · ');
         subtitle.title=subtitle.textContent;
-        alasFloatPopout.href=url;
-        if(alasFloatFrame.src!==url) alasFloatFrame.src=url;
+        window.ScrcpyGateAlas.open(apConfig.name, apDevice());
         alasFloatWindow.removeAttribute('inert');
         alasFloatWindow.setAttribute('aria-hidden','false');
         var fresh=!alasFloatWindow.open;
@@ -6151,29 +6126,13 @@ document.addEventListener('DOMContentLoaded',function(){
         });
       }
       if(alasFloatRefresh) alasFloatRefresh.addEventListener('click',function(){
-        var url=alasFloatSafeUrl(alasFloatPopout.getAttribute('href'));
-        if(url && alasFloatWindow.open) alasFloatFrame.src=url;
+        if (alasFloatWindow.open) window.ScrcpyGateAlas.refresh();
       });
       if(alasFloatCloseButton) alasFloatCloseButton.addEventListener('click',alasFloatClose);
       if(alasFloatMaximizeButton) alasFloatMaximizeButton.addEventListener('click',alasFloatToggleMaximize);
-      if(apOpenLink) apOpenLink.addEventListener('click',function(e){
-        if(apOpenLink.getAttribute('aria-disabled')==='true'){
-          e.preventDefault();
-          return;
-        }
-        var url=alasFloatSafeUrl(apOpenLink.getAttribute('href'));
-        if(!url){
-          e.preventDefault();
-          return;
-        }
-        if(e.metaKey||e.ctrlKey||e.shiftKey||e.altKey) return;
-        e.preventDefault();
-        alasFloatOpen(url,apOpenLink);
-      });
+      apOpenLink.addEventListener('click', function () { alasFloatOpen(apOpenLink); });
       window.addEventListener('resize',alasFloatClamp);
       window.addEventListener('focus',function(){
-        // Clicking the floating toolbar also brings focus back from the iframe.
-        // Keep the periodic check and the final refresh on close.
         if(!alasFloatWindow || !alasFloatWindow.open) apRefreshStatus();
       });
       window.addEventListener('pagehide',function(){ apPageHidden=true; apStopPolling(); });

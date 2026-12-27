@@ -481,7 +481,7 @@
         options = options || {};
         var configName = $('devAccessConfig').value, username = $('devAccessUser').value;
         if (!username) return Promise.reject(new Error('请选择用户'));
-        if (!configName) return Promise.reject(new Error('请选择 Runtime 配置'));
+        if (!configName) return Promise.reject(new Error('请选择 ALAS 配置'));
         var conflict = (accessState.alas || []).filter(function (binding) {
           return binding.config_name === configName && binding.username !== username;
         })[0];

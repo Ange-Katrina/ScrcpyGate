@@ -557,7 +557,7 @@
             <div class="ap-actions">
               <button class="ap-btn ap-btn-primary" id="ap-toggle" type="button" disabled><i data-lucide="play"></i><span id="ap-toggle-label">启动 ALAS</span></button>
               <button class="ap-btn" id="ap-refresh" type="button"><i data-lucide="refresh-cw"></i>刷新状态</button>
-              <a class="ap-btn disabled" id="ap-open" href="/alas/embed/" rel="noopener noreferrer" aria-haspopup="dialog" aria-controls="alas-float-window" aria-disabled="true"><i data-lucide="external-link"></i>打开 ALAS 面板</a>
+              <button class="ap-btn disabled" type="button" id="ap-open" aria-haspopup="dialog" aria-controls="alas-float-window" disabled><i data-lucide="sliders-horizontal"></i>配置与日志</button>
             </div>
             <div class="vp-status" id="ap-status" role="status" aria-live="polite">
               <span class="vp-status-dot" id="ap-status-dot"><i data-lucide="check"></i></span>
@@ -575,14 +575,11 @@
           </div>
           <div class="alas-float-actions">
             <button class="alas-float-icon" id="alas-float-refresh" type="button" aria-label="刷新" title="刷新"><i data-lucide="refresh-cw"></i></button>
-            <a class="alas-float-icon" id="alas-float-popout" target="_blank" rel="noopener noreferrer" aria-label="在新窗口打开" title="在新窗口打开"><i data-lucide="external-link"></i></a>
             <button class="alas-float-icon" id="alas-float-maximize" type="button" aria-label="最大化 ALAS 窗口" aria-pressed="false" title="最大化"><i data-lucide="maximize-2"></i></button>
             <button class="alas-float-icon" id="alas-float-close" type="button" aria-label="关闭 ALAS 面板" title="关闭"><i data-lucide="x"></i></button>
           </div>
         </header>
-        <div class="alas-float-frame-wrap">
-          <iframe class="alas-float-frame" id="alas-float-frame" title="ALAS 设置面板" loading="eager"></iframe>
-        </div>
+        <div class="alas-native" id="alasNative"></div>
       </dialog>
       <div class="vp-backdrop" id="up-backdrop" aria-hidden="true"></div>
       <section class="vp-panel up-panel" id="up-panel" role="dialog" aria-modal="true" aria-label="账户设置" aria-hidden="true" inert>

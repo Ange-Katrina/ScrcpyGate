@@ -51,7 +51,7 @@ docker compose -f compose.full.yaml up -d --wait
 docker compose -f compose.full.yaml exec scrcpygate cat /app/data/initial_admin_password.txt
 ```
 
-新装时自动生成内部令牌，将 `ReDroid` 和默认配置 `alas` 绑定到 `admin`。不会安装游戏或启动游戏任务。两套部署使用独立数据卷，默认占用相同的本机端口。
+新装时，网关通过内部网络连接 ALAS，将 `ReDroid` 和默认配置 `alas` 绑定到 `admin`。不会安装游戏或启动游戏任务。两套部署使用独立数据卷，默认占用相同的本机端口。
 
 ### 登录和对外访问
 
@@ -70,15 +70,15 @@ docker compose -f compose.full.yaml exec scrcpygate cat /app/data/initial_admin_
 - **一起看，轮流操作。** 在「用户与权限」中按设备分配观看和控制权限，设置账号有效期。其他人可以在操作期间继续观看。
 - **从多台设备中找到需要关注的一台。** 在宫格中查看实时画面和连接状态，打开单画面即可申请控制。
 - **按网络和用途选择画质。** 调整画质预设和全屏偏好。静止画面下实际帧率可能远低于设定上限。
-- **跟进自动化任务。** 接入可选的 [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) 后，可在工作台查看任务状态并打开管理界面。
+- **跟进自动化任务。** 在工作台查看 [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) 的状态、启停任务、修改配置和查看日志。
 
 ## 连接 ALAS
 
-整套版已连接。独立版管理员可从「ALAS 管理 → 下载配套包」取得离线 ZIP。把它解压到已有 [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) 目录旁，用 ALAS 的 Python 环境初始化并启动。无需安装 Gyre 客户端。使用现有 Runtime 的站点可继续沿用原地址、令牌和绑定。
+整套版已连接。独立版在「ALAS 管理 → 连接设置」启用服务，输入网关可访问的 WebUI 地址（如 `http://192.168.1.20:22267`）。WebUI 已设密码时填写该密码，检查连接并保存。
 
-进入「连接设置 → 初始化向导 → 手动填写」，提交配套模块的地址和令牌，验证后为普通用户关联设备和配置。详见[远端安装、升级和回退](docs/deployment/guide.zh.md)。
+在「配置目录」确认配置。按 ADB 地址匹配管理员设备，或在「用户与归属」选择用户、设备和配置。工作台的「配置与日志」使用网关访问 ALAS 的原生 WebSocket。只需对外反代 ScrcpyGate。
 
-工作台的「打开 ALAS 面板」会在浮窗内打开 ALAS 原生界面。普通用户按设备和配置绑定访问，启停与编辑权限分别授权。原生界面不依赖 Runtime 的参数接口。
+旧版升级时保留数据卷与绑定，停用旧启动器，使用 ALAS 自带 WebUI。旧接口令牌不能用作 WebUI 密码。
 
 [查看地址示例、配置关联和故障排查 →](docs/deployment/guide.zh.md#连接-alas)
 
@@ -89,7 +89,7 @@ flowchart LR
     B["浏览器"] <-->|HTTPS / WSS| P["反向代理"]
     P <-->|HTTP / WS| S["ScrcpyGate · 5000"]
     S <-->|ADB| D["ReDroid 或自有设备"]
-    S -.->|内部令牌| A["ALAS · 可选"]
+    S -.->|原生 WebSocket| A["ALAS · 可选"]
     A -.->|按需运行| D
 ```
 

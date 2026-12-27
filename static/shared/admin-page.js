@@ -1001,7 +1001,7 @@
         return Promise.resolve(false);
       }
       if (dashDashboardRequest) return dashDashboardRequest;
-      // Runtime probing is bounded server-side; keep per-config ALAS state
+      // ALAS probing is bounded server-side; keep per-config ALAS state
       // current unless a caller explicitly requests a lightweight snapshot.
       var query = { runtime: options.runtime === false ? '0' : '1' };
       setDashRefreshState('loading', dashRefreshMessage('loading'));

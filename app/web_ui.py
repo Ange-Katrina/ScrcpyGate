@@ -246,6 +246,10 @@ ADMIN_PAGE_STYLE_TAG = f'<link rel="stylesheet" href="{asset_url("css/admin-page
 # 兄弟页面把这一层各自打包进 <page>-page.css；/security 只带页面自身的规则，
 # 因此显式引用这份共享样式。
 ADMIN_SHELL_STYLE_TAG = f'<link rel="stylesheet" href="{asset_url("css/admin-shell.css")}">'
+ALAS_ASSETS = [
+    f'<link rel="stylesheet" href="{asset_url("css/alas-native.css")}">',
+    f'<script defer src="{asset_url("shared/alas-native.js")}"></script>',
+]
 RUNTIME_SETTINGS_ASSETS = [
     f'<link rel="stylesheet" href="{asset_url("css/runtime-settings.css")}">',
     f'<script defer src="{asset_url("shared/runtime-settings.js")}"></script>',
@@ -291,7 +295,7 @@ EXTRA_SCRIPTS = {
         f'<script src="{asset_url("shared/record-cadence.js")}"></script>',
         V2_ADAPTER_SCRIPT_TAG,
         MIRROR_GRID_SCRIPT_TAG,
-        PAGE_SCRIPT_TAGS["mirror"],
+        *ALAS_ASSETS, PAGE_SCRIPT_TAGS["mirror"],
     ],
     "admin.html": COMMON_PAGE_ASSETS + [
         ADMIN_DASHBOARD_STYLE_TAG,
@@ -305,7 +309,7 @@ EXTRA_SCRIPTS = {
     ],
     "devices.html": COMMON_PAGE_ASSETS + [PAGE_STYLE_TAGS["devices"], ADMIN_DASHBOARD_SCRIPT_TAG, AUDIT_MAPPING_SCRIPT_TAG, DASHBOARD_STATE_SCRIPT_TAG, V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, PAGE_SCRIPT_TAGS["devices"]],
     "users.html": COMMON_PAGE_ASSETS + [PAGE_STYLE_TAGS["users"], ADMIN_DASHBOARD_SCRIPT_TAG, AUDIT_MAPPING_SCRIPT_TAG, DASHBOARD_STATE_SCRIPT_TAG, V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, PAGE_SCRIPT_TAGS["users"]],
-    "alas.html": COMMON_PAGE_ASSETS + [PAGE_STYLE_TAGS["alas"], ADMIN_DASHBOARD_SCRIPT_TAG, AUDIT_MAPPING_SCRIPT_TAG, DASHBOARD_STATE_SCRIPT_TAG, V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, PAGE_SCRIPT_TAGS["alas"]],
+    "alas.html": COMMON_PAGE_ASSETS + [PAGE_STYLE_TAGS["alas"], ADMIN_DASHBOARD_SCRIPT_TAG, AUDIT_MAPPING_SCRIPT_TAG, DASHBOARD_STATE_SCRIPT_TAG, V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, *ALAS_ASSETS, PAGE_SCRIPT_TAGS["alas"]],
     "quality.html": COMMON_PAGE_ASSETS + [PAGE_STYLE_TAGS["quality"], ADMIN_DASHBOARD_SCRIPT_TAG, AUDIT_MAPPING_SCRIPT_TAG, DASHBOARD_STATE_SCRIPT_TAG, V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, *RUNTIME_SETTINGS_ASSETS, PAGE_SCRIPT_TAGS["quality"]],
     "site.html": COMMON_PAGE_ASSETS + [ADMIN_SHELL_STYLE_TAG, V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, *RUNTIME_SETTINGS_ASSETS],
     "security.html": COMMON_PAGE_ASSETS + [ADMIN_SHELL_STYLE_TAG, PAGE_STYLE_TAGS["security"], V2_ADAPTER_SCRIPT_TAG, ADMIN_SHELL_SCRIPT_TAG, *RUNTIME_SETTINGS_ASSETS, PAGE_SCRIPT_TAGS["security"], ACCESS_LOG_SCRIPT_TAG, BAN_SCRIPT_TAG, GEO_SCRIPT_TAG, POW_SOLVER_SCRIPT_TAG],

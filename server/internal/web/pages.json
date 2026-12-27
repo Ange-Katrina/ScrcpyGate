@@ -428,22 +428,6 @@
       "path": "/api/admin/alas/check",
       "method": "POST"
     },
-    "alas.features": {
-      "path": "/api/admin/alas/features",
-      "method": "GET"
-    },
-    "alas.features.update": {
-      "path": "/api/admin/alas/features",
-      "method": "PUT"
-    },
-    "alas.visibility": {
-      "path": "/api/admin/alas/visibility",
-      "method": "GET"
-    },
-    "alas.visibility.update": {
-      "path": "/api/admin/alas/visibility",
-      "method": "PUT"
-    },
     "alas.config.status": {
       "path": "/api/admin/alas",
       "method": "GET"
@@ -481,6 +465,8 @@
       "<script src=\"/static/shared/record-cadence.js\"></script>",
       "<script src=\"/static/shared/v2-adapter.js\"></script>",
       "<script src=\"/static/shared/mirror-grid.js\"></script>",
+      "<link rel=\"stylesheet\" href=\"/static/css/alas-native.css\">",
+      "<script defer src=\"/static/shared/alas-native.js\"></script>",
       "<script defer src=\"/static/shared/mirror-page.js\"></script>",
       "<link rel=\"stylesheet\" href=\"/static/css/interface-controls.css\">",
       "<script defer src=\"/static/shared/ui-hints.js\"></script>"
@@ -561,6 +547,8 @@
       "<script src=\"/static/shared/dashboard-state.js\"></script>",
       "<script src=\"/static/shared/v2-adapter.js\"></script>",
       "<script defer src=\"/static/shared/admin-shell.js\"></script>",
+      "<link rel=\"stylesheet\" href=\"/static/css/alas-native.css\">",
+      "<script defer src=\"/static/shared/alas-native.js\"></script>",
       "<script defer src=\"/static/shared/alas-page.js\"></script>",
       "<link rel=\"stylesheet\" href=\"/static/css/admin-workspace.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/interface-controls.css\">",

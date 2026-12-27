@@ -543,7 +543,7 @@
         });
       });
 
-      /* ---------- ALAS 自动配对（设备 ↔ Runtime 配置） ----------
+      /* ---------- ALAS 自动配对（设备 ↔ ALAS 配置） ----------
          口径（用户确认）：选择设备后自动带出与之匹配的 ALAS 配置，或者选择 ALAS 配置后
          自动带出设备；**只在第一次选择时自动匹配**，之后两边都可以各自手动改。
          匹配规则与服务端「打开 ALAS 管理页自动补齐」完全一致（只认完全一致的 host:port，
@@ -822,7 +822,7 @@
         setError('add-qq', !qq || /^[0-9]{5,15}$/.test(qq) ? '' : '请输入 5–15 位 QQ 号');
         setError('add-expiry', uExpiry || permanent ? '' : '请选择到期时间或勾选「永久有效」');
         var permissionError = '';
-        if (!!alasRelation.configId !== !!alasRelation.deviceId) permissionError = alasRelation.configId ? '请选择 ALAS 关联设备' : '请选择 Runtime 配置';
+        if (!!alasRelation.configId !== !!alasRelation.deviceId) permissionError = alasRelation.configId ? '请选择 ALAS 关联设备' : '请选择 ALAS 配置';
         document.getElementById('er-add-permissions').textContent = permissionError;
         document.getElementById('er-add-permissions').style.display = permissionError ? 'block' : 'none';
         if (!uName || !uPass || (!uExpiry && !permanent) || uPass.length < 12) { ok = false; }
@@ -858,7 +858,7 @@
         configSelect.innerHTML = '<option value="">不关联</option>' + ALAS_POOL.map(function (config) {
           return '<option value="' + esc(config.id) + '">' + esc(config.name) + '</option>';
         }).join('');
-        // 已绑定但不在 Runtime 目录里的配置（Runtime 暂时不可达）也要能回读。
+        // 已绑定但不在 ALAS 目录里的配置（ALAS 暂时不可达）也要能回读。
         if (currentConfig && !ALAS_POOL.some(function (config) { return config.id === currentConfig; })) {
           configSelect.innerHTML += '<option value="' + esc(currentConfig) + '">' + esc(currentConfig) + '（目录外）</option>';
         }
@@ -973,7 +973,7 @@
         if (!e && !permanent) { ok = false; }
         var permissionError = '';
         if (!!alasRelation.configId !== !!alasRelation.deviceId) {
-          permissionError = alasRelation.configId ? '请选择 ALAS 关联设备' : '请选择 Runtime 配置';
+          permissionError = alasRelation.configId ? '请选择 ALAS 关联设备' : '请选择 ALAS 配置';
         }
         var permErrorNode = document.getElementById('er-edit-permissions');
         if (permErrorNode) {

@@ -13,7 +13,7 @@
 | 推送与 `VERSION` 匹配的 Git 标签 | 只发布该标签，例如 `v3.0.0`，保留 `latest` |
 | 手动运行 | 仅在 `master` 或匹配的版本标签上发布 |
 
-工作流检查 Go、Python、前端、两套 Compose 配置、依赖和敏感信息。在原生 amd64 和 arm64 环境构建网关，验证首次登录、改密、持久化和 ALAS 配套模块。两种架构均通过扫描后，发布作业校验镜像文件，组合多架构镜像，生成来源证明和软件物料清单（SBOM），最后更新标签。
+工作流检查 Go、Python、前端、两套 Compose 配置、依赖和敏感信息。在原生 amd64 和 arm64 环境构建网关，验证首次登录、改密、持久化和 ALAS 默认绑定。两种架构均通过扫描后，发布作业校验镜像文件，组合多架构镜像，生成来源证明和软件物料清单（SBOM），最后更新标签。
 
 特权 ReDroid、ALAS 和真机投屏需另行验收。手动运行的 `Upstream Canary` 只用于试验新版 [scrcpy](https://github.com/Genymobile/scrcpy)，不更新 `latest`。
 
@@ -34,7 +34,7 @@ docker compose pull scrcpygate
 docker compose up -d --wait
 ```
 
-整套版同时重建 ALAS 容器以加载新模块。卷内配置和 ALAS 源码会保留。
+整套版同时重建 ALAS 容器。卷内配置和 ALAS 源码会保留。
 
 ```sh
 docker compose -f compose.full.yaml pull scrcpygate

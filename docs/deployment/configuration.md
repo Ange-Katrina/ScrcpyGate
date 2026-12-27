@@ -30,7 +30,7 @@ A proxy on the same Docker network can target `http://scrcpygate:5000` directly.
 ## Admin settings
 
 - **Devices** accepts an ADB address. Check the connection again after network changes.
-- **ALAS management** controls the optional service, token, workbench entry and user bindings. Standalone installations start with ALAS disabled. See [full project setup](guide.md#first-boot-of-the-full-project) for automatic initialization.
+- **ALAS management** controls the optional service, WebUI password, workbench entry and user bindings. Standalone installations start with ALAS disabled. See [full project setup](guide.md#first-boot-of-the-full-project) for automatic initialization.
 - **Security** manages sign-in, sessions and access logging. Audit events cover authentication, permissions, devices, control ownership and admin actions. Routine access logging defaults to off. Expand the overview, advanced filters or statistics when needed. Existing preferences are preserved.
 - **Quality & transfer** manages device and global settings. Device overrides take precedence over global settings, then environment variables, legacy YAML and built-in defaults. Choose **Inherit** to clear an override.
 
@@ -42,7 +42,7 @@ The Auto preset shares one encoder per device. `SG_AUTO_UPLINK_MBPS` defaults to
 
 To reuse runtime YAML, mount it read-only and point `SCRCPYGATE_CONFIG_FILE` to its container path. The limit is 64 KiB. Supported groups are `encoder`, `adb`, `transport`, `logs`, `sessions` and `login`. See the [runtime catalog](../../server/internal/config/runtime.json) for keys. No YAML is mounted by default. Keep secrets and deployment ports outside runtime settings.
 
-The initial password is random by default. To supply one, mount a file and set `INITIAL_ADMIN_PASSWORD_FILE` before first boot. It only affects creation of the initial admin. The ALAS and OnePush encryption key lives in `.alas-token-encryption-key` in the data volume by default. Use `ALAS_TOKEN_ENCRYPTION_KEY_FILE` for an external key file. [Back up](guide.md#backups-and-recovery) before rotating keys. The full deployment also stores the separate ALAS API token in the `link` volume. Preserve both.
+The initial password is random by default. To supply one, mount a file and set `INITIAL_ADMIN_PASSWORD_FILE` before first boot. It only affects creation of the initial admin. The ALAS and OnePush encryption key lives in `.alas-token-encryption-key` in the data volume by default. Use `ALAS_TOKEN_ENCRYPTION_KEY_FILE` for an external key file. [Back up](guide.md#backups-and-recovery) before rotating keys.
 
 ## Automatic stream cleanup
 
@@ -61,7 +61,7 @@ On upgrade, existing unattended stream delays are converted from minutes to seco
 The account expiry policy defaults to off. When enabled, an expired or disabled account's running ALAS config is
 stopped automatically only if no other active account is assigned and allowed to run it. A regular co-runner also
 needs view access to the enabled bound device. The guard does not stop anything if it cannot check the permissions.
-Access revocation, control lock cleanup and the expiry audit do not wait for the ALAS Runtime. Automatic
-stops are best effort in a bounded background queue: a slow or unavailable Runtime can delay the stop,
+Access revocation, control lock cleanup and the expiry audit do not wait for ALAS. Automatic
+stops are best effort in a bounded background queue. A slow or unavailable ALAS service can delay the stop,
 and the worker rechecks the current account and shared permissions just before sending it. This does not
 modify the permissions for manual ALAS controls.

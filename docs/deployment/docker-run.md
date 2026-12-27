@@ -2,7 +2,7 @@
 
 [Deployment guide](guide.md) · [简体中文](docker-run.zh.md)
 
-If the Compose plugin is unavailable, run the prebuilt Go gateway image directly. Use [Compose](guide.md#docker-compose) for the full project to manage service dependencies and the shared token volume.
+If the Compose plugin is unavailable, run the prebuilt Go gateway image directly. Use [Compose](guide.md#docker-compose) for the full project to manage service dependencies and isolated data volumes.
 
 ```sh
 docker run -d --name scrcpygate --restart unless-stopped \

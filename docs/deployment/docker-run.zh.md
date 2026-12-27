@@ -2,7 +2,7 @@
 
 [部署指南](guide.zh.md) · [English](docker-run.md)
 
-没有 Compose 插件时可以直接拉取预构建的 Go 网关镜像。整套版的服务依赖和共享令牌卷由 [Compose](guide.zh.md#docker-compose) 管理。
+没有 Compose 插件时可以直接拉取预构建的 Go 网关镜像。整套版的服务依赖和独立数据卷由 [Compose](guide.zh.md#docker-compose) 管理。
 
 ```sh
 docker run -d --name scrcpygate --restart unless-stopped \

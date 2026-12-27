@@ -157,8 +157,7 @@ golang.org/x/crypto and x/net for credentials and HTML parsing, and modernc.org/
 for local storage. See [server/go.mod](server/go.mod) and [server/go.sum](server/go.sum)
 for the complete module versions and checksums. The preview image and Windows archive
 include the corresponding Go and module notices under `licenses/`. The Python delivery
-worker retains OnePush 1.10.0. The locally written ALAS companion implements the
-existing Runtime protocol independently and does not include the Gyre desktop client.
+worker retains OnePush 1.10.0. The Go gateway connects to the built-in ALAS PyWebIO WebSocket. ALAS is installed separately.
 
 ## Optional WebRTC helpers
 
