@@ -36,6 +36,16 @@ class SourceValidationTests(unittest.TestCase):
             ci.check_files()
         self.assertIn("Checked 4 tracked files;", out.getvalue())
 
+    def test_only_root_agents_file_is_shared(self):
+        """Keep local instructions out of the project except for the root AGENTS.md."""
+        self.track("AGENTS.md", "Project rules\n")
+        with redirect_stdout(io.StringIO()):
+            ci.check_files()
+        (self.root / "server").mkdir()
+        self.track("server/AGENTS.md", "Local rules\n")
+        with self.assertRaisesRegex(ValueError, r"Workspace-only files are tracked: server/AGENTS\.md"):
+            ci.check_files()
+
     def test_missing_non_source_file_fails(self):
         path = self.track("readme.md", "Title\n")
         path.unlink()

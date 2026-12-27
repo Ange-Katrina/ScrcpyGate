@@ -74,7 +74,8 @@ def check_files() -> None:
         forbidden = (
             bool(set(path.parts) & LOCAL_DIRECTORIES)
             or name.startswith("docs/organized/")
-            or path.name in {"AGENTS.md", "CLAUDE.md", "initial_admin_password.txt"}
+            or name.endswith("/AGENTS.md")
+            or path.name in {"CLAUDE.md", "initial_admin_password.txt"}
             or (path.name.startswith(".env") and path.name != ".env.example")
             or path.suffix.lower() in {".db", ".sqlite", ".sqlite3", ".log", ".har", ".pyc", ".pyo", ".pem", ".p12", ".pfx"}
         )

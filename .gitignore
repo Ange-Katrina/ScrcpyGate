@@ -14,6 +14,7 @@ htmlcov/
 
 # Workspace-only instructions, internal documents, and verification artifacts.
 AGENTS.md
+!/AGENTS.md
 CLAUDE.md
 /tests/
 /test-tools/
