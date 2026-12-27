@@ -7,6 +7,7 @@ import (
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/storage"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -39,6 +40,18 @@ func fixture(t *testing.T) (*Server, *storage.Store) {
 	}
 	t.Cleanup(s.Close)
 	return s, db
+}
+
+// TestMirrorDiagnosticsAreNotPersisted keeps obsolete mirror histories out of new stores.
+func TestMirrorDiagnosticsAreNotPersisted(t *testing.T) {
+	_, db := fixture(t)
+	if _, err := os.Stat(filepath.Join(db.Dir, "mirror-history.sqlite3")); !os.IsNotExist(err) {
+		t.Fatalf("mirror history database exists or could not be checked: %v", err)
+	}
+	var table string
+	if err := db.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name='viewer_watch_sessions'").Scan(&table); err == nil {
+		t.Fatal("viewer watch history table exists")
+	}
 }
 
 // call exercises same-origin browser requests, optionally using a session.

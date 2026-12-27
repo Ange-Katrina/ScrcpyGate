@@ -50,7 +50,6 @@ type Server struct {
 	alasStatusMu sync.Mutex
 	alasStatuses map[string]*alasStatusEntry
 	live         hub
-	records      recordBook
 	logs         logFiles
 	geoMu        sync.Mutex
 	geoCtx       context.Context
@@ -81,13 +80,6 @@ func New(db *storage.Store, c *config.Config, events *audit.Log, root string) (*
 	if c.Bool("SESSION_COOKIE_SECURE", false) || strings.HasPrefix(c.String("PUBLIC_BASE_URL", ""), "https://") {
 		s.cookie = "__Host-wsid"
 	}
-	if e := s.repairWatches(); e != nil {
-		return nil, e
-	}
-	s.pruneWatches(time.Now())
-	if e := s.initRecords(); e != nil {
-		return nil, e
-	}
 	s.geoCtx, s.geoCancel = context.WithCancel(context.Background())
 	s.logs.server = s
 	s.live.init()
@@ -102,7 +94,6 @@ func New(db *storage.Store, c *config.Config, events *audit.Log, root string) (*
 		return "", ""
 	}
 	s.mirrors.OnStop = func(id string) {
-		s.records.streamStopped(id)
 		s.db.Exec("DELETE FROM control_locks WHERE device_id=?", id)
 	}
 	s.Use(s.boundary)

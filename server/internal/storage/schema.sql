@@ -19,17 +19,6 @@ CREATE TABLE IF NOT EXISTS audit_log (
             action TEXT NOT NULL,
             detail TEXT NOT NULL DEFAULT ''
         , event_id TEXT, request_id TEXT NOT NULL DEFAULT '', actor_role TEXT NOT NULL DEFAULT 'unknown', target_type TEXT NOT NULL DEFAULT '', target_id TEXT NOT NULL DEFAULT '', outcome TEXT NOT NULL DEFAULT 'unknown', reason TEXT NOT NULL DEFAULT '', severity TEXT NOT NULL DEFAULT 'info', source_ip TEXT NOT NULL DEFAULT '', user_agent TEXT NOT NULL DEFAULT '', metadata_json TEXT NOT NULL DEFAULT '{}', schema_version INTEGER NOT NULL DEFAULT 1, prev_hash TEXT NOT NULL DEFAULT '', event_hash TEXT NOT NULL DEFAULT '', dedupe_key TEXT);
-CREATE TABLE IF NOT EXISTS viewer_watch_sessions (
-            id TEXT PRIMARY KEY,
-            username TEXT NOT NULL,
-            device_id TEXT,
-            started_at_ms INTEGER NOT NULL,
-            ended_at_ms INTEGER,
-            duration_ms INTEGER NOT NULL DEFAULT 0,
-            end_reason TEXT NOT NULL DEFAULT '',
-            FOREIGN KEY(username) REFERENCES users(username) ON DELETE CASCADE,
-            FOREIGN KEY(device_id) REFERENCES devices(id) ON DELETE SET NULL
-        );
 CREATE TABLE IF NOT EXISTS user_alas_preferences (
             username TEXT PRIMARY KEY,
             restart_on_exit INTEGER NOT NULL DEFAULT 0 CHECK(restart_on_exit IN (0, 1)),
@@ -261,10 +250,6 @@ CREATE INDEX IF NOT EXISTS idx_users_enabled ON users(enabled);
 CREATE INDEX IF NOT EXISTS idx_users_expires_at ON users(expires_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_username ON sessions(username);
 CREATE INDEX IF NOT EXISTS idx_user_devices_device ON user_devices(device_id);
-CREATE INDEX IF NOT EXISTS idx_viewer_watch_user_started ON viewer_watch_sessions(username, started_at_ms DESC);
-CREATE INDEX IF NOT EXISTS idx_viewer_watch_device_started ON viewer_watch_sessions(device_id, started_at_ms DESC);
-CREATE INDEX IF NOT EXISTS idx_viewer_watch_active ON viewer_watch_sessions(ended_at_ms) WHERE ended_at_ms IS NULL;
-CREATE INDEX IF NOT EXISTS idx_viewer_watch_ended ON viewer_watch_sessions(ended_at_ms);
 CREATE INDEX IF NOT EXISTS idx_login_challenges_expires ON login_challenges(expires);
 CREATE INDEX IF NOT EXISTS idx_user_notifications_inbox ON user_notifications(username, id DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_user_notifications_dedupe ON user_notifications(username, dedupe_key) WHERE dedupe_key != '';

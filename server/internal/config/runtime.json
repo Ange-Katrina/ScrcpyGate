@@ -504,18 +504,5 @@
       1,
       50
     ]
-  },
-  {
-    "name": "VIEWER_WATCH_RETENTION_DAYS",
-    "group": "logs",
-    "area": "logs",
-    "kind": "int",
-    "zh": "观看记录保留天数（0 永久）",
-    "en": "Watch history days (0 forever)",
-    "default": 180,
-    "rule": [
-      0,
-      3650
-    ]
   }
 ]
