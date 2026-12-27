@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"github.com/Ange-Katrina/ScrcpyGate/server/internal/alas"
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/storage"
 	"net/http"
 	"net/netip"
@@ -83,7 +84,7 @@ func (s *Server) alasMatches(w http.ResponseWriter, r *http.Request) {
 	}
 	truncated := false
 	for _, name := range names {
-		page, err := v.client.Fields(ctx, name, "", true)
+		page, err := v.client.Fields(ctx, name, "", alas.TaskAccess{Admin: true})
 		var serial string
 		for _, field := range page.Fields {
 			if strings.HasSuffix(field.Name, "Emulator_Serial") {

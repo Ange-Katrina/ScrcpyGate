@@ -46,15 +46,31 @@ func (p Page) Value(key string) any {
 	return nil
 }
 
+// TaskAccess only narrows the built-in permissions for a bound account.
+type TaskAccess struct {
+	Admin  bool
+	Hidden []string
+}
+
+// Menu reads the native labels and the subset suitable for ordinary users without opening a form.
+func (c Client) Menu(ctx context.Context, name string) ([]Task, []Task, error) {
+	s, err := c.open(ctx, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer s.close()
+	return append(s.home, s.tasks...), s.available(TaskAccess{}), nil
+}
+
 // available excludes tool launchers and instance-wide settings for non-administrators.
-func (s *session) available(admin bool) []Task {
+func (s *session) available(access TaskAccess) []Task {
 	var tasks []Task
 	for _, t := range s.tasks {
 		switch t.ID {
 		case "Daemon", "OpsiDaemon", "EventStory", "IslandProductionPlanner", "Benchmark", "AzurLaneUncensored", "GameManager":
 			continue
 		}
-		if !admin && (t.ID == "Alas" || t.ID == "Fpy" || t.ID == "Maa") {
+		if !access.Admin && (slices.Contains(access.Hidden, t.ID) || t.ID == "Alas" || t.ID == "Fpy" || t.ID == "Maa") {
 			continue
 		}
 		for name := range s.pins {
@@ -102,8 +118,11 @@ func (s *session) field(w widget, task string) *Field {
 }
 
 // page collects one task. PyWebIO ends each group with a navigation button but has no end-of-form event.
-func (s *session) page(ctx context.Context, task string, admin bool) (Page, error) {
-	p := Page{Config: s.name, Tasks: s.available(admin), Status: s.state}
+func (s *session) page(ctx context.Context, task string, access TaskAccess) (Page, error) {
+	p := Page{Config: s.name, Tasks: s.available(access), Status: s.state}
+	if !access.Admin && (len(p.Tasks) == 0 || slices.Contains(access.Hidden, task)) {
+		return p, ErrDenied
+	}
 	if task == "" && len(p.Tasks) > 0 {
 		task = p.Tasks[0].ID
 	}
@@ -152,7 +171,7 @@ func (s *session) page(ctx context.Context, task string, admin bool) (Page, erro
 }
 
 // Fields selects a task by its stable native identifier.
-func (c Client) Fields(ctx context.Context, name, task string, admin bool) (Page, error) {
+func (c Client) Fields(ctx context.Context, name, task string, access TaskAccess) (Page, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	s, e := c.open(ctx, name)
@@ -160,7 +179,7 @@ func (c Client) Fields(ctx context.Context, name, task string, admin bool) (Page
 		return Page{}, e
 	}
 	defer s.close()
-	return s.page(ctx, task, admin)
+	return s.page(ctx, task, access)
 }
 
 // change converts a single permitted field to its PyWebIO event value.
@@ -201,7 +220,7 @@ func (p Page) change(revision, key string, value any) (any, error) {
 }
 
 // Edit sends exactly one pin callback and verifies the persisted value through a new session.
-func (c Client) Edit(ctx context.Context, name, task string, admin bool, revision, key string, value any, allowed func() bool) (Page, error) {
+func (c Client) Edit(ctx context.Context, name, task string, access TaskAccess, revision, key string, value any, allowed func() bool) (Page, error) {
 	release, ok := c.beginChange(name)
 	if !ok {
 		return Page{}, ErrConflict
@@ -214,7 +233,7 @@ func (c Client) Edit(ctx context.Context, name, task string, admin bool, revisio
 		return Page{}, e
 	}
 	defer s.close()
-	p, e := s.page(ctx, task, admin)
+	p, e := s.page(ctx, task, access)
 	if e != nil {
 		return Page{}, e
 	}
@@ -237,7 +256,7 @@ func (c Client) Edit(ctx context.Context, name, task string, admin bool, revisio
 			break
 		}
 	}
-	p, e = c.Fields(ctx, name, task, admin)
+	p, e = c.Fields(ctx, name, task, access)
 	if e != nil {
 		return Page{}, e
 	}

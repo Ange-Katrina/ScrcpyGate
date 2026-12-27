@@ -55,7 +55,7 @@ type session struct {
 	readErr                                  error // Published by closing frames after the reader exits.
 	names                                    []string
 	instances, menu, pins                    map[string]string
-	tasks                                    []Task
+	home, tasks                              []Task
 	name, state, control, task               string
 	selected, ready, challenged, initialized bool
 }
@@ -109,10 +109,15 @@ func (s *session) observe(w widget) error {
 			}
 		case w.Scope == "#pywebio-scope-aside" && strings.Contains(w.Style, "--aside-AddAlas--"):
 			s.ready = true
-		case s.selected && w.Scope == "#pywebio-scope-menu":
-			if parts := taskStyle.FindStringSubmatch(w.Style); parts != nil && parts[1] != "Overview" {
-				s.menu[parts[1]] = w.Callback
-				s.tasks = append(s.tasks, Task{parts[1], b.Label})
+		case w.Scope == "#pywebio-scope-menu":
+			if parts := taskStyle.FindStringSubmatch(w.Style); parts != nil && parts[1] != "Overview" && parts[1] != "HomePage" {
+				item := Task{parts[1], b.Label}
+				if s.selected {
+					s.menu[item.ID] = w.Callback
+					s.tasks = append(s.tasks, item)
+				} else {
+					s.home = append(s.home, item)
+				}
 			}
 		case s.selected && w.Scope == "#pywebio-scope-scheduler_btn":
 			switch b.Color {

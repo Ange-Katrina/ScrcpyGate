@@ -129,6 +129,7 @@ PUT /api/admin/alas/guard
 POST /api/admin/alas/auto-bind
 GET /api/admin/alas/config-matches
 GET /api/admin/alas/configs
+GET /api/admin/alas/menu
 GET /api/admin/alas/webui/
 WS /api/admin/alas/webui/socket
 GET /api/admin/alas/permissions

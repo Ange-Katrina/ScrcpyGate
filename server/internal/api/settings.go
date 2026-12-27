@@ -238,6 +238,12 @@ func (s *Server) importSections(payload M, changes map[string]string) (M, bool) 
 						return nil, false
 					}
 					values["alas_base_url"] = c.Base
+				case "hidden_tasks", "hidden_webui_menus":
+					value, valid := menuSetting(raw)
+					if !valid {
+						return nil, false
+					}
+					values["alas_"+k] = value
 				case "enabled", "workbench_alas_visible":
 					b, valid := raw.(bool)
 					if !valid {

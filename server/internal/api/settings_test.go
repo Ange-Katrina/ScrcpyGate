@@ -33,7 +33,13 @@ func TestSiteSettings(t *testing.T) {
 		t.Fatal(v)
 	}
 	request("GET", "geo/status", nil, 200)
+	if err := db.Save(map[string]string{"alas_hidden_tasks": "Main Main2", "alas_hidden_webui_menus": "Update"}); err != nil {
+		t.Fatal(err)
+	}
 	out := request("GET", "settings/export", nil, 200)
+	if err := db.Save(map[string]string{"alas_hidden_tasks": "", "alas_hidden_webui_menus": ""}); err != nil {
+		t.Fatal(err)
+	}
 	if out["settings"].(M)["geoAllowedCountries"] != "US,CN" {
 		t.Fatal(out)
 	}
@@ -45,6 +51,11 @@ func TestSiteSettings(t *testing.T) {
 	}
 	delete(out["alas"].(M), "token")
 	request("POST", "settings/import", out, 200)
+	if db.Setting("alas_hidden_tasks", "") != "Main Main2" || db.Setting("alas_hidden_webui_menus", "") != "Update" {
+		t.Fatal("lost ALAS menus during import")
+	}
+	out["alas"].(M)["hidden_webui_menus"] = []string{"bad id"}
+	request("POST", "settings/import", out, 400)
 	if db.Setting("ui_system_name", "") != "Preview" {
 		t.Fatal("round trip")
 	}

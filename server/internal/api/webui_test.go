@@ -24,7 +24,7 @@ func TestWebUI(t *testing.T) {
 		}
 		w.Header().Set("Set-Cookie", "bad=value")
 		switch r.URL.RequestURI() {
-		case "/?app=manage":
+		case "/?app=manage", "/?app=index":
 			io.WriteString(w, `<html><head><script src="pywebio_static/js/base.js"></script></head><body>ALAS</body></html>`)
 		case "/pywebio_static/js/base.js":
 			io.WriteString(w, "test")
@@ -67,6 +67,13 @@ func TestWebUI(t *testing.T) {
 	if retry.Code != 200 || !strings.Contains(retry.Body.String(), `http-equiv="refresh"`) || strings.Contains(retry.Body.String(), "sg-alas") {
 		t.Fatal("unsafe navigation", retry.Code)
 	}
+	if err := db.Save(map[string]string{"alas_hidden_webui_menus": "Main Update"}); err != nil {
+		t.Fatal(err)
+	}
+	rendered := call(s, "GET", path, "", admin, "").Body.String()
+	if !strings.Contains(rendered, "--menu-Main--") || !strings.Contains(rendered, "--menu-Update--") || strings.Contains(rendered, "--menu-Main2--") {
+		t.Fatal("missing or imprecise WebUI menu selectors")
+	}
 	server := httptest.NewServer(s)
 	defer server.Close()
 	req, _ := http.NewRequest("GET", server.URL+path+"?app=manage", nil)
@@ -79,7 +86,7 @@ func TestWebUI(t *testing.T) {
 	data, _ := io.ReadAll(resp.Body)
 	html := string(data)
 	csp := resp.Header.Get("Content-Security-Policy")
-	if resp.StatusCode != 200 || resp.Header.Get("Set-Cookie") != "" || !strings.Contains(csp, "sandbox allow-scripts") || strings.Contains(csp, "allow-same-origin") || !strings.Contains(html, "base64,dGVzdA==") || strings.Contains(html, admin) {
+	if resp.StatusCode != 200 || resp.Header.Get("Set-Cookie") != "" || !strings.Contains(csp, "sandbox allow-scripts") || strings.Contains(csp, "allow-same-origin") || !strings.Contains(html, "base64,dGVzdA==") || strings.Contains(html, admin) || strings.Contains(html, "--menu-Main--") {
 		t.Fatal("WebUI isolation", resp.StatusCode, csp)
 	}
 	ticket := regexp.MustCompile(`"sg-alas","([a-zA-Z0-9_-]+)"`).FindStringSubmatch(html)

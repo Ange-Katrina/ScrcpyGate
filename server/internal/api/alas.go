@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/alas"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,12 +16,13 @@ type alasSettingsSnapshot struct {
 	client                       alas.Client
 	base, password, sealed, name string
 	enabled, visible, keyFailed  bool
+	hiddenTasks, hiddenWebUI     []string
 }
 
 // alasSettingsSnapshot reads the endpoint and encrypted credential from one SQLite snapshot.
 func (s *Server) alasSettingsSnapshot() (alasSettingsSnapshot, error) {
 	var v alasSettingsSnapshot
-	rows, e := s.db.Query(`SELECT key,value FROM settings WHERE key IN ('alas_enabled','alas_base_url','alas_password','alas_current_config','workbench_alas_visible')`)
+	rows, e := s.db.Query(`SELECT key,value FROM settings WHERE key IN ('alas_enabled','alas_base_url','alas_password','alas_current_config','workbench_alas_visible','alas_hidden_tasks','alas_hidden_webui_menus')`)
 	if e != nil {
 		return v, e
 	}
@@ -40,6 +42,8 @@ func (s *Server) alasSettingsSnapshot() (alasSettingsSnapshot, error) {
 		return slices.Contains([]string{"true", "1", "yes", "on"}, strings.ToLower(value))
 	}
 	v.enabled = yes(m["alas_enabled"])
+	v.hiddenTasks = strings.Fields(m["alas_hidden_tasks"])
+	v.hiddenWebUI = strings.Fields(m["alas_hidden_webui_menus"])
 	v.visible = m["workbench_alas_visible"] == "" || yes(m["workbench_alas_visible"])
 	v.name = alas.Name(m["alas_current_config"])
 	if v.name == "" {
@@ -71,7 +75,10 @@ func (v alasSettingsSnapshot) activeClient() alas.Client {
 
 // public omits both cleartext and encrypted credentials.
 func (v alasSettingsSnapshot) public() M {
-	return M{"enabled": v.enabled, "base_url": v.base, "password_set": v.password != "" || v.keyFailed, "workbench_alas_visible": v.visible}
+	return M{
+		"enabled": v.enabled, "base_url": v.base, "password_set": v.password != "" || v.keyFailed,
+		"workbench_alas_visible": v.visible, "hidden_tasks": v.hiddenTasks, "hidden_webui_menus": v.hiddenWebUI,
+	}
 }
 
 // connectionState keeps upstream errors and credentials out of browser responses.
@@ -132,10 +139,53 @@ func (s *Server) alasCheck(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, probe(r.Context(), c))
 }
 
+var menuID = regexp.MustCompile(`^[A-Za-z0-9_]{1,128}$`)
+
+// menuSetting accepts only native menu IDs, never labels or arbitrary CSS selectors.
+func menuSetting(raw any) (string, bool) {
+	items, ok := raw.([]any)
+	if !ok || len(items) > 512 {
+		return "", false
+	}
+	ids := make([]string, 0, len(items))
+	for _, item := range items {
+		id, ok := item.(string)
+		if !ok || !menuID.MatchString(id) || id == "HomePage" || id == "Overview" {
+			return "", false
+		}
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return strings.Join(ids, " "), true
+}
+
+// alasMenu discovers menu IDs only when the administrator opens the visibility editor.
+func (s *Server) alasMenu(w http.ResponseWriter, r *http.Request) {
+	name := alas.Name(r.URL.Query().Get("config"))
+	if name == "" {
+		fail(w, 400, "select a configuration")
+		return
+	}
+	v, err := s.alasSettingsSnapshot()
+	if err != nil || v.activeClient().Base == "" {
+		fail(w, 503, "ALAS unavailable")
+		return
+	}
+	items, userTasks, err := v.client.Menu(r.Context(), name)
+	if err != nil {
+		fail(w, 502, connectionState(v.client, err))
+		return
+	}
+	reply(w, 200, M{"items": items, "user_tasks": userTasks})
+}
+
 // updateAlas saves address and password together only after successful discovery.
 func (s *Server) updateAlas(w http.ResponseWriter, r *http.Request) bool {
 	var p struct {
 		Enabled  *bool   `json:"enabled"`
+		Tasks    []any   `json:"hidden_tasks"`
+		WebUI    []any   `json:"hidden_webui_menus"`
 		URL      *string `json:"base_url"`
 		Visible  *bool   `json:"workbench_alas_visible"`
 		Password *string `json:"password"`
@@ -154,6 +204,16 @@ func (s *Server) updateAlas(w http.ResponseWriter, r *http.Request) bool {
 	}
 	current(r).action = "alas_settings"
 	changes := map[string]string{}
+	for k, items := range map[string][]any{"alas_hidden_tasks": p.Tasks, "alas_hidden_webui_menus": p.WebUI} {
+		if items != nil {
+			value, ok := menuSetting(items)
+			if !ok {
+				fail(w, 400, "invalid ALAS menu")
+				return false
+			}
+			changes[k] = value
+		}
+	}
 	if p.Visible != nil {
 		changes["workbench_alas_visible"] = strconv.FormatBool(*p.Visible)
 	}

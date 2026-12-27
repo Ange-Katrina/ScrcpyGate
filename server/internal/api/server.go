@@ -185,6 +185,7 @@ func New(db *storage.Store, c *config.Config, events *audit.Log, root string) (*
 		r.Post("/api/account/password-reminder/dismiss", s.dismiss)
 		r.Post("/api/admin/alas/check", s.alasCheck)
 		r.Get("/api/admin/alas/configs", s.alasCatalog)
+		r.Get("/api/admin/alas/menu", s.alasMenu)
 		r.Get(webUIPath, s.webUI)
 		r.Put("/api/admin/alas", s.alasSettings)
 		r.Get("/api/admin/alas", s.alasSettings)

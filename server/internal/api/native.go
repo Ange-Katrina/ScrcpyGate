@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/alas"
 )
@@ -38,10 +39,11 @@ func (s *Server) nativeView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a, ok := s.chooseBinding(u, id, name)
+	access := alas.TaskAccess{Admin: u.Role == "admin", Hidden: v.hiddenTasks}
 	allowed := func() bool {
 		active, err := s.alasSettingsSnapshot()
 		latest, found := s.chooseBinding(u, id, name)
-		return err == nil && active.activeClient() == v.client && found && latest == a && s.sessionValid(u) && (id == "" || s.canDevice(u.Name, id, false))
+		return err == nil && active.activeClient() == v.client && (access.Admin || slices.Equal(active.hiddenTasks, access.Hidden)) && found && latest == a && s.sessionValid(u) && (id == "" || s.canDevice(u.Name, id, false))
 	}
 	if !ok || !u.Active() || r.Method == "PUT" && !a.Edit || !allowed() {
 		fail(w, 403, "configuration denied")
@@ -63,10 +65,10 @@ func (s *Server) nativeView(w http.ResponseWriter, r *http.Request) {
 		}
 		u.action = "alas_fields_update"
 		for key, value := range edit.Changes {
-			page, e = v.client.Edit(r.Context(), a.Name, task, u.Role == "admin", edit.Revision, key, value, allowed)
+			page, e = v.client.Edit(r.Context(), a.Name, task, access, edit.Revision, key, value, allowed)
 		}
 	} else {
-		page, e = v.client.Fields(r.Context(), a.Name, task, u.Role == "admin")
+		page, e = v.client.Fields(r.Context(), a.Name, task, access)
 	}
 	switch {
 	case errors.Is(e, alas.ErrDenied) || !allowed():

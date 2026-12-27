@@ -71,6 +71,7 @@ func serveALAS(t *testing.T, peer testALAS) *httptest.Server {
 		for i, name := range peer.names {
 			btn(fmt.Sprint("alas-instance-", i), name, "aside", name, "")
 		}
+		btn("menu", "Update", "menu", "update", "--menu-Update--")
 		btn("aside", "Manage", "aside", "manage", "--aside-AddAlas--")
 		send("run_script", M{"code": "document.visibilityState", "eval": true})
 		recv()
@@ -79,10 +80,10 @@ func serveALAS(t *testing.T, peer testALAS) *httptest.Server {
 			return
 		}
 		send("run_script", M{"code": "localStorage.setItem(key, value)", "args": M{"key": "aside", "value": name}})
-		for _, field := range []string{"Alas_Error_OnePushConfig", "Alas_Emulator_Serial", "Main_Scheduler_Enable"} {
+		for _, field := range []string{"Alas_Error_OnePushConfig", "Alas_Emulator_Serial", "Main_Scheduler_Enable", "Main2_Scheduler_Enable"} {
 			send("pin_onchange", M{"name": field, "callback_id": prefix + field})
 		}
-		for _, task := range []string{"Alas", "Main"} {
+		for _, task := range []string{"Alas", "Main", "Main2"} {
 			btn("menu", task, "menu", task, "--menu-"+task+"--")
 		}
 		if peer.warning {
@@ -104,7 +105,7 @@ func serveALAS(t *testing.T, peer testALAS) *httptest.Server {
 					return
 				}
 				running = action == "start"
-			case "Alas", "Main":
+			case "Alas", "Main", "Main2":
 				field := func(k, v string) {
 					send("output", M{"scope": "#pywebio-scope-group_setting", "contents": []M{{"type": "pin", "input": M{"name": k, "value": v, "type": "textarea"}}}})
 				}
@@ -119,6 +120,7 @@ func serveALAS(t *testing.T, peer testALAS) *httptest.Server {
 				}
 				field("Alas_Error_OnePushConfig", raw)
 				field("Main_Scheduler_Enable", "yes")
+				field("Main2_Scheduler_Enable", "no")
 				btn("navigator", "Settings", "navigator", "nav", "")
 				key, v := recv()
 				if key == "Alas_Error_OnePushConfig" && peer.write != nil {
@@ -159,4 +161,56 @@ func TestHealthChecksStopWithContext(t *testing.T) {
 	if ctx.Err() == nil {
 		t.Fatal("guard worker did not observe shutdown")
 	}
+}
+
+// TestALASMenuVisibility checks task discovery, role isolation and the saved read/write policy.
+func TestALASMenuVisibility(t *testing.T) {
+	s, db := fixture(t)
+	admin, key := adminSession(t, s)
+	viewer, csrf := addViewer(t, s)
+	up := serveALAS(t, testALAS{names: []string{"Demo"}})
+	defer up.Close()
+	if err := db.Save(map[string]string{"alas_enabled": "true", "alas_base_url": up.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO devices(id,name,address,created_at) VALUES('private','demo','10.0.0.7:5555','today')"); err != nil {
+		t.Fatal(err)
+	}
+	id := db.PublicID("private")
+	if code, err := s.saveGrant(grant{User: "viewer", Name: "Demo", Device: &id, View: true, Edit: true, Run: true}); code != 200 {
+		t.Fatal(code, err)
+	}
+	const settings = "/api/admin/alas"
+	const menu = settings + "/menu?config=Demo"
+	fields := "/api/alas/config-fields?config=Demo&device_id=" + id
+	check := func(method, path, data, sid, token string, status int, want string) string {
+		t.Helper()
+		w := call(s, method, path, data, sid, token)
+		if w.Code != status || !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	check("GET", menu, "", viewer, csrf, 403, "")
+	items := check("GET", menu, "", admin, key, 200, `"id":"Update"`)
+	if !strings.Contains(items, `"id":"Main"`) || strings.Contains(items, "callback_id") || strings.Contains(items, "private-field") {
+		t.Fatal(items)
+	}
+	check("PUT", settings, `{"hidden_tasks":["Main"]}`, viewer, csrf, 403, "")
+	check("PUT", settings, `{"hidden_tasks":["Main"],"hidden_webui_menus":["</style>"]}`, admin, key, 400, "")
+	check("GET", fields, "", viewer, csrf, 200, `"task":"Main"`)
+	check("PUT", settings, `{"hidden_tasks":["Main"],"hidden_webui_menus":["Update"]}`, admin, key, 200, `"hidden_tasks":["Main"]`)
+	check("GET", settings, "", admin, key, 200, `"hidden_webui_menus":["Update"]`)
+	visible := check("GET", fields, "", viewer, csrf, 200, `"task":"Main2"`)
+	if strings.Contains(visible, `"id":"Main"`) || strings.Contains(visible, "Main_Scheduler") {
+		t.Fatal(visible)
+	}
+	check("GET", fields+"&task=Main", "", viewer, csrf, 403, "")
+	check("PUT", fields+"&task=Main", `{"revision":"old","changes":{"Main_Scheduler_Enable":"no"}}`, viewer, csrf, 403, "")
+	check("GET", fields+"&task=Main", "", admin, key, 200, "Main_Scheduler_Enable")
+	check("PUT", settings, `{"hidden_tasks":["Main","Main2"]}`, admin, key, 200, `"hidden_webui_menus":["Update"]`)
+	check("GET", fields, "", viewer, csrf, 403, "")
+	check("PUT", settings, `{"hidden_tasks":[],"hidden_webui_menus":[]}`, admin, key, 200, `"hidden_tasks":[]`)
+	check("GET", fields, "", viewer, csrf, 200, `"task":"Main"`)
+	check("GET", fields+"&task=Alas", "", viewer, csrf, 400, "")
 }

@@ -64,6 +64,16 @@ func (s *Server) webUI(w http.ResponseWriter, r *http.Request) {
         constructor() { super(url,["sg-alas","` + ticket + `"]); }
     };
 })();</script>`
+	// Only hide menu buttons in the administrator's proxied page. Leave callbacks and sessions intact.
+	if app == "index" && len(v.hiddenWebUI) > 0 {
+		var css strings.Builder
+		for _, id := range v.hiddenWebUI {
+			if menuID.MatchString(id) {
+				css.WriteString(`#pywebio-scope-menu div[style*="--menu-` + id + `--"]{display:none!important}`)
+			}
+		}
+		shim += "<style>" + css.String() + "</style>"
+	}
 	u.action = "alas_webui"
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Referrer-Policy", "no-referrer")

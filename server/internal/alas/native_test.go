@@ -37,7 +37,7 @@ func TestLiveNative(t *testing.T) {
 	}
 	const key = "Alas_Optimization_ScreenshotInterval"
 	read := func(n string) Page {
-		p, e := c.Fields(ctx, n, "Alas", true)
+		p, e := c.Fields(ctx, n, "Alas", TaskAccess{Admin: true})
 		if e != nil {
 			t.Fatal(n, e)
 		}
@@ -47,17 +47,17 @@ func TestLiveNative(t *testing.T) {
 	if alpha.Value(key) != 0.3 || beta.Value(key) != 0.3 {
 		t.Fatal("unexpected test configuration")
 	}
-	if _, e = c.Edit(ctx, "alpha", "Alas", true, alpha.Revision, key, 0.25, nil); e != nil {
+	if _, e = c.Edit(ctx, "alpha", "Alas", TaskAccess{Admin: true}, alpha.Revision, key, 0.25, nil); e != nil {
 		t.Fatal(e)
 	}
 	changed := read("alpha")
 	if changed.Value(key) != 0.25 || read("beta").Value(key) != 0.3 {
 		t.Fatal("wrong target")
 	}
-	if _, e = c.Edit(ctx, "alpha", "Alas", true, alpha.Revision, key, 0.23, nil); !errors.Is(e, ErrConflict) {
+	if _, e = c.Edit(ctx, "alpha", "Alas", TaskAccess{Admin: true}, alpha.Revision, key, 0.23, nil); !errors.Is(e, ErrConflict) {
 		t.Fatal("stale write", e)
 	}
-	if _, e = c.Edit(ctx, "alpha", "Alas", true, changed.Revision, key, 0.3, nil); e != nil {
+	if _, e = c.Edit(ctx, "alpha", "Alas", TaskAccess{Admin: true}, changed.Revision, key, 0.3, nil); e != nil {
 		t.Fatal(e)
 	}
 	if read("alpha").Value(key) != 0.3 {
@@ -101,7 +101,7 @@ func TestLiveNative(t *testing.T) {
 // TestPrivateFields keeps instance credentials and dangerous paths out of user forms.
 func TestPrivateFields(t *testing.T) {
 	s := session{pins: map[string]string{"Alas_Error_OnePushConfig": "pw", "Main_Scheduler_Enable": "run", "GameManager_GameManager_Account": "x"}, tasks: []Task{{"Alas", "Settings"}, {"Main", "Main"}, {"GameManager", "Tool"}}}
-	if got := s.available(false); len(got) != 1 || got[0].ID != "Main" {
+	if got := s.available(TaskAccess{}); len(got) != 1 || got[0].ID != "Main" {
 		t.Fatalf("unexpected tasks %v", got)
 	}
 	p := Page{Revision: "abc", Fields: []Field{{Name: "switch", Type: "checkbox"}, {Name: "level", Type: "select", Options: []Option{{Value: "one"}}}, {Name: "private", Disabled: true, Type: "text"}}}
