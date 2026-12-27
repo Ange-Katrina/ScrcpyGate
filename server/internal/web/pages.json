@@ -275,7 +275,6 @@
       "<script defer src=\"/static/shared/security-page.js\"></script>",
       "<script defer src=\"/static/shared/access-log-panel.js\"></script>",
       "<script defer src=\"/static/shared/ban-panel.js\"></script>",
-      "<script defer src=\"/static/shared/geo-panel.js\"></script>",
       "<script src=\"/static/shared/pow-solver.js\"></script>",
       "<link rel=\"stylesheet\" href=\"/static/css/admin-workspace.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/interface-controls.css\">",

@@ -87,16 +87,6 @@ GET /api/admin/ip-bans
 POST /api/admin/ip-bans
 DELETE /api/admin/ip-bans/{ip}
 GET /api/admin/ip-bans/{ip}/events
-GET /api/admin/geo/status
-PUT /api/admin/geo/credentials
-DELETE /api/admin/geo/credentials
-PUT /api/admin/geo/schedule
-PUT /api/admin/geo/downloads
-POST /api/admin/geo/check
-DELETE /api/admin/geo/databases/{edition}
-POST /api/admin/geo/upload
-GET /api/admin/geo/simulate
-POST /api/admin/geo/preview
 GET /api/admin/video
 GET /api/admin/video/status
 POST /api/admin/video/restart

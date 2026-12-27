@@ -52,7 +52,7 @@ def check(port):
     assert "snapshot" in json.loads(request("/api/admin/logs/storage"))
     assert "bindings" in json.loads(request("/api/admin/alas/permissions"))
     request("/api/auth/logout", {})
-    print("Go preview OK: health, login, admin, PoW, settings, GeoIP, logs, ALAS permissions, logout")
+    print("Go preview OK: health, login, admin, PoW, settings, logs, ALAS permissions, logout")
 
 
 def main():

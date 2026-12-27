@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// TestSiteSettings round-trips the public export while rejecting credential injection and self lockout.
+// TestSiteSettings round-trips supported settings and rejects credential injection.
 func TestSiteSettings(t *testing.T) {
 	s, db := fixture(t)
 	sid, k := adminSession(t, s)
@@ -23,16 +23,10 @@ func TestSiteSettings(t *testing.T) {
 	if got := request("GET", "settings", nil, 200)["settings"].(M)["accessLogEnabled"]; got != false {
 		t.Fatalf("access detail default = %v, want false", got)
 	}
-	request("PUT", "settings", M{"geoAllowCidrs": "0.0.0.0/0"}, 400)
-	request("PUT", "settings", M{"geoMode": "enforce"}, 409)
-	request("PUT", "settings", M{"themeMode": "dark", "systemName": "Preview", "geoMode": "observe", "geoAllowedCountries": "us,cn,US", "geoAllowCidrs": "10.0.1.1/8"}, 200)
-	if v := request("GET", "geo/simulate?ip=auto", nil, 200); v["self"] != true || v["mode"] != "observe" || v["would"] != "allow" {
-		t.Fatal(v)
+	request("PUT", "settings", M{"themeMode": "dark", "systemName": "Preview", "geoMode": "enforce", "geoAllowedCountries": "CN"}, 200)
+	if got := request("GET", "settings", nil, 200)["settings"].(M); got["geoMode"] != nil || got["themeMode"] != "dark" {
+		t.Fatal(got)
 	}
-	if v := request("POST", "geo/preview", M{"geoMode": "enforce"}, 200)["simulation"].(M); v["database_available"] != false {
-		t.Fatal(v)
-	}
-	request("GET", "geo/status", nil, 200)
 	if err := db.Save(map[string]string{"alas_hidden_tasks": "Main Main2", "alas_hidden_webui_menus": "Update"}); err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +34,7 @@ func TestSiteSettings(t *testing.T) {
 	if err := db.Save(map[string]string{"alas_hidden_tasks": "", "alas_hidden_webui_menus": ""}); err != nil {
 		t.Fatal(err)
 	}
-	if out["settings"].(M)["geoAllowedCountries"] != "US,CN" {
+	if out["settings"].(M)["geoAllowedCountries"] != nil {
 		t.Fatal(out)
 	}
 	request("POST", "settings/reset", M{}, 200)

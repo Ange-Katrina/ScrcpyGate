@@ -30,6 +30,8 @@ Apply changes with `docker compose up -d --wait scrcpygate` or `docker compose -
 
 A proxy on the same Docker network can target `http://scrcpygate:5000` directly. Trust only the actual proxy source. An HTTPS URL enables Secure cookies, so use that domain to sign in. The gateway reads `.env`. Keep unrelated credentials out of it and avoid sharing rendered Compose output containing secrets.
 
+On upgrade, GeoIP region restrictions are removed. If `geo_mode=enforce` was enabled in the existing database, configure the equivalent country access rule in the reverse proxy before upgrading. ScrcpyGate no longer applies the saved setting.
+
 ## Admin settings
 
 - **Devices** accepts an ADB address. Check the connection again after network changes.

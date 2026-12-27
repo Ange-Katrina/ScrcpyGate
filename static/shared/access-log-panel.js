@@ -65,26 +65,10 @@
     var engine = window.ScrcpyGateI18n;
     var locale = engine ? engine.getLang() : 'zh-CN';
     var lang = locale === 'en-US' ? 'en' : 'zh-CN';
-    var country = item.current_country || (!item.geo_lookup_status ? item.country : '') || '';
-    if (!country) {
-      var label = item.geo_lookup_status === 'private' ? '内网地址'
-        : item.geo_lookup_status === 'unavailable' ? '地区库不可用' : '无法定位';
-      return engine ? engine.t(label) : label;
-    }
-    var location = item.current_location || {};
-    function name(names) { return names && (names[lang] || names.en || names['zh-CN']) || ''; }
-    var countryName = country === 'CN' ? (lang === 'en' ? 'Mainland China' : '中国大陆') : name(location.country_names);
-    if (!countryName) {
-      try { countryName = new Intl.DisplayNames([locale], { type: 'region' }).of(country); } catch (error) { countryName = country; }
-    }
-    var pieces = [countryName || country];
-    (Array.isArray(location.subdivisions) ? location.subdivisions : []).forEach(function (names) {
-      var value = name(names);
-      if (value && pieces.indexOf(value) < 0) pieces.push(value);
-    });
-    var city = name(location.city_names);
-    if (city && pieces.indexOf(city) < 0) pieces.push(city);
-    return pieces.join(' · ');
+    var country = item.country || '';
+    if (!country) return '';
+    try { return new Intl.DisplayNames([locale], { type: 'region' }).of(country) || country; }
+    catch (error) { return country; }
   }
 
   function refreshLocationLabels() {
@@ -600,7 +584,6 @@
       loadSummary(true);
     }
   });
-  window.addEventListener('scrcpygate:geo-updated', function () { loadSummary(true); });
   loadSummary(true);
   loadStatus();
   if (els.rows) els.rows.addEventListener('click', function (event) {

@@ -12,7 +12,7 @@ import (
 func TestHTTPAlerts(t *testing.T) {
 	s, db := fixture(t)
 	sid, key := adminSession(t, s)
-	w := call(s, "GET", "/api/admin/geo/simulate?ip=invalid-example", "", sid, key)
+	w := call(s, "GET", "/api/admin/ip-bans/not-an-ip/events", "", sid, key)
 	if w.Code != 400 {
 		t.Fatal(w.Code)
 	}
@@ -23,7 +23,7 @@ func TestHTTPAlerts(t *testing.T) {
 		t.Fatal("incorrect alert list")
 	}
 	row := result["items"].([]any)[0].(M)
-	if row["action"] != "http_operation" || row["reason"] != "http_400" || row["target_id"] != "/api/admin/geo/simulate" || row["target_type"] != "route" {
+	if row["action"] != "http_operation" || row["reason"] != "http_400" || row["target_id"] != "/api/admin/ip-bans/{ip}/events" || row["target_type"] != "route" {
 		t.Fatal(row)
 	}
 	w = call(s, "GET", "/api/admin/dashboard/snapshot", "", sid, key)

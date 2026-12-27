@@ -77,40 +77,6 @@ license and this attribution when updating or redistributing the sprite.
 - Purpose: Provider formatting for optional account-scoped external notifications.
 - License: MIT; installed from PyPI during image build, not vendored in this repository.
 
-## GeoLite2 City and Country data (not bundled)
-
-- Region restrictions and access attribution can download **GeoLite2-City**
-  (default), **GeoLite2-Country**, or both at runtime, as selected
-  in the admin console. Country codes determine access policy; available region and city
-  names are used for display only. **No MMDB file is shipped with this
-  repository or the container image**. The default download source is the third-party
-  [P3TERX/GeoLite.mmdb release mirror](https://github.com/P3TERX/GeoLite.mmdb/releases),
-  which requires no download credentials. Asset sizes and SHA-256 digests from GitHub
-  release metadata are verified; this verifies transfer integrity, not a MaxMind signature.
-  The optional official MaxMind source requires a license key. No key is bundled: it is
-  supplied with `GEO_ACCOUNT_ID` through the `GEO_LICENSE_KEY` environment variable,
-  or configured through the admin console in a private data-volume file. It is
-  never written to SQLite, logs, responses, or image layers. See the README for
-  file permissions and backup handling.
-- The mirror identifies MaxMind as the database owner and links the GeoLite2 EULA
-  and CC BY-SA 4.0. Using a mirror does not replace applicable data-license obligations:
-  https://www.maxmind.com/en/geolite2/eula and https://creativecommons.org/licenses/by-sa/4.0/.
-  Direct downloads from MaxMind require a MaxMind account and license key.
-- Attribution requirement: applications using GeoLite2 data must be accompanied
-  by the notice *"This product includes GeoLite2 data created by MaxMind,
-  available from https://www.maxmind.com"*. The admin console shows this
-  attribution in the region-restriction card, and it must stay in place when the
-  feature is used.
-- Version retention: MaxMind's EULA requires ceasing use and destroying old versions
-  within 30 days after an updated version is released. ScrcpyGate additionally applies
-  a conservative 30-day build-age cutoff and cleans its managed active/backup files.
-  Operators maintain externally managed files and archived backups; the application
-  does not delete files from an external read-only directory.
-- Operators who may not redistribute or host the data can mount an external
-  read-only directory (`./geoip:/app/data/geoip:ro`) and set
-  `GEO_UPDATE_ENABLED=false`; the in-container updater then stays off and only
-  reads the file the operator provides.
-
 ## Automatic bitrate and keyframes
 
 `scrcpy-server-auto-5.1` is a modified Apache-2.0 build of

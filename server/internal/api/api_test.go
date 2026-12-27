@@ -148,7 +148,7 @@ func TestWebLogin(t *testing.T) {
 	}
 }
 
-// TestGate checks host, origin, proxy and geo boundaries before handlers run.
+// TestGate checks host, origin, proxy and ban boundaries before handlers run.
 func TestGate(t *testing.T) {
 	s, db := fixture(t)
 	for h, v := range map[string]string{"Origin": "https://elsewhere.test", "X-Forwarded-For": "127.0.0.1"} {
@@ -163,10 +163,13 @@ func TestGate(t *testing.T) {
 	if e := db.Save(map[string]string{"geo_mode": "enforce"}); e != nil {
 		t.Fatal(e)
 	}
-	if w := call(s, "GET", "/login", "", "", ""); w.Code != 503 {
+	if w := call(s, "GET", "/login", "", "", ""); w.Code != 200 {
 		t.Fatal(w.Code)
 	}
 	if w := call(s, "GET", "/healthz", "", "", ""); w.Code != 200 {
 		t.Fatal(w.Code)
+	}
+	if w := call(s, "GET", "/api/admin/geo/status", "", "", ""); w.Code != 404 {
+		t.Fatal("removed GeoIP route", w.Code)
 	}
 }

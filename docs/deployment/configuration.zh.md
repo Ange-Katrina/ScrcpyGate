@@ -30,6 +30,8 @@ PUBLIC_BASE_URL=https://gate.example.com
 
 反代与网关在同一个 Docker 网络时，可直接转发到 `http://scrcpygate:5000`，配置可信代理来源。勿将所有客户端地址列为可信代理。HTTPS 地址会启用安全 Cookie，需从对应域名访问。网关会读取 `.env`，不要在其中混放其他服务的凭据。请勿公开包含变量值的 Compose 展开结果。
 
+升级时将移除 GeoIP 地区访问限制。如果现有数据库中的 `geo_mode=enforce` 已启用，请在升级前先于反向代理配置等效的国家访问规则。升级后 ScrcpyGate 不再读取或执行这项设置。
+
 ## 在后台调整
 
 - **设备管理** 只需 ADB 地址。修改网络设置后可以再次检查连接。

@@ -7,7 +7,7 @@
 3. 在「ALAS 管理 → 连接设置」填写测试 ALAS 的 WebUI 地址和可选密码。检查配置目录、读写和管理员原生页面。
 4. 结束试用时按 Ctrl+C。保留 `preview-data` 可继续使用试用账号。该目录含私密数据，请勿分享。
 
-Windows 启动器使用本机 TCP 15000 和 UDP 15001，默认关闭地域库联网更新。需要时，可先设置 `GEO_UPDATE_ENABLED=true` 再运行启动器，或从后台上传本地 MMDB。解压包包含 Pion 网关及两种设备助手。
+Windows 启动器使用本机 TCP 15000 和 UDP 15001。解压包包含 Pion 网关及两种设备助手。
 
 ## 设备与运行依赖
 
@@ -45,7 +45,7 @@ docker compose -p scrcpygate-preview stop
 
 Extract the Windows archive into a new writable directory. Run `start-preview.bat`, open [the local login page](http://127.0.0.1:15000/login) and set the `admin` password on first sign-in. Stop with Ctrl+C. Keep the data directory private and separate from production.
 
-Windows keeps GeoIP downloads off by default. Set `GEO_UPDATE_ENABLED=true` before launching to enable them, or upload a local database. Go connects to an existing ADB server at `localhost:5037` or the TCP endpoint in `ADB_SERVER_SOCKET`. Install Android Platform Tools on PATH or set `ADB_PATH` to start a local daemon automatically. Unix sockets use the CLI fallback. Keep ADB private. The package includes the official and modified scrcpy 5.1 Android servers and the Pion helpers. Go handles login PoW. Notification delivery uses Python with `workers/onepush/requirements.txt`. Connect to an isolated ALAS WebUI using its address and optional password.
+ Go connects to an existing ADB server at `localhost:5037` or the TCP endpoint in `ADB_SERVER_SOCKET`. Install Android Platform Tools on PATH or set `ADB_PATH` to start a local daemon automatically. Unix sockets use the CLI fallback. Keep ADB private. The package includes the official and modified scrcpy 5.1 Android servers and the Pion helpers. Go handles login PoW. Notification delivery uses Python with `workers/onepush/requirements.txt`. Connect to an isolated ALAS WebUI using its address and optional password.
 
 On Linux the default image runs the Go gateway. Use the [Compose guide](../docs/deployment/guide.md#docker-compose) or run `WEB_SCRCPY_PORT=15000 docker compose -p scrcpygate-preview up -d --wait` in a directory containing only `compose.yaml`. Set the `admin` password at [the login page](http://127.0.0.1:15000/login). Run `docker compose -p scrcpygate-preview stop` to stop the preview.
 

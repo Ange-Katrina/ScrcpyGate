@@ -520,7 +520,7 @@
     }
     if (body.enabled === false) {
       confirmAction({title:'关闭登录保护？', message:'将暂停失败计数、人机验证和临时登录限制。',
-        detail:'仍需密码登录，IP 封禁和地域限制继续生效。', accept:'确认关闭'})
+        detail:'仍需密码登录，IP 封禁继续生效。', accept:'确认关闭'})
         .then(function (ok) { if (ok) save(body, '已关闭登录保护'); });
     } else save(body, '已保存并立即生效');
   });

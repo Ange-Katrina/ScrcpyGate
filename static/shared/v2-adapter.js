@@ -255,7 +255,7 @@
     var method = String(opts.method || 'GET').toUpperCase();
     var body = opts.body;
     // Credential forms must never enter optional mirroring diagnostic exports.
-    var privateForm = /^\/api\/(?:auth|account|admin\/(?:users|alas|geo\/(?:credentials|downloads)))(?:\/|\?|$)/.test(path);
+    var privateForm = /^\/api\/(?:auth|account|admin\/(?:users|alas))(?:\/|\?|$)/.test(path);
     var recordConsent = /\/mirror\/record\/(?:start|attach|respond|upload|receive)$/.test(path);
     var recordedBody = privateForm || recordConsent || body === undefined ? null : body;
     return Api.request(path, {
@@ -2407,151 +2407,6 @@
     });
   }
 
-  /* ---- 地域限制（GEO）---- */
-  function geoStatusPayload(payload) {
-    var data = (payload && payload.data && typeof payload.data === 'object') ? payload.data : (payload || {});
-    var database = data.database || {};
-    var policy = data.policy || {};
-    return {
-      ok: true,
-      running: data.running === true,
-      jobState: String(data.job_state || 'idle'),
-      downloadSettings: data.download_settings || { source: 'github', editions: ['GeoLite2-City'], proxy_mode: 'system' },
-      events: Array.isArray(data.events) ? data.events : [],
-      credentialSource: String(data.credential_source || "none"),
-      credentialsManaged: data.credentials_managed === true,
-      credentialsSaved: data.credentials_saved === true,
-      credentialsError: String(data.credentials_error || ""),
-      credentialVerification: String(data.credential_verification || 'unverified'),
-      credentialCheckedTs: Number(data.credential_checked_ts || 0),
-      credentialVerifiedTs: Number(data.credential_verified_ts || 0),
-      accountIdPresent: data.account_id_present === true,
-      enabled: data.enabled !== false,
-      licenseKeyPresent: data.license_key_present === true,
-      downloadBase: String(data.download_base || ''),
-      edition: String(data.edition || ''),
-      intervalHours: Number(data.interval_hours || 0),
-      jitterSeconds: Number(data.jitter_seconds || 0),
-      minManualIntervalSeconds: Number(data.min_manual_interval_seconds || 0),
-      retryAfterSeconds: Number(data.retry_after_seconds || 0),
-      retryIntervalSeconds: Number(data.retry_interval_seconds || 30),
-      maxDownloadsPerDay: Number(data.max_downloads_per_day || 0),
-      downloadsToday: Number(data.downloads_today || 0),
-      attemptsToday: Number(data.attempts_today || 0),
-      canUpdateNow: data.can_update_now === true,
-      blockedReason: String(data.blocked_reason || ''),
-      lastSuccessTs: Number(data.last_success_ts || 0),
-      lastError: String(data.last_error || ''),
-      lastHttpError: data.last_http_error || {},
-      lastErrorTs: Number(data.last_error_ts || 0),
-      nextDueTs: Number(data.next_due_ts || 0),
-      removedOldDatabases: Number(data.removed_old_databases || 0),
-      oldDatabaseMaxAgeDays: Number(data.old_database_max_age_days || 0),
-      databaseAvailable: database.available === true,
-      databaseFile: String(database.file || ''),
-      databaseType: String(database.type || ''),
-      cityAvailable: database.city_available === true,
-      progress: (function (raw) {
-        var source = raw && typeof raw === 'object' ? raw : {};
-        return {
-          stage: String(source.stage || 'idle'),
-          edition: String(source.edition || ''),
-          index: Number(source.index || 0),
-          count: Number(source.count || 0),
-          percent: Math.max(0, Math.min(100, Number(source.percent || 0))),
-          downloadedBytes: Number(source.downloaded_bytes || 0),
-          totalBytes: Number(source.total_bytes || 0)
-        };
-      })(data.progress),
-      databaseEpoch: Number(database.epoch || 0),
-      databaseSizeBytes: Number(database.size_bytes || 0),
-      databases: Array.isArray(data.databases) ? data.databases : [],
-      uploadMaxBytes: Number(data.upload_max_bytes || 268435456),
-      uploadArchiveMaxBytes: Number(data.upload_archive_max_bytes || 134217728),
-      databaseError: String(database.error || ''),
-      mode: String(policy.mode || 'off'),
-      forcedOff: policy.forced_off === true,
-      allowedCountries: Array.isArray(policy.allowed_countries) ? policy.allowed_countries : [],
-      unknownAction: String(policy.unknown_action || 'deny'),
-      allowCidrs: Array.isArray(policy.allow_cidrs) ? policy.allow_cidrs : [],
-      maxAllowedCountries: Number(data.max_allowed_countries || 0),
-      maxAllowCidrs: Number(data.max_allow_cidrs || 0)
-    };
-  }
-
-  function geoSimulation(payload) {
-    var data = (payload && payload.data && typeof payload.data === 'object') ? payload.data : (payload || {});
-    var sim = data.simulation && typeof data.simulation === 'object' ? data.simulation : data;
-    return {
-      ok: true,
-      ip: String(sim.ip || ''),
-      ipClass: String(sim.ip_class || ''),
-      country: String(sim.country || ''),
-      would: String(sim.would || ''),
-      reason: String(sim.reason || ''),
-      mode: String(sim.mode || ''),
-      self: sim.self === true,
-      databaseAvailable: sim.database_available === true,
-      databaseError: String(sim.database_error || '')
-    };
-  }
-
-  function handlerGeoStatus() {
-    return apiGet('/api/admin/geo/status', {}).then(geoStatusPayload);
-  }
-
-  function handlerGeoCheck() {
-    return apiPost('/api/admin/geo/check', {}).then(function (payload) {
-      var data = (payload && payload.data && typeof payload.data === 'object') ? payload.data : (payload || {});
-      return { ok: data.ok !== false, status: geoStatusPayload(data.status || {}) };
-    });
-  }
-
-  function handlerGeoSimulate(opts) {
-    var query = (opts && opts.query) || {};
-    var request = {};
-    ['ip', 'mode', 'countries', 'unknown_action', 'allow_cidrs'].forEach(function (key) {
-      if (query[key] !== undefined && query[key] !== null) request[key] = query[key];
-    });
-    return apiGet('/api/admin/geo/simulate', request).then(geoSimulation);
-  }
-
-  function handlerGeoPreview(opts) {
-    var body = (opts && opts.body) || {};
-    return apiPost('/api/admin/geo/preview', body).then(geoSimulation);
-  }
-
-  /* 地域设置走 /api/admin/settings；被自锁预检拦下（409）时把状态回传给界面，
-     由界面显示警告并要求显式确认后再提交（绝不能默默拦住不说原因）。 */
-  function handlerGeoSettingsUpdate(opts) {
-    var body = (opts && opts.body) || {};
-    var request = {};
-    if (body.geoMode !== undefined) request.geoMode = String(body.geoMode);
-    if (body.geoAllowedCountries !== undefined) request.geoAllowedCountries = String(body.geoAllowedCountries);
-    if (body.geoUnknownAction !== undefined) request.geoUnknownAction = String(body.geoUnknownAction);
-    if (body.geoAllowCidrs !== undefined) request.geoAllowCidrs = String(body.geoAllowCidrs);
-    if (body.geoConfirmSelfLock === true) request.geoConfirmSelfLock = true;
-    if (!Object.keys(request).length) return handlerUnsupported('没有需要保存的地域设置');
-    return apiPut('/api/admin/settings', request).then(function () {
-      // 保存本身已经成功。这里再取一次状态只为刷新界面：如果管理员刚把自己锁在外面，
-      // 这次刷新必然 403——不能因此把「保存成功」报成失败（那会让人以为设置没生效而反复重试）。
-      return handlerGeoStatus().then(function (status) {
-        return { ok: true, status: status };
-      }).catch(function () {
-        return { ok: true, status: null, refreshFailed: true };
-      });
-    }).catch(function (error) {
-      var detail = error && error.detail ? error.detail : {};
-      var status = Number(detail.status || 0);
-      var headers = detail.headers || {};
-      var selfLock = String(headers['x-geo-self-lockout'] || headers['X-Geo-Self-Lockout'] || '') === '1';
-      if (selfLock || (status === 409 && /自锁|self.lock|lockout|自己的来源/i.test((error && error.message) || ""))) {
-        return { ok: false, selfLockBlocked: true, message: (error && error.message) || '' };
-      }
-      throw error;
-    });
-  }
-
   function handlerAccountPassword(opts) {
     var body = (opts && opts.body) || {};
     return apiPut('/api/account/password', {
@@ -2598,21 +2453,6 @@
     'ban.create': handlerBanCreate,
     'ban.lift': handlerBanLift,
     'ban.events': handlerBanEvents,
-    'geo.credentials.save': function (opts) { return apiPut('/api/admin/geo/credentials', (opts && opts.body) || {}); },
-    'geo.credentials.clear': function () { return apiDelete('/api/admin/geo/credentials'); },
-    'geo.schedule.save': function (opts) { return apiPut('/api/admin/geo/schedule', (opts && opts.body) || {}); },
-    'geo.downloads.save': function (opts) { return apiPut('/api/admin/geo/downloads', (opts && opts.body) || {}); },
-    'geo.database.delete': function (opts) { return apiDelete('/api/admin/geo/databases/' + encodeURIComponent((opts && opts.params && opts.params.edition) || '')); },
-    'geo.status': handlerGeoStatus,
-    'geo.check': handlerGeoCheck,
-    'geo.upload': function (opts) {
-      // File bodies bypass mirroring diagnostics; keep shared auth/CSRF/error handling.
-      return Api.request('/api/admin/geo/upload', { method: 'POST', body: opts.file,
-        query: { edition: opts.edition, format: opts.format }, timeout: 660000 });
-    },
-    'geo.simulate': handlerGeoSimulate,
-    'geo.preview': handlerGeoPreview,
-    'geo.settings.update': handlerGeoSettingsUpdate,
     'dashboard.overview': handlerDashboardOverview,
     'devices.list': handlerDevicesList,
     'quality.config': handlerQualityConfig,

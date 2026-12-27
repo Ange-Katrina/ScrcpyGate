@@ -45,7 +45,7 @@ func TestAccessAdministration(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 	result := op("GET", "access/summary?ban_state=active", "", 200)
-	if result["stats"].(M)["denied_ban"] != float64(1) || result["items"].([]any)[0].(M)["geo_lookup_status"] != "private" {
+	if result["stats"].(M)["denied_ban"] != float64(1) {
 		t.Fatal(result)
 	}
 	if stats := result["stats"].(M); stats["sampled"] != false || stats["dropped"] != float64(0) {

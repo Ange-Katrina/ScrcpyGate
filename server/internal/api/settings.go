@@ -5,24 +5,20 @@ import (
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/alas"
 	"maps"
 	"net/http"
-	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-var siteKeys = map[string]string{"systemName": "ui_system_name", "language": "ui_language", "themeMode": "ui_theme_mode", "expiryReminderDays": "expiry_reminder_days", "logRetentionDays": "log_retention_days", "runtimeRetentionDays": "runtime_retention_days", "accessLogEnabled": "access_log_enabled", "accessRetentionDays": "access_retention_days", "geoMode": "geo_mode", "geoAllowedCountries": "geo_allowed_countries", "geoUnknownAction": "geo_unknown_action", "geoAllowCidrs": "geo_allow_cidrs"}
-var siteDefaults = M{"systemName": "ScrcpyGate", "language": "", "themeMode": "system", "expiryReminderDays": 3, "logRetentionDays": 30, "runtimeRetentionDays": 30, "accessLogEnabled": false, "accessRetentionDays": 7, "geoMode": "off", "geoAllowedCountries": "CN", "geoUnknownAction": "deny", "geoAllowCidrs": ""}
+var siteKeys = map[string]string{"systemName": "ui_system_name", "language": "ui_language", "themeMode": "ui_theme_mode", "expiryReminderDays": "expiry_reminder_days", "logRetentionDays": "log_retention_days", "runtimeRetentionDays": "runtime_retention_days", "accessLogEnabled": "access_log_enabled", "accessRetentionDays": "access_retention_days"}
+var siteDefaults = M{"systemName": "ScrcpyGate", "language": "", "themeMode": "system", "expiryReminderDays": 3, "logRetentionDays": 30, "runtimeRetentionDays": 30, "accessLogEnabled": false, "accessRetentionDays": 7}
 
 // siteValues converts stored strings to the types consumed by the administration form.
 func (s *Server) siteValues() M {
 	values := maps.Clone(siteDefaults)
 	for key, name := range siteKeys {
 		fallback := fmt.Sprint(values[key])
-		if strings.HasPrefix(name, "geo_") {
-			fallback = s.cfg.String(strings.ToUpper(name), fallback)
-		}
 		raw := s.db.Setting(name, fallback)
 		switch values[key].(type) {
 		case bool:
@@ -44,39 +40,6 @@ func (s *Server) siteValues() M {
 		values["language"] = "zh-CN"
 	}
 	return values
-}
-
-// geoList normalizes individual exceptions without silently accepting a default route.
-func geoList(raw string, countries bool) (string, bool) {
-	if countries && len(raw) > 600 || len(raw) > 2000 {
-		return "", false
-	}
-	items := []string{}
-	for _, part := range strings.Split(strings.ReplaceAll(raw, "，", ","), ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		if countries {
-			part = strings.ToUpper(part)
-			if len(part) != 2 || part[0] < 'A' || part[0] > 'Z' || part[1] < 'A' || part[1] > 'Z' {
-				return "", false
-			}
-		} else {
-			if ip, e := netip.ParseAddr(part); e == nil && ip.Zone() == "" {
-				part = netip.PrefixFrom(ip, ip.BitLen()).String()
-			}
-			net, e := netip.ParsePrefix(part)
-			if e != nil || net.Bits() == 0 {
-				return "", false
-			}
-			part = net.Masked().String()
-		}
-		if !slices.Contains(items, part) {
-			items = append(items, part)
-		}
-	}
-	return strings.Join(items, ","), len(items) <= 250 && (countries || len(items) <= 64)
 }
 
 // siteUpdates admits only the documented UI keys. Secrets are not part of this contract.
@@ -109,12 +72,6 @@ func siteUpdates(input M) (map[string]string, bool) {
 			valid = e == nil
 		case "logRetentionDays", "runtimeRetentionDays", "accessRetentionDays":
 			valid = slices.Contains([]string{"0", "1", "3", "7", "15", "30"}, raw)
-		case "geoMode":
-			valid = raw == "off" || raw == "observe" || raw == "enforce"
-		case "geoUnknownAction":
-			valid = raw == "allow" || raw == "deny"
-		case "geoAllowedCountries", "geoAllowCidrs":
-			raw, valid = geoList(raw, key == "geoAllowedCountries")
 		}
 		if !valid {
 			return nil, false
@@ -338,9 +295,6 @@ func (s *Server) siteSettings(w http.ResponseWriter, r *http.Request) {
 					fail(w, 400, "invalid configuration")
 					return
 				}
-			}
-			if !s.geoSafe(w, u.ip, changes, p["geoConfirmSelfLock"] == true) {
-				return
 			}
 			if e := s.db.Save(changes); e != nil {
 				fail(w, 503, "settings unavailable")
