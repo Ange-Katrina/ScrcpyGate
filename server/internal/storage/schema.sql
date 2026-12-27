@@ -1,5 +1,10 @@
 -- ScrcpyGate schema v3, exported from a fresh 2f9cbad database without account data.
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS codec_cache (
+    id TEXT PRIMARY KEY,
+    expires INTEGER NOT NULL,
+    report TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS control_locks (
             device_id TEXT PRIMARY KEY,
             username TEXT NOT NULL,
