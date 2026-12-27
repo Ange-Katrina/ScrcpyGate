@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -27,7 +28,7 @@ func TestNativeSetup(t *testing.T) {
 		{"GET", "", "", 200, `"password_set":false`},
 		{"POST", "/check", fmt.Sprintf(`{"base_url":%q}`, up.URL), 200, "password_required"},
 		{"PUT", "", fmt.Sprintf(`{"enabled":true,"base_url":%q,"password":"wrong"}`, up.URL), 400, ""},
-		{"PUT", "", fmt.Sprintf(`{"enabled":true,"base_url":%q,"password":"private 中文","current_config":"Demo"}`, up.URL), 200, `"password_set":true`},
+		{"PUT", "", fmt.Sprintf(`{"enabled":true,"base_url":%q,"password":"private 中文"}`, up.URL), 200, `"password_set":true`},
 		{"GET", "/configs", "", 200, `"remote_configs":["Demo"]`},
 		{"POST", "/check", fmt.Sprintf(`{"base_url":%q}`, other.URL), 200, "password_required"},
 		{"PUT", "", fmt.Sprintf(`{"base_url":%q}`, other.URL), 400, ""},
@@ -41,6 +42,15 @@ func TestNativeSetup(t *testing.T) {
 		}
 		if strings.Contains(db.Setting("alas_password", ""), "private") {
 			t.Fatal("password stored in plaintext")
+		}
+	}
+	for suffix, want := range map[string]string{"": "Demo", "?config=missing": "missing"} {
+		w := call(s, "GET", "/api/admin/alas"+suffix, "", admin, csrf)
+		var result struct {
+			Status struct{ Config, Status string }
+		}
+		if json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Status.Config != want || (result.Status.Status == "idle") != (want == "Demo") {
+			t.Fatal("invalid overview selection", w.Body)
 		}
 	}
 	for _, path := range []string{"/alas/embed/", "/alas/embed/proxy/", "/alas/gateway", "/api/admin/alas/runtime-package", "/api/admin/alas/features"} {

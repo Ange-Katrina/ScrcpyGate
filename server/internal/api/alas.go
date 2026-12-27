@@ -296,6 +296,10 @@ func (s *Server) alasSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	names, _ := v.activeClient().Discover(r.Context())
+	// Only the overview can choose a displayed instance when the default is absent.
+	if !r.URL.Query().Has("config") && len(names) > 0 && !slices.Contains(names, n) {
+		n = names[0]
+	}
 	status := v.alasStatus(r.Context(), n)
 	status["configs"] = names
 	status["remote_configs"] = names

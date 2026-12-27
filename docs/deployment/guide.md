@@ -83,6 +83,8 @@ The full stack already connects to ALAS. The standalone gateway starts with ALAS
 4. Check the config directory. Admins can match devices by ADB address. Automatic binding requires a unique host and port. Assign loopback, USB or ambiguous devices manually.
 5. In **Users & ownership → Add binding**, select a user, device and config. Confirm view access and grant run or edit access as needed. Admins can inspect unassigned configs in the directory.
 
+![Connection settings showing the internal WebUI address](../assets/screenshots/en-US-alas.png)
+
 ### Settings and logs
 
 Open **Settings and logs** in the workbench or config directory and choose a task. Stop it before editing. Save one field at a time. The gateway verifies each save in a fresh session. After a conflict or disconnect, refresh before retrying. Logs reconnect automatically. Regular users see assigned configs only. Instance settings require an administrator. Grant access only to trusted users as logs can include device addresses.

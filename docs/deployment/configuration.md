@@ -61,6 +61,7 @@ On upgrade, existing unattended stream delays are converted from minutes to seco
 The account expiry policy defaults to off. When enabled, an expired or disabled account's running ALAS config is
 stopped automatically only if no other active account is assigned and allowed to run it. A regular co-runner also
 needs view access to the enabled bound device. The guard does not stop anything if it cannot check the permissions.
+
 Automatic restart checks default to off. Set `ALAS_HEALTH_CHECK_ENABLED=true` only to let the gateway restart stopped or failed configurations. Each user can opt into the separate exit check.
 
 Access revocation, control lock cleanup and the expiry audit do not wait for ALAS. Automatic

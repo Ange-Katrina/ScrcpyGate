@@ -318,7 +318,7 @@
         return { title: dashLocal('设备离线', 'Device offline'), detail: target || '—' };
       }
       if (kind === 'alas_error') {
-        return { title: dashLocal('ALAS 异常', 'ALAS issue'), detail: dashLocal('连接不可用或未配置 Token', 'Unreachable or token missing') };
+        return { title: dashLocal('ALAS 异常', 'ALAS issue'), detail: dashLocal('请检查 WebUI 地址和密码', 'Check the WebUI address and password') };
       }
       return { title: dashLocal('需要处理', 'Needs attention'), detail: target || '—' };
     }
