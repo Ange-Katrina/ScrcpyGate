@@ -57,6 +57,7 @@ class ComposeTests(unittest.TestCase):
         self.assertNotIn("build", gateway)
         self.assertEqual(gateway["ports"][0]["published"], "15400")
         self.assertEqual(alas["environment"]["PYTHONPATH"], "/link/overlay")
+        self.assertIn(alas["healthcheck"]["start_period"], {"30m", "30m0s"})
         self.assertFalse(any(v["type"] == "bind" for svc in services.values() for v in svc["volumes"]))
         self.assertEqual(gateway["environment"]["PUBLIC_BASE_URL"], url)
         self.assertEqual(gateway["environment"]["SCRCPYGATE_BUNDLE_CONFIG"], "/app/link/config.json")

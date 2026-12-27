@@ -36,7 +36,7 @@ docker compose exec -e SCRCPYGATE_SHOW_GENERATED_PASSWORD=true scrcpygate /app/b
 
 - 使用支持 BinderFS 和 PSI 的 Linux x86_64 主机。只有 ReDroid 使用 `privileged`。先确认主机允许特权 Android 容器，避免让多个实例争用同一组旧式 Binder 设备。
 - ScrcpyGate 首次创建管理员时生成内部令牌，保存加密凭据，将连接地址设为 `http://alas:22267`。网关把镜像中的配套模块写入 `link` 卷，ALAS 以只读方式加载模块和令牌。已有管理员的网关不会重复创建绑定或覆盖设置。
-- [NEANC 的 ALAS Docker 环境](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker) 使用 `ghcr.io/neanc/alas-pixi-alpine:latest`。空卷会克隆 [AzurLaneAutoScript](https://github.com/LmeSzinc/AzurLaneAutoScript)，从模板生成 `config/alas.json`，设备为 `redroid:5555`。首次启动需能访问镜像仓库及 GitHub。以后使用卷内源码和配置。
+- [NEANC 的 ALAS Docker 环境](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker) 使用 `ghcr.io/neanc/alas-pixi-alpine:latest`。空卷会克隆 [AzurLaneAutoScript](https://github.com/LmeSzinc/AzurLaneAutoScript)，从模板生成 `config/alas.json`，设备为 `redroid:5555`。首次启动需能访问镜像仓库及 GitHub。ALAS 首次下载预留 30 分钟，接口就绪后即可使用。以后使用卷内源码和配置。
 - 三项服务健康后，在工作台打开 ReDroid 即可投屏。新安装只启动 ALAS 界面和配套接口。请自行安装游戏、登录及选择要运行的任务。
 
 ## 连接设备

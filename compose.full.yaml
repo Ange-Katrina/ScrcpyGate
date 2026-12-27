@@ -48,7 +48,8 @@ services:
       test: ["CMD-SHELL", "test $$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:22267/api/gyre/health) = 401"]
       interval: 10s
       timeout: 5s
-      start_period: 5m
+      # A cold volume must finish the GitHub clone before the API can respond.
+      start_period: 30m
 
   redroid:
     image: redroid/redroid:12.0.0-latest
