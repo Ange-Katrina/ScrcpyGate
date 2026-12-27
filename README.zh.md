@@ -100,3 +100,7 @@ flowchart LR
 遇到问题可在 [Issues](https://github.com/Ange-Katrina/ScrcpyGate/issues) 搜索或提交复现步骤。请先隐去设备地址、账号和密钥。安全漏洞请按[安全政策](SECURITY.md)私下报告。
 
 感谢 [scrcpy](https://github.com/Genymobile/scrcpy)、[FastAPI](https://github.com/fastapi/fastapi) 和 [Lucide](https://lucide.dev/) 等开源项目。ScrcpyGate 采用 [Apache 2.0 许可证](LICENSE)，随附组件详见[第三方声明](THIRD_PARTY.md)。
+
+## 贡献者
+
+- [NEANC](https://github.com/Ange-Katrina/ScrcpyGate/pulls?q=is%3Apr+state%3Aopen+author%3ANEANC) — Go 后端迁移（[PR #44](https://github.com/Ange-Katrina/ScrcpyGate/pull/44)）。
