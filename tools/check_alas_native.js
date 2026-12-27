@@ -64,3 +64,27 @@ test('only administrators get a link to the native ALAS WebUI', () => {
   }
   assert.match(read('static/shared/mirror-page.js'), /'ap-webui'\).hidden\s*=\s*!mirrorIsAdmin\(\)/);
 });
+
+// The management payload already includes the public device grants for the editor.
+test('one ALAS request covers assigned and unassigned configurations', async () => {
+  const requests = [];
+  const ctx = {
+    state:{}, userStatusOf:()=>'active', dateStr:String, fmtTs:String, deviceConnection:d=>({online:d.adb_state==='device'}),
+    dashboardAlasEntry:s=>({code:s.status}), settingBoolean:Boolean,
+    apiRequest: async path => {
+      requests.push(path);
+      return {settings:{enabled:true}, users:[{username:'guest',device_ids:['A']}], devices:[{device_id:'A',adb_state:'device'}],
+        assignments:[{username:'guest',config_name:'Demo',device_id:'A',can_run:true}],
+        status:{config_statuses:[{config:'Other',status:'idle'}],remote_configs:['Other','Demo']}};
+    }
+  };
+  const src = read('static/shared/v2-adapter.js');
+  vm.runInNewContext(src.slice(src.indexOf('function alasConnState('),src.indexOf('/* ---------------- 投屏视频管道')), ctx);
+  const result = await ctx.adaptAlasOverview({refresh:true});
+  assert.deepEqual(requests,['/api/admin/alas']);
+  assert.deepEqual(result.users[0].deviceIds,['A']);
+  assert.equal(result.devices[0].online,true);
+  assert.equal(result.configs.length,2);
+  assert.equal(result.configs[1].state,'idle');
+  assert.equal(result.relations[0].run,true);
+});

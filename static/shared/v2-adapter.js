@@ -1472,155 +1472,41 @@
     return 'unchecked';
   }
 
-  function adaptAlasOverview(opts) {
-    opts = opts || {};
-    return Promise.all([
-      apiGet('/api/admin/alas/permissions'),
-      apiRequest('/api/admin/alas', { query: opts.refresh ? { refresh: '1' } : {}, force: !!opts.refresh }),
-      apiGet('/api/admin/permissions')
-    ]).then(function (results) {
-      var perm = results[0];
-      var admin = results[1] || {};
-      var devicePermissions = (results[2] && results[2].permissions) || [];
-      var settings = admin.settings || {};
-      var status = admin.status || {};
-      var assignments = perm.assignments || admin.assignments || [];
-      var users = (perm.users || []).map(function (u) {
-        var deviceIds = u.role === 'admin' ? null : devicePermissions.filter(function (row) {
-          return row.username === u.username && row.can_view;
-        }).map(function (row) {
-          return String(row.public_device_id || row.device_id || '');
-        }).filter(Boolean);
-        return {
-          id: u.username,
-          userId: u.username,
-          username: u.username,
-          name: u.username,
-          displayName: u.username,
-          role: u.role,
-          // 与用户页共用同一套判定：到期账户的 is_active 也是 false，
-          // 只看 is_active 会把「已到期」显示成「已停用」。
-          status: userStatusOf(u),
-          expiry: dateStr(u.expires_at),
-          expiresAt: dateStr(u.expires_at),
-          expirationState: u.expiration_state || 'permanent',
-          remainingSeconds: u.remaining_seconds == null ? null : Number(u.remaining_seconds),
-          deviceIds: deviceIds
-        };
-      });
-      var byPublicId = new Map(((results[2] && results[2].devices) || []).map(function (d) {
-        return [String(d.public_id || d.device_id || d.id), d];
-      }));
-      var devices = (perm.devices || []).map(function (d) {
-        var current = byPublicId.get(String(d.device_id)) || d;
-        return { id: d.device_id, deviceId: d.device_id, name: d.name, ...deviceConnection(current) };
-      });
-      var remoteConfigs = status.remote_configs || [];
-      var connection = status.connection_state || (Array.isArray(status.remote_configs) ? 'connected' : alasConnState(status.status));
-      // 逐配置状态:每行显示各自状态,而不是共享同一个总体状态。
-      var statusByConfig = Object.create(null);
-      (status.config_statuses || []).forEach(function (s) {
-        if (s && s.config) statusByConfig[s.config] = s;
-      });
-      function configStatusOf(name) {
-        var own = statusByConfig[name];
-        if (!own && status.config === name) own = status;
-        if (!own) return { status: 'unknown', task: '', error: '' };
-        return { status: dashboardAlasEntry(own, null, null).code, task: own.task || '', error: own.error || '' };
-      }
-      var configSeen = Object.create(null);
-      var configs = [];
-      assignments.forEach(function (a) {
-        if (configSeen[a.config_name]) return;
-        configSeen[a.config_name] = true;
-        var own = configStatusOf(a.config_name);
-        configs.push({
-          id: a.config_name,
-          configId: a.config_name,
-          name: a.config_name,
-          displayName: a.config_name,
-          task: own.task || '自动化任务',
-          available: remoteConfigs.indexOf(a.config_name) >= 0,
-          device: a.device_id || '',
-          deviceId: a.device_id || '',
-          bound: true,
-          status: own.status,
-          stopReason: own.error,
-        });
-      });
-      // 目录始终并入 ALAS 配置:未建立关联的显示"未分配",
-      // 管理员面板的自动授权清单也因此始终覆盖全部 ALAS 配置。
-      remoteConfigs.forEach(function (name) {
-        if (configSeen[name]) return;
-        configSeen[name] = true;
-        var own = configStatusOf(name);
-        configs.push({
-          id: name,
-          configId: name,
-          name: name,
-          displayName: name,
-          task: own.task || '自动化任务',
-          available: true,
-          bound: false,
-          device: '',
-          deviceId: '',
-          status: own.status,
-          stopReason: own.error,
-        });
-      });
-      var relations = [];
-      state.alasRelationsMap = {};
-      assignments.forEach(function (a) {
-        var rid = a.username + ':' + a.config_name;
-        state.alasRelationsMap[rid] = { username: a.username, configName: a.config_name, deviceId: a.device_id || '' };
-        relations.push({
-          id: rid,
-          relationId: rid,
-          userId: a.username,
-          user_id: a.username,
-          cfgId: a.config_name,
-          configId: a.config_name,
-          device: a.device_id || '',
-          deviceId: a.device_id || '',
-          def: !!a.is_default,
-          default: !!a.is_default,
-          isDefault: !!a.is_default,
-          run: a.can_run === true,
-          canRun: a.can_run === true,
-          edit: !!a.can_edit,
-          canEdit: !!a.can_edit,
-          updatedAt: fmtTs(a.updated_at),
-          updated_at: fmtTs(a.updated_at)
-        });
-      });
-      var statusLabel = status.status || '—';
-      var summary = '服务' + (settings.enabled ? '已启用' : '未启用') + ' · 绑定 ' + configs.length + ' 个配置';
-      return {
-        ok: true,
-        users: users,
-        devices: devices,
-        configs: configs,
-        relations: relations,
-        assignments: relations,
-         serviceEnabled: settings.enabled === true,
-         enabled: settings.enabled === true,
-         workbenchAlasVisible: settingBoolean(
-           settings.workbench_alas_visible !== undefined
-             ? settings.workbench_alas_visible
-             : settings.workbenchAlasVisible,
-           true
-         ),
-         baseUrl: settings.base_url || '',
-         connection: { state: connection, status: status.status },
-         passwordSet: settings.password_set === true,
-         passwordKey: settings.password_key,
-        lastCheckText: status.checked_at ? fmtTs(status.checked_at) : '—',
-        syncedAt: status.checked_at ? fmtTs(status.checked_at) : '—',
-        statusLabel: statusLabel,
-        status: statusLabel,
-        summary: summary
-      };
+  // One admin snapshot has all grants, devices and the running state of each instance.
+  async function adaptAlasOverview(opts) {
+    const refresh = !!opts?.refresh;
+    const data = await apiRequest('/api/admin/alas', { query: refresh ? {refresh:'1'} : {}, force:refresh });
+    const {settings, status, assignments} = data;
+    const users = data.users.map(u => ({
+      id:u.username, name:u.username, role:u.role, status:userStatusOf(u), expiry:dateStr(u.expires_at),
+      deviceIds:u.role === 'admin' ? null : (u.device_ids || [])
+    }));
+    const devices = data.devices.map(d => ({id:d.device_id, name:d.name, ...deviceConnection(d)}));
+    const remote = new Set(status.remote_configs || []);
+    const statuses = new Map((status.config_statuses || []).map(item => [item.config, item]));
+    const bound = new Map();
+    state.alasRelationsMap = Object.create(null);
+    const relations = assignments.map(a => {
+      const id = a.username + ':' + a.config_name;
+      const device = a.device_id || '';
+      if (!bound.has(a.config_name)) bound.set(a.config_name, device);
+      state.alasRelationsMap[id] = {username:a.username, configName:a.config_name, deviceId:device};
+      return { id, userId:a.username, cfgId:a.config_name, device, def:!!a.is_default,
+        run:a.can_run === true, edit:!!a.can_edit, updatedAt:fmtTs(a.updated_at) };
     });
+    const configs = Array.from(new Set([...bound.keys(), ...remote]), name => {
+      const own = statuses.get(name) || (status.config === name ? status : null);
+      return { id:name, name, device:bound.get(name) || '', bound:bound.has(name), available:remote.has(name),
+        state:own ? dashboardAlasEntry(own, null, null).code : 'unknown', task:own?.task || '自动化任务',
+        stopReason:own?.error || null };
+    });
+    return {
+      users, devices, configs, relations, serviceEnabled:settings.enabled,
+      workbenchAlasVisible:settings.workbench_alas_visible, baseUrl:settings.base_url,
+      connection:{state:status.connection_state || alasConnState(status.status)},
+      passwordSet:settings.password_set, passwordKey:settings.password_key,
+      syncedAt:status.checked_at ? fmtTs(status.checked_at) : '—'
+    };
   }
 
   /* ---------------- 投屏视频管道(Raw v2 / JMuxer) ---------------- */

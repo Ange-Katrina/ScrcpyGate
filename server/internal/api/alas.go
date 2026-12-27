@@ -287,6 +287,31 @@ func (v alasSettingsSnapshot) statusAfterDiscovery(ctx context.Context, n string
 	return out
 }
 
+// alasEditorData loads only assigned devices, avoiding a users × devices permissions grid.
+func (s *Server) alasEditorData() (M, error) {
+	data, err := s.permissionData()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query("SELECT username, device_id FROM user_devices WHERE can_view=1 ORDER BY username,device_id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	visible := map[string][]string{}
+	for rows.Next() {
+		var name, id string
+		if err := rows.Scan(&name, &id); err != nil {
+			return nil, err
+		}
+		visible[name] = append(visible[name], s.db.PublicID(id))
+	}
+	for _, u := range data["users"].([]M) {
+		u["device_ids"] = visible[u["username"].(string)]
+	}
+	return data, rows.Err()
+}
+
 // alasSettings exposes the administrator's selected configuration and connection status.
 func (s *Server) alasSettings(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "PUT" && !s.updateAlas(w, r) {
@@ -326,7 +351,7 @@ func (s *Server) alasSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "ALAS unavailable")
 		return
 	}
-	users, err := s.adminUsers()
+	data, err := s.alasEditorData()
 	if err != nil {
 		fail(w, 503, "accounts unavailable")
 		return
@@ -341,5 +366,8 @@ func (s *Server) alasSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	settings := v.public()
 	settings["password_key"] = s.db.CurrentKeyStatus()
-	reply(w, 200, M{"ok": true, "settings": settings, "status": status, "bound_configs": bound, "assignments": all, "bindings": primaryBindings(users, all)})
+	data["ok"], data["settings"], data["status"] = true, settings, status
+	data["bound_configs"], data["assignments"] = bound, all
+	data["bindings"] = primaryBindings(data["users"].([]M), all)
+	reply(w, 200, data)
 }

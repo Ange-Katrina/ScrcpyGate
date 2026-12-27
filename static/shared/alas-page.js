@@ -54,16 +54,6 @@
       function devById(id) { for (var i = 0; i < DEVICES.length; i++) { if (DEVICES[i].id === id) return DEVICES[i]; } return null; }
       function cfgRels(cfgId) { return RELS.filter(function (r) { return r.cfgId === cfgId; }); }
       function userRels(userId) { return RELS.filter(function (r) { return r.userId === userId; }); }
-      function resourceStatus(value) {
-        if (value && typeof value === 'object') {
-          if (typeof value.online === 'boolean') return value.online ? 'online' : 'offline';
-          value = value.status || value.state || value.health;
-        }
-        var state = String(value == null ? '' : value).trim().toLowerCase();
-        if (['online', 'healthy', 'connected', 'running', 'ready', 'ok'].indexOf(state) >= 0) return 'online';
-        if (['offline', 'unreachable', 'disconnected', 'error', 'disabled', 'failed'].indexOf(state) >= 0) return 'offline';
-        return 'unknown';
-      }
       function userInit(u) { return esc(u.name.substring(0, 1).toUpperCase()); }
       function tr(s) { return window.ScrcpyGateI18n ? window.ScrcpyGateI18n.t(String(s == null ? '' : s)) : String(s == null ? '' : s); }
       function statusText(value, fallbackZh, fallbackEn) {
@@ -171,7 +161,6 @@
          if (detail && typeof detail === 'object' && detail.code === 'alas_binding_move_confirm') return detail;
          return null;
        }
-       function apiList(payload) { return window.ScrcpyGateApi ? window.ScrcpyGateApi.list(payload) : []; }
        function unwrapData(payload) {
          if (!payload || typeof payload !== 'object') { return {}; }
          return payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data) ? payload.data : payload;
@@ -182,46 +171,24 @@
          return true;
        }
 
-       function normalizeAlasUser(u) {
-         u = u || {};
-         return { id: String(u.id || u.userId || u.username || ''), name: String(u.name || u.displayName || u.username || u.email || u.id || '未命名用户'), role: String(u.role || 'user'), status: String(u.status || (u.disabled ? 'disabled' : 'active')), expiry: u.expiry || u.expiresAt || '', deviceIds: u.deviceIds === null ? null : (Array.isArray(u.deviceIds) ? u.deviceIds.map(String) : []) };
-       }
-       function normalizeAlasDevice(d) {
-         d = d || {};
-         var status = resourceStatus(d);
-         return { id: String(d.id || d.deviceId || d.serial || ''), name: String(d.name || d.displayName || d.model || d.serial || d.id || '未命名设备'), model: String(d.model || d.product || '—'), connectionLabel: d.connectionLabel, status: status, online: status === 'online' ? true : (status === 'offline' ? false : null) };
-       }
-       function normalizeAlasConfig(c) {
-         c = c || {};
-         return { id: String(c.id || c.configId || c.name || ''), name: String(c.name || c.displayName || c.id || '未命名配置'), task: String(c.task || c.taskName || '—'), available: c.available !== false, device: c.device || c.deviceId || null, bound: c.bound !== false, state: String(c.status || 'unknown').trim().toLowerCase(), stopReason: c.stopReason || null, updatedAt: c.updatedAt || c.updated_at || '—' };
-       }
-       function normalizeAlasRel(r) {
-         r = r || {};
-         return { id: String(r.id || r.relationId || ''), userId: String(r.userId || r.user_id || ''), cfgId: String(r.cfgId || r.configId || r.config_id || ''), device: r.device || r.deviceId || null, def: !!(r.def || r.default || r.isDefault), run: r.run !== false && r.canRun !== false, edit: !!(r.edit || r.canEdit), updatedAt: r.updatedAt || r.updated_at || '—' };
-       }
-       function applyOverview(payload) {
-         var d = unwrapData(payload);
-         var users = d.users || d.accounts || apiList(d.userList);
-         var devices = d.devices || apiList(d.deviceList);
-         var configs = d.configs || d.configurations || apiList(d.configList);
-         var relations = d.relations || d.rels || d.assignments || apiList(d.relationList);
-         USERS = (Array.isArray(users) ? users : []).map(normalizeAlasUser).filter(function (u) { return u.id; });
-         DEVICES = (Array.isArray(devices) ? devices : []).map(normalizeAlasDevice).filter(function (x) { return x.id; });
-         CONFIGS = (Array.isArray(configs) ? configs : []).map(normalizeAlasConfig).filter(function (c) { return c.id; });
-         RELS = (Array.isArray(relations) ? relations : []).map(normalizeAlasRel).filter(function (r) { return r.id && r.userId && r.cfgId; });
-         var serviceValue = d.serviceEnabled !== undefined ? d.serviceEnabled : d.enabled;
-         serviceKnown = typeof serviceValue === 'boolean';
-         serviceEnabled = serviceKnown && serviceValue;
+       // The ALAS adapter supplies the final editor model.
+       function applyOverview(d) {
+         USERS = d.users;
+         DEVICES = d.devices;
+         CONFIGS = d.configs;
+         RELS = d.relations;
+         serviceKnown = typeof d.serviceEnabled === 'boolean';
+         serviceEnabled = serviceKnown && d.serviceEnabled;
          connState = d.connection.state;
          passwordSet = d.passwordSet;
-          workbenchAlasVisible = d.workbenchAlasVisible !== false && d.workbench_alas_visible !== false;
+         workbenchAlasVisible = d.workbenchAlasVisible !== false;
          $('alasClearRow').hidden = !passwordSet;
          $('alasKeyWarning').hidden = !d.passwordKey || d.passwordKey.valid !== false;
-         lastCheckText = d.lastCheckAt || d.lastCheckText || '—';
-         syncTimeText = d.syncedAt || d.syncTime || '—';
+         lastCheckText = d.syncedAt;
+         syncTimeText = d.syncedAt;
           $('alasServiceEnabled').checked = serviceEnabled;
           $('alasWorkbenchVisible').checked = workbenchAlasVisible;
-         $('alasBaseUrl').value = d.baseUrl || d.baseURL || '';
+         $('alasBaseUrl').value = d.baseUrl || '';
          dataState = 'ready';
          syncState = CONFIGS.length ? 'ready' : 'empty';
          if (selectedUserId && !userById(selectedUserId)) { selectedUserId = null; }

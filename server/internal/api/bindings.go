@@ -250,7 +250,7 @@ func (s *Server) permissionData() (M, error) {
 			return nil, e
 		}
 		public := s.db.PublicID(id)
-		devices = append(devices, M{"device_id": public, "public_id": public, "name": notification.Label(name, address, id), "enabled": enabled})
+		devices = append(devices, M{"device_id": public, "public_id": public, "name": notification.Label(name, address, id), "enabled": enabled, "adb_state": s.devices.Status(id).State})
 	}
 	return M{"users": users, "devices": devices}, rows.Err()
 }
