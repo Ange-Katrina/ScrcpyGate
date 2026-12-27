@@ -17,7 +17,7 @@ Download just one file from [Quick start](../../README.md#quick-start). Both use
 | Goal | Start | First setup |
 | --- | --- | --- |
 | Use a phone or emulator you already have | `docker compose up -d --wait` | Add the device and optionally enable ALAS |
-| Include an emulator and ALAS | `docker compose -f compose.full.yaml up -d --wait` | Automatically bind `admin → ReDroid → alas` |
+| Include an emulator and ALAS | `docker compose -f compose.full.yaml up -d --wait` | Automatically bind `admin → ReDroid 01 → alas` |
 
 Choose one command. The projects are `scrcpygate` and `scrcpygate-full`. Each runs independently. The commands below and the admin recovery prompts assume the standalone gateway. For the full project, add `-f compose.full.yaml` after `docker compose` in every command, including password reset, logging and shutdown.
 
@@ -38,10 +38,10 @@ unset password
 
 ### First boot of the full project
 
-- Use an x86_64 Linux host with BinderFS and PSI. Only ReDroid runs with `privileged` access. Check that the host permits privileged Android containers. Multiple instances cannot share one legacy set of Binder devices.
-- When creating the first admin, the gateway binds ReDroid and the default `alas` profile to `admin`. It connects to `http://alas:22267` on the private network. Existing accounts keep their settings and bindings. The default ALAS service has no password or published port. Only attach trusted services to its network.
+- Use an x86_64 Linux host with BinderFS and PSI. Only ReDroid runs with `privileged` access. Check that the host permits privileged Android containers. Multiple instances cannot share one legacy set of Binder devices. If Android reports that it cannot open the Binder driver, check access to the Binder devices inside ReDroid or switch to a BinderFS host.
+- When creating the first admin, the gateway binds `ReDroid 01` and the default `alas` profile to `admin`. It connects to `http://alas:22267` on the private network. Existing accounts keep their settings and bindings. The default ALAS service has no password or published port. Only attach trusted services to its network.
 - `ghcr.io/neanc/scrcpygate:alas` packages [AzurLaneAutoScript](https://github.com/LmeSzinc/AzurLaneAutoScript) with [NEANC’s Pixi environment](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker). After pulling the images the stack can start offline. An empty `alas` volume gets `config/alas.json` targeting `redroid:5555`. New installations disable the built-in updater.
-- Open ReDroid in the workbench after all three services are healthy. ALAS starts idle. Install the game, sign in and choose the tasks yourself.
+- Open `ReDroid 01` in the workbench after all three services are healthy. ALAS starts idle. Install the game, sign in and choose the tasks yourself.
 
 ## Connect a device
 

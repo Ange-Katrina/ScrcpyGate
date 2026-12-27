@@ -48,7 +48,7 @@ curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/master/compose.full
 docker compose -f compose.full.yaml up -d --wait
 ```
 
-创建首个管理员时，网关通过内部网络连接 ALAS，将 `ReDroid` 和默认配置 `alas` 绑定到 `admin`。不会安装游戏或启动游戏任务。两套部署使用独立数据卷，默认占用相同的本机端口。
+创建首个管理员时，网关通过内部网络连接 ALAS，将 `ReDroid 01` 和默认配置 `alas` 绑定到 `admin`。不会安装游戏或启动游戏任务。两套部署使用独立数据卷，默认占用相同的本机端口。
 
 ### 登录和对外访问
 

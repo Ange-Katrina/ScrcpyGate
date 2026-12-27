@@ -48,7 +48,7 @@ curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/master/compose.full
 docker compose -f compose.full.yaml up -d --wait
 ```
 
-When you create the first administrator, the gateway connects to ALAS on the private network and binds the `ReDroid` device and default `alas` profile to `admin`. No game is installed or started. The two projects use separate data volumes and the same default host port.
+When you create the first administrator, the gateway connects to ALAS on the private network and binds the `ReDroid 01` device and default `alas` profile to `admin`. No game is installed or started. The two projects use separate data volumes and the same default host port.
 
 ### Sign in and share access
 

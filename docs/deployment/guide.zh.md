@@ -17,7 +17,7 @@ ssh -N -L 5000:127.0.0.1:5000 user@server
 | 目标 | 启动命令 | 首次配置 |
 | --- | --- | --- |
 | 已有手机或模拟器 | `docker compose up -d --wait` | 添加设备，需要时启用 ALAS |
-| 同时创建模拟器和 ALAS | `docker compose -f compose.full.yaml up -d --wait` | 自动建立 `admin → ReDroid → alas` 关联 |
+| 同时创建模拟器和 ALAS | `docker compose -f compose.full.yaml up -d --wait` | 自动建立 `admin → ReDroid 01 → alas` 关联 |
 
 只执行一行。独立版使用项目 `scrcpygate`，整套版使用 `scrcpygate-full`，文件不能叠加。下文命令和后台解封提示以独立版为例，整套版在 `docker compose` 后始终加 `-f compose.full.yaml`，包括重置密码、查看日志和备份前停服。
 
@@ -38,10 +38,10 @@ unset password
 
 ### 整套版的首次启动
 
-- 使用支持 BinderFS 和 PSI 的 Linux x86_64 主机。只有 ReDroid 使用 `privileged`。先确认主机允许特权 Android 容器，避免让多个实例争用同一组旧式 Binder 设备。
-- 首次创建管理员时，网关将 ReDroid 和默认配置 `alas` 绑定到 `admin`，通过内部网络访问 `http://alas:22267`。已有管理员时保留设置与绑定。ALAS 默认不设密码，也不向宿主机发布端口。仅允许可信服务加入该网络。
+- 使用支持 BinderFS 和 PSI 的 Linux x86_64 主机。只有 ReDroid 使用 `privileged`。先确认主机允许特权 Android 容器，避免让多个实例争用同一组旧式 Binder 设备。若 Android 报错无法打开 Binder 驱动，检查 ReDroid 容器内的 Binder 设备权限，或使用支持 BinderFS 的主机。
+- 首次创建管理员时，网关将 `ReDroid 01` 和默认配置 `alas` 绑定到 `admin`，通过内部网络访问 `http://alas:22267`。已有管理员时保留设置与绑定。ALAS 默认不设密码，也不向宿主机发布端口。仅允许可信服务加入该网络。
 - `ghcr.io/neanc/scrcpygate:alas` 已包含 [AzurLaneAutoScript](https://github.com/LmeSzinc/AzurLaneAutoScript) 和 [NEANC 的 Pixi 环境](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker)。镜像拉取完成后可离线启动。空的 `alas` 卷会生成 `config/alas.json`，设备为 `redroid:5555`。新安装默认关闭 ALAS 内置更新。
-- 三项服务健康后，在工作台打开 ReDroid 即可投屏。ALAS 默认空闲。请自行安装游戏、登录并选择要运行的任务。
+- 三项服务健康后，在工作台打开 `ReDroid 01` 即可投屏。ALAS 默认空闲。请自行安装游戏、登录并选择要运行的任务。
 
 ## 连接设备
 
