@@ -3,7 +3,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const src = fs.readFileSync(process.env.SG_DIAGNOSTIC_ADAPTER || require.resolve('../static/shared/v2-adapter.js'), 'utf8');
+const src = fs.readFileSync(require.resolve('../static/shared/mirror-transport.js'), 'utf8') +
+  fs.readFileSync(process.env.SG_DIAGNOSTIC_ADAPTER || require.resolve('../static/shared/v2-adapter.js'), 'utf8');
 const origin = 1700000000000;
 const noop = () => {};
 

@@ -23,6 +23,7 @@ def main():
         }""")
         page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared/raw-v2.js"))
         page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared/viewer-policy.js"))
+        page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared/mirror-transport.js"))
         page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared/v2-adapter.js"))
         page.evaluate("""async () => {
           function check(value, name) { if (!value) throw Error(name); }

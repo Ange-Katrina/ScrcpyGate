@@ -7,7 +7,7 @@ const vm = require('node:vm');
 function read(file) { return fs.readFileSync(file, 'utf8'); }
 
 test('ALAS uses the WebUI password only when entered, including an explicit reset', async () => {
-  const src = read('static/shared/v2-adapter.js');
+  const src = read('static/shared/alas-api.js');
   const ctx = {apiPut: async (_, body) => body, apiPost: async (_, body) => body};
   vm.runInNewContext(src.slice(src.indexOf('function handlerAlasSettingsUpdate'),src.indexOf('function handlerAlasConfigAction')), ctx);
   const save = body => ctx.handlerAlasSettingsUpdate({body});
@@ -20,7 +20,7 @@ test('both ALAS entry points use the same local controls without embedding upstr
   const pages = JSON.parse(read('server/internal/web/pages.json'));
   for (const name of ['alas','mirror']) {
     assert.ok(pages.scripts[name+'.html'].some(asset=>asset.includes('alas-native.js')));
-    for (const src of [read('static/pages/'+name+'.html'), read('static/shared/'+name+'-page.js'),read('static/shared/v2-adapter.js')]) {
+    for (const src of [read('static/pages/'+name+'.html'), read('static/shared/'+name+'-page.js'),read('static/shared/alas-api.js')]) {
       assert.equal(/\/alas\/(embed|setup|runtime-package)|alasTokenInput|alas-float-frame/.test(src),false);
     }
   }
@@ -78,8 +78,8 @@ test('one ALAS request covers assigned and unassigned configurations', async () 
         status:{config_statuses:[{config:'Other',status:'idle'}],remote_configs:['Other','Demo']}};
     }
   };
-  const src = read('static/shared/v2-adapter.js');
-  vm.runInNewContext(src.slice(src.indexOf('function alasConnState('),src.indexOf('/* ---------------- 投屏视频管道')), ctx);
+  const src = read('static/shared/alas-api.js');
+  vm.runInNewContext(src.slice(src.indexOf('function alasConnState('),src.indexOf('function handlerAlasOverview')), ctx);
   const result = await ctx.adaptAlasOverview({refresh:true});
   assert.deepEqual(requests,['/api/admin/alas']);
   assert.deepEqual(result.users[0].deviceIds,['A']);
@@ -87,4 +87,22 @@ test('one ALAS request covers assigned and unassigned configurations', async () 
   assert.equal(result.configs.length,2);
   assert.equal(result.configs[1].state,'idle');
   assert.equal(result.relations[0].run,true);
+});
+
+// API modules must be installed before the adapter on every page that calls them.
+test('admin and workbench pages load only the adapters their actions use', () => {
+  const {scripts} = JSON.parse(read('server/internal/web/pages.json'));
+  for (const [page,assets] of Object.entries(scripts)) {
+    const main = assets.findIndex(s=>s.includes('v2-adapter.js'));
+    if (main < 0) continue;
+    const needs = {
+      'mirror-transport':['admin','devices','mirror','mirror-admin'],
+      'alas-api':['admin','devices','mirror','users','alas'],
+      'users-api':['devices','users']
+    };
+    for (const [file, pages] of Object.entries(needs)) {
+      const index = assets.findIndex(s=>s.includes('/'+file+'.js'));
+      assert.equal(index >= 0 && index < main,pages.includes(page.split('.')[0]),page+' '+file);
+    }
+  }
 });
