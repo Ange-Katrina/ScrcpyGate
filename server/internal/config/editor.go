@@ -30,6 +30,7 @@ type Field struct {
 }
 
 var schema []Field
+var fields = map[string]map[string]bool{}
 var dnsLabel = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 
 // init uses the same field names for YAML and the online editor.
@@ -38,7 +39,10 @@ func init() {
 		panic(e)
 	}
 	for _, f := range schema {
-		fields[f.Group] += " " + f.Name
+		if fields[f.Group] == nil {
+			fields[f.Group] = map[string]bool{}
+		}
+		fields[f.Group][f.Name] = true
 	}
 }
 

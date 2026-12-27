@@ -47,3 +47,46 @@ func TestDeploymentEnvironment(t *testing.T) {
 		}
 	}
 }
+
+// TestExactFieldNames rejects composite YAML keys and deployment keys inside a device override.
+func TestExactFieldNames(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("sessions:\n  REMEMBER_ENABLED SESSION_IDLE_HOURS: 1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SCRCPYGATE_CONFIG_FILE", path)
+	if _, err := Load(); err == nil {
+		t.Fatal("accepted a key spanning two settings")
+	}
+	t.Setenv("SESSION_IDLE_HOURS", "12")
+	device := (&Config{}).Encoder(`{"webrtc":false,"SESSION_IDLE_HOURS":1}`)
+	if device.Bool("webrtc", true) || device.Int("SESSION_IDLE_HOURS", 0) != 12 {
+		t.Fatal("device settings crossed the encoder boundary")
+	}
+}
+
+// TestComposePublicHost derives only the configured URL hostname and respects an explicit media address.
+func TestComposePublicHost(t *testing.T) {
+	t.Setenv("SCRCPYGATE_COMPOSE_DEFAULTS", "true")
+	t.Setenv("SCRCPYGATE_CONFIG_FILE", "")
+	t.Setenv("SG_RTC_PUBLIC_HOST", "")
+	for raw, want := range map[string]string{
+		"https://gate.example.org:8443": "gate.example.org",
+		"http://192.168.10.21:5000":     "192.168.10.21",
+		"http://localhost":              "",
+		"https://[::1]":                 "",
+		"invalid":                       "",
+	} {
+		t.Setenv("PUBLIC_BASE_URL", raw)
+		cfg, err := Load()
+		if err != nil || cfg.String("SG_RTC_PUBLIC_HOST", "") != want {
+			t.Fatalf("public host for %s: %v %v", raw, cfg, err)
+		}
+	}
+	t.Setenv("PUBLIC_BASE_URL", "https://gate.example.org")
+	t.Setenv("SG_RTC_PUBLIC_HOST", "media.example.org")
+	cfg, err := Load()
+	if err != nil || cfg.String("SG_RTC_PUBLIC_HOST", "") != "media.example.org" {
+		t.Fatal("explicit media host ignored")
+	}
+}
