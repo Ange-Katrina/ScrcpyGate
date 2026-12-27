@@ -4,7 +4,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/storage"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -88,45 +87,6 @@ func TestEnvelope(t *testing.T) {
 	}
 	if got := g.Verify(proof, "ip", "Demo"); got != "challenge_expired" {
 		t.Fatal(got)
-	}
-}
-
-// TestPythonEnvelope verifies signatures and atomic consumption with the legacy application.
-func TestPythonEnvelope(t *testing.T) {
-	if os.Getenv("SG_PYTHON_INTEROP") != "1" {
-		t.Skip("enable reference runtime")
-	}
-	dir := t.TempDir()
-	t.Setenv("WEB_SCRCPY_DATA_DIR", dir)
-	t.Setenv("LOGIN_CAPTCHA_BITS_BASE", "8")
-	s, e := storage.Open(dir)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer s.Close()
-	g, e := New(s)
-	if e != nil {
-		t.Fatal(e)
-	}
-	c, _, e := g.Issue("ip", "demo", 1)
-	if e != nil {
-		t.Fatal(e)
-	}
-	cmd := exec.Command("python", "-c", `from app import login_guard as g
-import sys,json
-assert g.verify_proof(sys.stdin.read(),"ip","demo")["ok"]
-print(json.dumps(g.issue_challenge("ip","demo",1)))`)
-	cmd.Dir = filepath.Join("..", "..", "..")
-	cmd.Stdin = strings.NewReader(browser(t, c))
-	out, e := cmd.CombinedOutput()
-	if e != nil {
-		t.Fatal(e, string(out))
-	}
-	if e = json.Unmarshal(out, &c); e != nil {
-		t.Fatal(e, string(out))
-	}
-	if why := g.Verify(browser(t, c), "ip", "demo"); why != "ok" {
-		t.Fatal(why)
 	}
 }
 

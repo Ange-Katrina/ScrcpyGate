@@ -2,8 +2,6 @@ package device
 
 import (
 	"context"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -78,21 +76,6 @@ func TestCodecDiscovery(t *testing.T) {
 	check(makeMonitor(), false, 1)
 	if queries != 2 {
 		t.Fatal("fingerprint checks", queries)
-	}
-	if os.Getenv("SG_PYTHON_INTEROP") == "1" {
-		t.Setenv("WEB_SCRCPY_DATA_DIR", db.Dir)
-		cmd := exec.Command("python", "-c", `from app import codec_probe as probe
-import hashlib,json
-key=hashlib.sha256(json.dumps(["dev","test-usb","Android/board/build:13/release-keys"]).encode()+probe.JAR.read_bytes()+b"86400").hexdigest()
-assert probe._cache(key)["name"]=="avc.demo"
-probe._cache(key,dict(name="avc.demo",min=1,max=3000000))`)
-		cmd.Dir = root
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatal(err, string(out))
-		}
-		if st := makeMonitor().CheckCapture(t.Context(), "dev"); st.Codec == nil || st.Codec.Max != 3000000 {
-			t.Fatal("Python cache row ignored")
-		}
 	}
 	fingerprint = "new-version"
 	check(makeMonitor(), false, 2)

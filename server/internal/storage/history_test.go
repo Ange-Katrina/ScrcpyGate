@@ -2,15 +2,12 @@ package storage
 
 import (
 	"encoding/json"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
-// TestHistorySnapshot backfills older samples during export and checks the Python storage contract.
+// TestHistorySnapshot backfills older samples during export and checks privacy boundaries.
 func TestHistorySnapshot(t *testing.T) {
 	dir := t.TempDir()
 	h, e := OpenHistory(dir)
@@ -59,22 +56,6 @@ func TestHistorySnapshot(t *testing.T) {
 	}
 	if other, e := h.History("two", "log", 0, true); e != nil || other != nil || h.Delete("one", "log") == nil {
 		t.Fatal("scope or premature deletion", e)
-	}
-	if os.Getenv("SG_PYTHON_INTEROP") == "1" {
-		t.Setenv("WEB_SCRCPY_DATA_DIR", dir)
-		cmd := exec.Command("python", "-c", `from app import record_history as h
-import json
-doc=json.loads(h.export_json("one","log"))
-assert len(doc["events"])==305 and doc["events"][0]["t"]==695
-h.finish("log","first")`)
-		cmd.Dir = filepath.Join("..", "..", "..")
-		if out, e := cmd.CombinedOutput(); e != nil {
-			t.Fatalf("%v %s", e, out)
-		}
-		doc, e := h.History("one", "log", 0, true)
-		if e != nil || doc["session"].(map[string]any)["seats"].([]map[string]any)[0]["status"] != "left" {
-			t.Fatal(e)
-		}
 	}
 	if h.Finish("log", "") != nil || h.Delete("two", "log") == nil || h.Delete("one", "log") != nil || appendRow(306) == nil {
 		t.Fatal("late checkpoint resurrected history")

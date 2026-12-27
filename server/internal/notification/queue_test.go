@@ -6,18 +6,14 @@ import (
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/storage"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
-// TestDelivery uses a real one-shot Python process with a loopback recipient.
+// TestDelivery exercises the retained OnePush worker with a loopback recipient.
 func TestDelivery(t *testing.T) {
-	if os.Getenv("SG_PYTHON_INTEROP") != "1" {
-		t.Skip("set SG_PYTHON_INTEROP=1 to use OnePush")
-	}
 	s, e := storage.Open(t.TempDir())
 	if e != nil {
 		t.Fatal(e)

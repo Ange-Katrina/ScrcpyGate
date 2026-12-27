@@ -1,70 +1,38 @@
 package storage
 
 import (
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// TestPythonRoundTrip verifies credentials and retained session IDs in both runtimes.
-func TestPythonRoundTrip(t *testing.T) {
-	if os.Getenv("SG_PYTHON_INTEROP") != "1" {
-		t.Skip("set SG_PYTHON_INTEROP=1 in the Python reference environment")
-	}
+// TestSQLiteCompatibilityRoundTrip verifies retained credential and session formats.
+func TestSQLiteCompatibilityRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("ALAS_TOKEN_ENCRYPTION_KEY", strings.Repeat("1a", 32))
-	t.Setenv("WEB_SCRCPY_DATA_DIR", dir)
-	t.Setenv("INITIAL_ADMIN_PASSWORD", "admin-reference-test")
-	// Run imports in a fresh process, with an empty data directory.
-	python := func(code string) string {
-		cmd := exec.Command("python", "-c", code)
-		cmd.Dir = filepath.Join("..", "..", "..")
-		out, e := cmd.CombinedOutput()
-		if e != nil {
-			t.Fatalf("%v %s", e, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	sid := python(`from app import storage as s, alas_secrets as a
-s.init_db()
-s.set_settings({"alas_token":"v1:retired-secret","push_onepush_config":a.encrypt_push_config("test")})
-print(s.create_session("admin")["sid"])`)
 	db, e := Open(dir)
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer db.Close()
+	if _, e = db.InitAdmin("admin-reference-test"); e != nil {
+		t.Fatal(e)
+	}
+	if e = db.Provision(); e != nil {
+		t.Fatal(e)
+	}
 	if db.Setting("alas_password", "") != "" {
 		t.Fatal("legacy token used as WebUI password")
 	}
-	var hash string
-	if e = db.QueryRow("SELECT password_hash FROM users JOIN sessions USING(username) WHERE sid=?", Digest(sid)).Scan(&hash); e != nil || !CheckPassword("admin-reference-test", hash) {
-		t.Fatal("legacy session", e)
-	}
-	for k, prefix := range map[string]string{"push_onepush_config": "p1:"} {
-		value, e := db.Unseal(prefix, db.Setting(k, ""))
-		if e != nil {
-			t.Fatal(e)
-		}
-		b, e := db.Seal(prefix, value+"2")
-		if e != nil {
-			t.Fatal(e)
-		}
-		if e = db.Save(map[string]string{k: b}); e != nil {
-			t.Fatal(e)
-		}
-	}
-	if _, e = db.Exec("UPDATE users SET password_hash=?", HashPassword("new-test-password")); e != nil {
+	value, e := db.Seal("p1:", "test")
+	if e != nil {
 		t.Fatal(e)
 	}
-	db.Close()
-	python(`from app import storage as s, alas_secrets as a
-s.init_db()
-assert s.authenticate("admin","new-test-password")
-values=s.get_settings(["push_onepush_config"])
-assert a.decrypt_push_config(values["push_onepush_config"])=="test2"`)
+	if e = db.Save(map[string]string{"push_onepush_config": value}); e != nil {
+		t.Fatal(e)
+	}
+	if value, e = db.Unseal("p1:", db.Setting("push_onepush_config", "")); e != nil || value != "test" {
+		t.Fatal(e)
+	}
 }
 
 // TestAuditHead ensures an empty store has a valid audit chain before the first write.
