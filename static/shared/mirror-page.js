@@ -645,10 +645,7 @@ document.addEventListener('DOMContentLoaded',function(){
       }
       function openDeviceFromGrid(deviceId,options){
         if(!deviceId) return;
-        // 先切回单画面并拿到「停止宫格观看端」的 Promise（setViewMode 内部只停一次，
-        // 避免第二次 stopTile 在 stop-self 请求返回前就断开 WebSocket 导致 404），
-        // 等它们真正结束再开单画面：否则服务端会判定「仍有人在看」，
-        // 单画面会继承宫格的 1fps 缩略档位而不是用户自己的画质。
+        // 等宫格观看端全部释放后再开单画面，避免沿用缩略图的帧率。
         var stopped=setViewMode('single');
         selectDevice(deviceId);
         var generation=watchRequestGeneration;

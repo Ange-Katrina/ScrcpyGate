@@ -130,6 +130,18 @@ func TestMirrorSockets(t *testing.T) {
 		return c, hello
 	}
 	video, hello := dial("/video?rtc=1&viewer_token="+token, sid)
+	// Closing the previous socket first must not turn its later cleanup into a failure or stop this viewer.
+	for _, tc := range []struct {
+		body string
+		code int
+	}{
+		{`{}`, 400}, {`{"viewer_token":"retired"}`, 200},
+	} {
+		w = call(s, "POST", prefix+"/mirror/stop-self", tc.body, sid, csrf)
+		if w.Code != tc.code || tc.code == 200 && !strings.Contains(w.Body.String(), `"stopped":false`) {
+			t.Fatal(w.Code, w.Body)
+		}
+	}
 	if hello["video_transport"] != "raw-v2" || hello["rtc"] == true || hello["video_upstream"] != "adb-direct" {
 		t.Fatal(hello)
 	}
