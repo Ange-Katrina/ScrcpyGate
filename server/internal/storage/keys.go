@@ -13,7 +13,7 @@ import (
 
 const keyEnv = "ALAS_TOKEN_ENCRYPTION_KEY"
 
-var purpose = map[string]string{"v1:": "scrcpygate:alas-token:v1", "p1:": "scrcpygate:push-config:v1"}
+var purpose = map[string]string{"a1:": "scrcpygate:alas-password:v1", "p1:": "scrcpygate:push-config:v1"}
 var errKey = errors.New("invalid or missing ALAS encryption key")
 
 // keyPath locates the shared on-disk key used by the legacy application.
@@ -42,7 +42,7 @@ func (s *Store) Provision() error {
 		return e
 	}
 	var count int
-	if e := s.QueryRow("SELECT count(*) FROM settings WHERE key IN ('alas_token','push_onepush_config') AND value<>''").Scan(&count); e != nil {
+	if e := s.QueryRow("SELECT count(*) FROM settings WHERE key IN ('alas_password','push_onepush_config') AND value<>''").Scan(&count); e != nil {
 		return e
 	}
 	if count != 0 || filepath.Clean(s.keyPath()) != filepath.Join(s.Dir, ".alas-token-encryption-key") {
@@ -132,9 +132,6 @@ func (s *Store) unseal(prefix, value string) (string, bool, error) {
 
 // RotateCredentials reseals both settings atomically before the previous key can be retired.
 func (s *Store) RotateCredentials() error {
-	if s.legacyTokenPending() {
-		return errors.New("finish legacy environment import with the original service first")
-	}
 	if _, err := s.aead(false); err != nil {
 		return err
 	}
@@ -143,7 +140,7 @@ func (s *Store) RotateCredentials() error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, item := range []struct{ key, prefix string }{{"alas_token", "v1:"}, {"push_onepush_config", "p1:"}} {
+	for _, item := range []struct{ key, prefix string }{{"alas_password", "a1:"}, {"push_onepush_config", "p1:"}} {
 		var raw string
 		if err := tx.QueryRow("SELECT coalesce((SELECT value FROM settings WHERE key=?),'')", item.key).Scan(&raw); err != nil {
 			return err
@@ -151,16 +148,12 @@ func (s *Store) RotateCredentials() error {
 		if raw == "" {
 			continue
 		}
-		clear := raw
-		if item.prefix == "p1:" || strings.HasPrefix(raw, item.prefix) {
-			var old bool
-			clear, old, err = s.unseal(item.prefix, raw)
-			if err != nil {
-				return err
-			}
-			if !old {
-				continue
-			}
+		clear, old, err := s.unseal(item.prefix, raw)
+		if err != nil {
+			return err
+		}
+		if !old {
+			continue
 		}
 		sealed, err := s.Seal(item.prefix, clear)
 		if err != nil {

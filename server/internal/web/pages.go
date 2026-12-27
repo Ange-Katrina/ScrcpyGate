@@ -54,9 +54,6 @@ func Load(root string, c *config.Config) (*Pages, error) {
 			return nil, e
 		}
 		body := strings.Replace(string(b), "</head>", "<!--sg-config-->"+strings.Join(assets, "")+"</head>", 1)
-		if file == "alas.html" {
-			body = strings.Replace(body, "<head>", `<head><script>window.ScrcpyGatePrefetchUrls=["/api/admin/alas/setup"];</script><script src="/static/shared/read-prefetch.js"></script>`, 1)
-		}
 		p.templates[file] = asset.ReplaceAllStringFunc(body, func(path string) string {
 			name := asset.FindStringSubmatch(path)[1]
 			if hashes[name] == "" {

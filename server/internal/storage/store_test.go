@@ -74,7 +74,7 @@ func TestSecret(t *testing.T) {
 	if e != nil || !strings.HasPrefix(p, "p1:") {
 		t.Fatal(e)
 	}
-	if _, e = db.Unseal("v1:", p); e == nil {
+	if _, e = db.Unseal("a1:", p); e == nil {
 		t.Fatal("accepted push config as ALAS token")
 	}
 	key, e := os.ReadFile(filepath.Join(dir, ".alas-token-encryption-key"))

@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from app import alas_gateway, security
+from app import security
 
 
 class BackendBoundaryChecks(unittest.TestCase):
@@ -19,30 +19,6 @@ class BackendBoundaryChecks(unittest.TestCase):
             self.assertFalse(security.csrf_valid(None, "other-local-token"))
             self.assertFalse(security.csrf_valid(None, ""))
             self.assertFalse(security.csrf_valid(None, "书房"))
-
-    def test_gateway_keeps_hard_caps_and_lazily_expires(self):
-        self.addCleanup(alas_gateway.clear)
-        alas_gateway.clear()
-        with (
-            patch.object(alas_gateway, "MAX_TICKETS", 2),
-            patch.object(alas_gateway, "MAX_GATEWAY_SESSIONS", 1),
-            patch.object(alas_gateway, "time") as clock,
-        ):
-            clock.time.return_value = 100
-            first, second, third = [
-                alas_gateway.issue_ticket(session_id=username + "-session", username=username, role="user")
-                for username in ("first", "second", "third")
-            ]
-            self.assertIsNone(alas_gateway.redeem_ticket(first))
-            old = alas_gateway.redeem_ticket(second)
-            self.assertEqual(alas_gateway.get_context_session(old.context_id, old.gateway_id).username, "second")
-            self.assertEqual(alas_gateway.cookie_name("书房"), "")
-            self.assertIsNone(alas_gateway.redeem_ticket(second))
-            current = alas_gateway.redeem_ticket(third)
-            self.assertIsNone(alas_gateway.get_session(old.gateway_id))
-            self.assertEqual(alas_gateway.get_session(current.gateway_id).username, "third")
-            clock.time.return_value = current.expires_at
-            self.assertIsNone(alas_gateway.get_session(current.gateway_id))
 
     def test_real_asgi_and_deployment_entrypoints(self):
         env = {key: os.environ[key] for key in ("SYSTEMROOT", "APPDATA") if os.name == "nt" and key in os.environ}
@@ -62,16 +38,7 @@ def _exercise_entrypoints():
     from app import deployment, storage
     from app.application import app
 
-    with patch.dict(os.environ, ALAS_EMBED_ORIGIN="https://alas.example.test:443"):
-        deployment.prepare()
-    for origin in ("https://app.example.test:443", "alas.example.test"):
-        try:
-            with patch.dict(os.environ, ALAS_EMBED_ORIGIN=origin):
-                deployment.prepare()
-        except ValueError as error:
-            assert "ALAS_EMBED_ORIGIN" in str(error)
-        else:
-            raise AssertionError("invalid gateway configuration was accepted")
+    deployment.prepare()
 
     storage.init_db()
     password = secrets.token_urlsafe(24)
@@ -108,18 +75,6 @@ def _exercise_entrypoints():
         marked = client.post("/api/notifications/read", json={"all": True}, headers=read_headers)
         assert marked.status_code == 200 and marked.json()["marked"] == 1
 
-        # Gateway switching does not invalidate ordinary main-site operations;
-        # its separate hostname redeems an ordinary device-scoped ticket.
-        storage.upsert_user_alas_binding("viewer", "alpha", False, False, device_id=device_id)
-        with patch.dict(os.environ, ALAS_EMBED_ORIGIN="https://alas.example.test"):
-            assert client.get("/alas/embed/proxy/").status_code == 404
-            sid = client.cookies.get(security.session_cookie_name())
-            ticket = alas_gateway.issue_ticket(session_id=sid, username="viewer", role="user",
-                                               config_name="alpha", device_id=device_id)
-            response = client.get("https://alas.example.test/alas/gateway", params={"ticket": ticket},
-                                  follow_redirects=False)
-            assert response.status_code == 303, response.status_code
-            assert "sg_ctx=" in response.headers["location"] and "ticket=" not in response.headers["location"]
     finally:
         client.close()
 

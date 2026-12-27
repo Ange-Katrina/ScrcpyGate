@@ -39,7 +39,7 @@ func (s *Server) broadcastDevice(id string, data M, kind string) {
 	h.mu.Lock()
 	pages := []*page{}
 	for p, active := range h.pages {
-		if active && p.device == "" {
+		if active && !p.logStream && p.device == "" {
 			pages = append(pages, p)
 		}
 	}
@@ -343,7 +343,6 @@ func (s *Server) setPermission(w http.ResponseWriter, r *http.Request) {
 	}
 	if role != "admin" && (!grant || !p.Control) {
 		if !grant {
-			s.gateway.revoke(p.User)
 		}
 		s.live.revokeMedia(id, p.User, grant)
 	}

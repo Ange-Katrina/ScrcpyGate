@@ -14,10 +14,10 @@ from fastapi import APIRouter, Request
 from .. import security, storage
 from ..adb_monitor import adb_monitor
 from ..devices import devices_payload
-from ..http_helpers import parse_bool, public_error_detail, user_payload
+from ..http_helpers import user_payload
 from ..logging_config import logging_health
 from ..mirror_manager import manager
-from ..services.alas_service import admin_alas_overview, admin_overview_storage_payload
+from ..services.alas_service import admin_overview_storage_payload
 
 log = logging.getLogger("webscrcpy.main")
 router = APIRouter()
@@ -468,33 +468,9 @@ async def admin_overview(request: Request):
 
 @router.get("/api/admin/dashboard/snapshot")
 async def admin_dashboard_snapshot(request: Request):
-    """Dashboard read model; runtime ALAS probing is opt-in and bounded."""
     payload = await admin_overview(request)
-    if parse_bool(request.query_params.get("runtime"), False):
-        try:
-            payload["alas"] = await admin_alas_overview()
-        except Exception as exc:
-            log.warning("ADMIN_DASHBOARD_ALAS_SNAPSHOT_FAILED error_type=%s", type(exc).__name__)
-            payload["alas"] = {
-                **(payload.get("alas") or {}),
-                "status": "unreachable",
-                "error": public_error_detail(exc),
-            }
-        # Recompute only when this request replaced the local ALAS summary.
-        payload["attention"] = _dashboard_attention_items(
-            payload.get("devices") or [],
-            payload.get("users") or [],
-            payload.get("alas") or {},
-        )
     payload["updated_at"] = int(time.time())
     return payload
-
-
-@router.get("/api/admin/overview/alas")
-async def admin_overview_alas(request: Request):
-    security.require_admin(request)
-    alas_bindings = await asyncio.to_thread(storage.list_user_alas_bindings)
-    return await admin_alas_overview(alas_bindings)
 
 
 __all__ = [
@@ -505,6 +481,5 @@ __all__ = [
     "_dashboard_attention_items",
     "admin_dashboard_snapshot",
     "admin_overview",
-    "admin_overview_alas",
     "router",
 ]

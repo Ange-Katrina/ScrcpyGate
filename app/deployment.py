@@ -56,16 +56,10 @@ def _environment():
 
 
 def prepare():
-    from . import alas_gateway, security
+    from . import security
     from .config import secret_value
 
     _environment()
-    if os.getenv(alas_gateway.ALAS_ORIGIN_ENV, "").strip():
-        gateway = alas_gateway.configured_origin()
-        if not gateway:
-            raise ValueError("Invalid ALAS_EMBED_ORIGIN")
-        if gateway == security.normalize_origin(os.getenv("PUBLIC_BASE_URL")):
-            raise ValueError("ALAS_EMBED_ORIGIN must differ from PUBLIC_BASE_URL")
     for name in ("INITIAL_ADMIN_PASSWORD", "GEO_LICENSE_KEY"):
         secret_value(name)
     guard = {field: os.environ[key] for field, (_, key, *_) in security.LOGIN_GUARD_FIELDS.items()

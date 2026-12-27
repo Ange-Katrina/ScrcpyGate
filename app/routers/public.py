@@ -1,4 +1,4 @@
-"""Public, authentication, workbench, mirror and user ALAS routes."""
+"""Public, authentication, workbench, and mirror routes."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import time
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from .. import alas_gateway, runtime_settings as rt, i18n, login_guard, security, storage, workbench_features
+from .. import runtime_settings as rt, i18n, login_guard, security, storage, workbench_features
 from ..booleans import InvalidBooleanValue, parse_bool_strict
 from ..account_access import (
     SESSION_REVOKED_CLOSE_CODE,
@@ -20,15 +20,13 @@ from ..account_access import (
 from ..adb_monitor import adb_monitor
 from ..devices import devices_payload, sessions_payload
 from ..mirror_manager import manager
-from ..runtime import auto_stop_minutes, runtime_for
+from ..runtime import auto_stop_minutes
 from ..http_helpers import parse_body, public_error_detail, user_payload, video_option_error_message
 from ..services.audit_service import audit_request
 from ..services.reauth import confirm_password
 from ..services.notification_service import notify_login_change
 from ..services.alas_service import (
-    alas_binding_for_user,
     alas_device_for_user,
-    cached_public_alas_status,
     public_admin_alas_bindings,
 )
 from ..services.domain_helpers import (
@@ -65,7 +63,6 @@ router = APIRouter()
 
 
 @router.get("/api/access-status")
-@router.get("/alas/access-status")
 async def access_status(request: Request):
     """Diagnostic for failed WS handshakes; HTTP middleware enforces BAN/GEO."""
     return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
@@ -465,23 +462,6 @@ async def workbench_snapshot(request: Request):
         "can_edit": False,
         "checked_at": int(time.time()),
     }
-    if selected_device_id:
-        requested_config = str(request.query_params.get("config") or "").strip() or None
-        binding = alas_binding_for_user(
-            user,
-            allow_admin_global=user.get("role") == "admin",
-            config_name=requested_config,
-            device_id=selected_device_id,
-        )
-        if binding:
-            alas_result = await cached_public_alas_status(
-                user,
-                binding,
-                selected_device_id,
-                runtime=runtime_for(request),
-            )
-        else:
-            alas_result["error"] = i18n.translate("server.error.alas_config_not_bound")
     admin_devices = []
     admin_sessions = []
     admin_alas_assignments = []
@@ -681,7 +661,6 @@ async def api_change_password(request: Request):
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=public_error_detail(exc)) from exc
-    alas_gateway.revoke_user_contexts(user["username"])
     await account_connections.close_user_connections(
         user["username"],
         code=SESSION_REVOKED_CLOSE_CODE,
@@ -707,31 +686,3 @@ async def api_dismiss_password_reminder(request: Request):
     await asyncio.to_thread(storage.set_password_reminder, user["username"], False)
     audit_request(request, user, "password_reminder_dismissed", target_type="account", target_id=user["username"])
     return {"ok": True}
-
-
-from . import alas as alas_routes  # noqa: E402  (compatibility view after route declarations)
-from . import mirror as mirror_routes  # noqa: E402
-
-# Preserve the phase-two registration order exactly: Gateway follows health,
-# while ordinary ALAS APIs remain after the mirror routes in application.py.
-_source_router = router
-router = APIRouter()
-for _route in _source_router.routes:
-    router.routes.append(_route)
-    if getattr(_route, "path", "") == "/healthz":
-        router.routes.extend(alas_routes.gateway_router.routes)
-
-gateway_router = alas_routes.gateway_router
-alas_router = alas_routes.router
-mirror_router = mirror_routes.router
-alas_gateway_exchange = alas_routes.alas_gateway_exchange
-api_alas_status = alas_routes.api_alas_status
-api_alas_configs = alas_routes.api_alas_configs
-api_alas_toggle = alas_routes.api_alas_toggle
-api_alas_exit_guard = alas_routes.api_alas_exit_guard
-api_save_alas_exit_guard = alas_routes.api_save_alas_exit_guard
-
-all_router = APIRouter()
-all_router.routes.extend(router.routes)
-all_router.routes.extend(mirror_router.routes)
-all_router.routes.extend(alas_router.routes)

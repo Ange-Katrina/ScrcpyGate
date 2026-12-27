@@ -11,12 +11,10 @@ from functools import lru_cache
 from urllib.parse import parse_qs
 
 from fastapi import HTTPException, Request, WebSocket
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import RedirectResponse
 
-from . import alas, i18n, security, storage
+from . import i18n, security, storage
 from .config_defaults import DEFAULTS
-from .alas_embed_content import denied_page_html
-from .alas_embed_policy import config_query_values
 from .account_access import account_connections
 from .video_options import VideoOptionError
 from .http_body import (
@@ -30,24 +28,6 @@ from .http_body import (
 WebSocketVerifier = Callable[[], bool | Awaitable[bool]]
 
 
-ALAS_EMBED_DENIED_MESSAGE_KEYS = {
-    "missing binding": "alas.denied.reason.missing_binding",
-    "missing_binding": "alas.denied.reason.missing_binding",
-    "missing request config": "alas.denied.reason.missing_request_config",
-    "missing_request_config": "alas.denied.reason.missing_request_config",
-    "missing device context": "alas.denied.reason.missing_device_context",
-    "missing_device_context": "alas.denied.reason.missing_device_context",
-    "invalid body": "alas.denied.reason.invalid_body",
-    "invalid_body": "alas.denied.reason.invalid_body",
-    "config mismatch": "alas.denied.reason.config_mismatch",
-    "config path mismatch": "alas.denied.reason.config_mismatch",
-    "management path denied": "alas.denied.reason.management_path_denied",
-    "restricted user entry denied": "alas.denied.reason.restricted_user_entry_denied",
-    "alas settings denied": "alas.denied.reason.alas_settings_denied",
-    "run permission denied": "alas.denied.reason.run_permission_denied",
-    "edit permission denied": "alas.denied.reason.edit_permission_denied",
-}
-ALAS_EMBED_DENIED_DEFAULT_MESSAGE_KEY = "alas.denied.reason.default"
 SERVER_ERROR_MESSAGE_KEYS = {
     "invalid_expires_at": "server.error.invalid_expires_at",
     "invalid_extension_days": "server.error.invalid_extension_days",
@@ -72,17 +52,7 @@ SERVER_ERROR_MESSAGE_KEYS = {
     "account_expired_or_missing": "server.error.account_expired_or_missing",
     "Password is too common": "server.error.password_too_common",
     "Password must not match username": "server.error.password_matches_username",
-    "invalid ALAS token": "server.error.invalid_alas_token",
-    "ALAS token encryption is not configured": "server.error.alas_token_encryption",
-    "ALAS token encryption is unavailable": "server.error.alas_token_encryption",
-    "invalid ALAS runtime URL": "server.error.invalid_alas_runtime_url",
-    "invalid ALAS runtime URL scheme": "server.error.invalid_alas_runtime_scheme",
-    "invalid ALAS runtime URL host": "server.error.invalid_alas_runtime_host",
-    "ALAS runtime URL must not include credentials": "server.error.alas_runtime_credentials",
-    "ALAS runtime URL must not include path, params, query or fragment": "server.error.alas_runtime_path",
-    "invalid ALAS runtime URL port": "server.error.invalid_alas_runtime_port",
     "ALAS control is disabled": "server.status.alas_control_disabled",
-    "ALAS API token is not configured": "server.status.alas_token_missing",
 }
 PASSWORD_MIN_LENGTH_ERROR_RE = re.compile(r"^Password must be at least (?P<min>\d+) characters$")
 API_REQUEST_BODY_MAX_BYTES = security.env_int(
@@ -117,8 +87,6 @@ def server_error_message(error: object) -> str:
     match = PASSWORD_MIN_LENGTH_ERROR_RE.fullmatch(text)
     if match:
         return i18n.translate("server.error.password_min_length", min=match.group("min"))
-    if text.startswith(("ALAS Runtime unreachable", "ALAS API unreachable")):
-        return i18n.translate("server.status.alas_runtime_unreachable")
     return text
 
 
@@ -336,72 +304,3 @@ def audit_detail(request: Request, extra: str = "") -> str:
     if extra:
         parts.append(extra)
     return " ".join(parts)
-
-
-def alas_embed_route_class(path: str) -> str:
-    first_segment = str(path or "").replace("\\", "/").strip("/").split("/", 1)[0].lower()
-    if first_segment in {"api", "ajax", "pywebio", "pywebio_static", "static", "assets", "config"}:
-        return first_segment
-    return "root" if not first_segment else "other"
-
-
-def alas_embed_denial_detail(request: Request, reason: str, path: str = "") -> str:
-    safe_reason = str(reason or "unknown").replace("\r", " ").replace("\n", " ")[:80]
-    return audit_detail(request, f"reason={safe_reason} route={alas_embed_route_class(path)}")
-
-
-def alas_embed_denied_message(reason: str) -> str:
-    message_key = ALAS_EMBED_DENIED_MESSAGE_KEYS.get(
-        str(reason or ""),
-        ALAS_EMBED_DENIED_DEFAULT_MESSAGE_KEY,
-    )
-    return i18n.translate(message_key)
-
-
-def alas_embed_return_url(binding: dict | None) -> str:
-    config_name = ""
-    if binding and binding.get("config_name"):
-        try:
-            config_name = alas.sanitize_config_name(binding.get("config_name"))
-        except ValueError:
-            config_name = ""
-    if config_name:
-        params = {"config": config_name}
-        if binding and binding.get("device_id"):
-            params["device_id"] = storage.public_device_id(binding["device_id"])
-        from urllib.parse import urlencode
-
-        return f"/alas/embed/proxy/?{urlencode(params)}"
-    return "/alas/embed/"
-
-
-def requested_alas_config(query_params) -> str | None:
-    values = config_query_values(query_params)
-    unique = {value for value in values}
-    return values[0] if len(unique) == 1 else None
-
-
-def alas_embed_denied_html_response(request: Request, binding: dict | None, status_code: int, message: str):
-    accept = request.headers.get("accept", "")
-    if request.method.upper() not in ("GET", "HEAD") or "text/html" not in accept.lower():
-        return None
-    return HTMLResponse(
-        denied_page_html(message, alas_embed_return_url(binding), seconds=3),
-        status_code=status_code,
-    )
-
-
-def alas_embed_reason_code(reason: str) -> str:
-    return {
-        "missing binding": "missing_binding",
-        "missing request config": "missing_request_config",
-        "missing device context": "missing_device_context",
-        "invalid body": "invalid_body",
-        "config mismatch": "config_mismatch",
-        "config path mismatch": "config_path_mismatch",
-        "management path denied": "management_path_denied",
-        "restricted user entry denied": "restricted_user_entry_denied",
-        "alas settings denied": "alas_settings_denied",
-        "run permission denied": "run_permission_denied",
-        "edit permission denied": "edit_permission_denied",
-    }.get(str(reason or ""), "denied")

@@ -46,7 +46,7 @@ func (s *Server) exitGuard(w http.ResponseWriter, r *http.Request) {
 // offline checks page presence while the caller holds the hub lock.
 func (h *hub) offline(user string) bool {
 	for p := range h.pages {
-		if p.device == "" && p.user == user {
+		if !p.logStream && p.device == "" && p.user == user {
 			return false
 		}
 	}
@@ -82,8 +82,8 @@ func (s *Server) runExits(ctx context.Context, now time.Time) {
 		if ctx.Err() != nil {
 			return
 		}
-		v, e := s.runtimeSettings()
-		if e != nil || !v.enabled || v.token == "" {
+		v, e := s.alasSettingsSnapshot()
+		if e != nil || !v.enabled || v.keyFailed {
 			continue
 		}
 		names, e := s.userConfigNames(user)
@@ -96,7 +96,7 @@ func (s *Server) runExits(ctx context.Context, now time.Time) {
 				continue
 			}
 			permitted := func() bool {
-				current, e := s.runtimeSettings()
+				current, e := s.alasSettingsSnapshot()
 				if e != nil || !current.enabled || current.client != v.client || ctx.Err() != nil {
 					return false
 				}
@@ -114,7 +114,7 @@ func (s *Server) runExits(ctx context.Context, now time.Time) {
 			if !permitted() {
 				continue
 			}
-			switch v.runtimeStatus(ctx, name)["status"] {
+			switch v.alasStatus(ctx, name)["status"] {
 			case "idle", "stopped", "error":
 				if v.control(ctx, "restart", name, permitted)["ok"] == true {
 					s.guardEvent(user, name, "alas_exit_restart")
@@ -124,7 +124,7 @@ func (s *Server) runExits(ctx context.Context, now time.Time) {
 	}
 }
 
-// guardEvent records completed automation without exposing Runtime credentials or config contents.
+// guardEvent records completed automation without exposing WebUI credentials or config contents.
 func (s *Server) guardEvent(user, name, action string) {
 	if s.events != nil {
 		s.events.Write(audit.Event{User: user, Action: action, Target: name, Status: 200, Method: "SYSTEM"})
@@ -136,8 +136,8 @@ func (s *Server) enforceExpiry(ctx context.Context) {
 	if s.db.Setting("stop_alas_on_expiry", "false") != "true" {
 		return
 	}
-	v, e := s.runtimeSettings()
-	if e != nil || !v.enabled || v.token == "" {
+	v, e := s.alasSettingsSnapshot()
+	if e != nil || !v.enabled || v.keyFailed {
 		return
 	}
 	rows, e := s.db.Query(`SELECT b.username,b.config_name,u.enabled,u.expires_at FROM user_alas_configs b JOIN users u USING(username)
@@ -174,7 +174,7 @@ func (s *Server) enforceExpiry(ctx context.Context) {
 			continue
 		}
 		permitted := func() bool {
-			current, e := s.runtimeSettings()
+			current, e := s.alasSettingsSnapshot()
 			if e != nil || !current.enabled || current.client != v.client || ctx.Err() != nil {
 				return false
 			}
@@ -192,7 +192,7 @@ func (s *Server) enforceExpiry(ctx context.Context) {
 			continue
 		}
 		seen[key] = true
-		result := v.runtimeStatus(ctx, name)
+		result := v.alasStatus(ctx, name)
 		if result["ok"] != true {
 			continue
 		}

@@ -25,7 +25,7 @@ func deviceAllowed(db interface{ QueryRow(string, ...any) *sql.Row }, user, id s
 }
 
 // configStatuses keeps a bounded pool and overall deadline for the administrator overview.
-func (s *Server) configStatuses(ctx context.Context, v runtimeSettings, selected M, groups ...[]string) []M {
+func (s *Server) configStatuses(ctx context.Context, v alasSettingsSnapshot, selected M, groups ...[]string) []M {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	var names []string
@@ -51,7 +51,7 @@ func (s *Server) configStatuses(ctx context.Context, v runtimeSettings, selected
 				if names[i] == selected["config"] {
 					out[i] = M{"config": names[i], "status": selected["status"], "task": selected["task"], "ok": selected["ok"]}
 				} else {
-					out[i] = v.runtimeStatus(ctx, names[i])
+					out[i] = v.alasStatus(ctx, names[i])
 				}
 			}
 		})
@@ -139,7 +139,7 @@ func (s *Server) workbenchAlas(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	v, e := s.runtimeSettings()
+	v, e := s.alasSettingsSnapshot()
 	if e != nil {
 		fail(w, 503, "ALAS unavailable")
 		return
@@ -153,7 +153,7 @@ func (s *Server) workbenchAlas(w http.ResponseWriter, r *http.Request) {
 		if u.Role == "admin" && len(rows) == 0 {
 			var names []string
 			if device != "" {
-				names, _ = v.activeClient().Catalog(r.Context())
+				names, _ = v.activeClient().Discover(r.Context())
 			}
 			if len(names) == 0 {
 				names = []string{v.name}
@@ -182,7 +182,7 @@ func (s *Server) workbenchAlas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if action == "" {
-		status := v.runtimeStatus(r.Context(), a.Name)
+		status := v.alasStatus(r.Context(), a.Name)
 		status["can_run"] = a.Run
 		status["can_edit"] = a.Edit
 		reply(w, 200, status)
@@ -198,7 +198,7 @@ func (s *Server) workbenchAlas(w http.ResponseWriter, r *http.Request) {
 		if e != nil || !latest.Active() || latest.MustChange || latest.Role != u.Role {
 			return false
 		}
-		dest, e := s.runtimeSettings()
+		dest, e := s.alasSettingsSnapshot()
 		if e != nil || !dest.enabled || dest.client != v.client {
 			return false
 		}
@@ -207,47 +207,37 @@ func (s *Server) workbenchAlas(w http.ResponseWriter, r *http.Request) {
 	}
 	result := v.control(r.Context(), action, a.Name, allowed)
 	if result["ok"] == true {
-		status := v.runtimeStatus(r.Context(), a.Name)
+		status := v.alasStatus(r.Context(), a.Name)
 		status["can_run"] = a.Run
 		status["can_edit"] = a.Edit
 		result["alas"] = status
 	} else {
-		u.reason = "runtime_operation_failed"
+		u.reason = "alas_operation_failed"
 	}
 	reply(w, 200, result)
 }
 
-// control checks authorization again between remote requests, including a legacy restart.
-func (v runtimeSettings) control(ctx context.Context, action, name string, allowed func() bool) M {
+// control checks authorization again between remote requests, including restart.
+func (v alasSettingsSnapshot) control(ctx context.Context, action, name string, allowed func() bool) M {
 	failure := func(code int) M {
 		return M{"ok": false, "status_code": code, "error": "ALAS operation failed", "config": name}
 	}
 	if action == "toggle" {
-		state := v.runtimeStatus(ctx, name)
+		state := v.alasStatus(ctx, name)
 		switch state["status"] {
 		case "running":
 			action = "stop"
 		case "idle", "stopped", "error":
-			action = "restart"
+			action = "start"
 		default:
 			return failure(502)
 		}
 	}
-	run := func(op string) (M, int) {
-		if !allowed() {
-			return nil, 403
+	if err := v.activeClient().Control(ctx, name, action, allowed); err != nil {
+		if err == alas.ErrDenied {
+			return failure(403)
 		}
-		return v.activeClient().Authorized(ctx, op, name, "", nil, allowed)
-	}
-	data, code := run(action)
-	if action == "restart" && code == 404 {
-		data, code = run("stop")
-		if data != nil {
-			data, code = run("start")
-		}
-	}
-	if data == nil {
-		return failure(code)
+		return failure(502)
 	}
 	return M{"ok": true, "config": name, "action": action}
 }

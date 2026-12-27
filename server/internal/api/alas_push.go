@@ -31,20 +31,13 @@ func (s *Server) templateSource() pushSource {
 	return source
 }
 
-// pushBlock requires the ALAS error section before touching the configuration.
-func pushBlock(ctx context.Context, c alas.Client, name string) (M, M, string) {
-	result, _ := c.Do(ctx, "config", name, "", nil)
-	data, ok := result["data"].(M)
-	if !ok {
-		data = result
-	}
-	section, _ := data["Alas"].(M)
-	block, _ := section["Error"].(M)
-	raw, ok := block["OnePushConfig"].(string)
-	if !ok && block["OnePushConfig"] != nil {
-		return nil, nil, ""
-	}
-	return data, block, strings.TrimSpace(raw)
+const pushField = "Alas_Error_OnePushConfig"
+
+// pushBlock reads only the remote field needed for recipient substitution.
+func pushBlock(ctx context.Context, c alas.Client, name string) (string, string, bool) {
+	p, e := c.Fields(ctx, name, "Alas", true)
+	raw, ok := p.Value(pushField).(string)
+	return strings.TrimSpace(raw), p.Revision, e == nil && ok
 }
 
 // render merges YAML documents and replaces an existing recipient without storing the remote template.
@@ -52,8 +45,8 @@ func (source pushSource) render(ctx context.Context, c alas.Client, qq string) (
 	if !recipientPath.MatchString(source.Path) {
 		return "", false
 	}
-	_, block, raw := pushBlock(ctx, c, source.Name)
-	if block == nil || len(raw) > 8192 {
+	raw, _, ok := pushBlock(ctx, c, source.Name)
+	if !ok || len(raw) > 8192 {
 		return "", false
 	}
 	dec := yaml.NewDecoder(strings.NewReader(raw))
@@ -115,7 +108,7 @@ func (s *Server) pushTemplate(w http.ResponseWriter, r *http.Request) {
 	} else {
 		source.Name = alas.Name(source.Name)
 		source.Path = strings.TrimSpace(source.Path)
-		v, e := s.runtimeSettings()
+		v, e := s.alasSettingsSnapshot()
 		if e != nil {
 			fail(w, 503, "ALAS unavailable")
 			return
@@ -194,9 +187,9 @@ func (s *Server) syncTemplate(ctx context.Context, user, name string, remove boo
 	if !remove && (source.Name == "" || strings.EqualFold(source.Name, name)) {
 		return skip("no_template_or_source")
 	}
-	v, e := s.runtimeSettings()
+	v, e := s.alasSettingsSnapshot()
 	if e != nil {
-		return failed("runtime_unavailable")
+		return failed("alas_unavailable")
 	}
 	c := v.activeClient()
 	rendered := "provider: null"
@@ -204,25 +197,23 @@ func (s *Server) syncTemplate(ctx context.Context, user, name string, remove boo
 		var ok bool
 		rendered, ok = source.render(ctx, c, qq)
 		if !ok {
-			return failed("invalid_runtime_config")
+			return failed("invalid_alas_config")
 		}
 	}
-	data, block, current := pushBlock(ctx, c, name)
-	if block == nil {
-		return failed("runtime_unavailable")
+	current, revision, ok := pushBlock(ctx, c, name)
+	if !ok {
+		return failed("alas_unavailable")
 	}
 	if (remove || current != "" && current != "provider: null") && storage.Digest(current) != last {
 		return skip("manual_config_preserved")
 	}
-	if state := v.runtimeStatus(ctx, name); state["ok"] != true || state["status"] == "running" {
-		return failed("runtime_rejected")
+	permit := func() bool {
+		current, e := s.alasSettingsSnapshot()
+		n, u, q, err := snapshot()
+		return e == nil && current.activeClient() == c && err == nil && n == count && u == owner && q == qq && s.templateSource() == source
 	}
-	if n, u, q, e := snapshot(); e != nil || n != count || u != owner || q != qq {
-		return skip("binding_changed")
-	}
-	block["OnePushConfig"] = rendered
-	if result, _ := c.Do(ctx, "config", name, name, data); result == nil {
-		return failed("runtime_rejected")
+	if _, err := c.Edit(ctx, name, "Alas", true, revision, pushField, rendered, permit); err != nil {
+		return failed("write_rejected")
 	}
 	digest, status := storage.Digest(rendered), "applied"
 	if remove {

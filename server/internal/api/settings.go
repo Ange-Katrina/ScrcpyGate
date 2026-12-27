@@ -133,7 +133,7 @@ func (s *Server) siteExport(w http.ResponseWriter) {
 		fail(w, 503, "video unavailable")
 		return
 	}
-	v, e := s.runtimeSettings()
+	v, e := s.alasSettingsSnapshot()
 	if e != nil {
 		fail(w, 503, "ALAS unavailable")
 		return
@@ -217,13 +217,13 @@ func (s *Server) importSections(payload M, changes map[string]string) (M, bool) 
 		case "workbench":
 			values, ok = menuUpdates(s.workbenchMenu(true), data)
 		case "alas":
-			v, e := s.runtimeSettings()
+			v, e := s.alasSettingsSnapshot()
 			if e != nil {
 				return nil, false
 			}
 			for k, raw := range data {
 				switch k {
-				case "token", "api_token", "clear_token":
+				case "password", "clear_password", "token", "api_token", "clear_token":
 					return nil, false
 				case "base_url":
 					addr, valid := raw.(string)
@@ -234,7 +234,7 @@ func (s *Server) importSections(payload M, changes map[string]string) (M, bool) 
 						addr = alas.DefaultURL
 					}
 					c, e := alas.NewClient(addr, "")
-					if e != nil || c.Base != v.client.Base && (v.token != "" || v.keyFailed) {
+					if e != nil || c.Base != v.base && (v.password != "" || v.keyFailed) {
 						return nil, false
 					}
 					values["alas_base_url"] = c.Base

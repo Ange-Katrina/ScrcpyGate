@@ -2,9 +2,6 @@ package api
 
 import (
 	"context"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,34 +25,28 @@ func TestDeferredGuards(t *testing.T) {
  INSERT INTO user_alas_configs(username,config_name,config_key,device_id,can_run,updated_at) VALUES ('viewer','Demo','demo','d',1,0);`)
 	var restarts, stops atomic.Int32
 	var running, renew atomic.Bool
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == "POST" {
-			switch r.URL.Path {
-			case "/api/gyre/restart":
+	up := serveALAS(t, testALAS{password: "demo-value", names: []string{"Demo"},
+		state: func(name string) bool {
+			if renew.Swap(false) {
+				if _, e := db.Exec("UPDATE users SET expires_at=NULL WHERE username='viewer'"); e != nil {
+					t.Error(e)
+				}
+			}
+			return running.Load()
+		}, action: func(name, op string) bool {
+			if op == "start" {
 				restarts.Add(1)
-			case "/api/gyre/stop":
+			} else {
 				stops.Add(1)
-			default:
-				t.Error("operation", r.URL)
 			}
-		}
-		if renew.Swap(false) {
-			if _, e := db.Exec("UPDATE users SET expires_at=NULL WHERE username='viewer'"); e != nil {
-				t.Error(e)
-			}
-		}
-		state := "idle"
-		if running.Load() {
-			state = "running"
-		}
-		fmt.Fprintf(w, `{"ok":true,"config":"Demo","status":%q}`, state)
-	}))
+			return true
+		}})
 	defer up.Close()
-	token, e := db.Seal("v1:", "demo-value")
+	token, e := db.Seal("a1:", "demo-value")
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e = db.Save(map[string]string{"alas_enabled": "true", "alas_base_url": up.URL, "alas_token": token}); e != nil {
+	if e = db.Save(map[string]string{"alas_enabled": "true", "alas_base_url": up.URL, "alas_password": token}); e != nil {
 		t.Fatal(e)
 	}
 	if w := call(s, "PUT", "/api/alas/exit-guard", `{"enabled":true}`, sid, key); w.Code != 200 {

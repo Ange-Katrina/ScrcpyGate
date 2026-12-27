@@ -16,7 +16,6 @@ from typing import Any, Protocol
 from fastapi import FastAPI
 
 from . import record_history, security, storage
-from . import alas_visibility
 from . import runtime_settings as rt
 from .config_defaults import DEFAULTS
 from .access_log import AccessLogWriter
@@ -28,15 +27,11 @@ from .logging_config import log_event
 from .mirror_manager import manager
 from .mirror_record import record_registry
 from .mirror_runtime import VIEWER_DISCONNECT_GRACE
-from .services.alas_expiry_guard import AlasExpiryWorker
-from .services.alas_health_guard import health_check_loop
 from .services.push_service import push_loop
 
 
 log = logging.getLogger("webscrcpy.main")
 AUDIT_READ_BARRIER_TIMEOUT = 0.5
-ALAS_STATUS_CACHE_TTL_SECONDS = 120
-ALAS_STATUS_CACHE_MAX_ENTRIES = 256
 
 
 @dataclass
@@ -51,13 +46,6 @@ class RuntimeState:
     mirror_autostop_task: asyncio.Task | None = None
     account_expiration_task: asyncio.Task | None = None
     push_task: asyncio.Task | None = None
-    alas_health_task: asyncio.Task | None = None
-    alas_expiry_worker: AlasExpiryWorker | None = None
-    alas_health_status: dict[str, str] = field(default_factory=dict)
-    alas_health_last_result: dict[str, Any] = field(default_factory=dict)
-    alas_status_cache: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = field(default_factory=dict)
-    alas_status_cache_ttl: int = ALAS_STATUS_CACHE_TTL_SECONDS
-    alas_status_cache_max_entries: int = ALAS_STATUS_CACHE_MAX_ENTRIES
 
 
 def install_runtime(app: FastAPI) -> RuntimeState:
@@ -264,7 +252,6 @@ async def lifespan(app: FastAPI):
     autostop_loop = overrides.get("mirror_autostop_loop", mirror_autostop_loop)
     expiration_monitor = overrides.get("account_expiration_monitor", account_expiration_monitor)
     revoke_expired = overrides.get("revoke_expired_access_with_audit", revoke_expired_access_with_audit)
-    alas_health_loop_factory = overrides.get("alas_health_loop", health_check_loop)
     log.info("APP_STARTUP")
     from .deployment import prepare
     prepare()
@@ -274,8 +261,6 @@ async def lifespan(app: FastAPI):
     setup_logging()
     # 登录保护：读取管理后台保存的安全机制配置（未设置项回落环境变量默认值）。
     security.refresh_login_guard_config()
-    # ALAS 嵌入：普通用户可见性规则由后台配置，启动时水合成内存快照（逐帧策略读取它）。
-    alas_visibility.load_visibility_rules()
     dispatcher = dispatcher_factory(
         persist_audit_event_checked,
         maxsize=security.env_int("AUDIT_QUEUE_SIZE", DEFAULTS["AUDIT_QUEUE_SIZE"], 16, 65536),
@@ -310,7 +295,6 @@ async def lifespan(app: FastAPI):
     geo_updater.start()
     primary_error: BaseException | None = None
     cleanup_error: BaseException | None = None
-    alas_expiry_worker = state.alas_expiry_worker = AlasExpiryWorker()
 
     def note_cleanup_error(component: str, error: BaseException) -> None:
         nonlocal cleanup_error
@@ -330,11 +314,9 @@ async def lifespan(app: FastAPI):
         await adb_monitor.start()
         state.mirror_autostop_task = asyncio.create_task(autostop_loop())
         state.account_expiration_task = asyncio.create_task(
-            expiration_monitor(revoke_expired, maintenance=_run_storage_maintenance,
-                               after_revoke=alas_expiry_worker.submit_many)
+            expiration_monitor(revoke_expired, maintenance=_run_storage_maintenance)
         )
         state.push_task = asyncio.create_task(push_loop())
-        state.alas_health_task = asyncio.create_task(alas_health_loop_factory(state))
         # 登录保护：失败计数与 IP 封禁镜像到 SQLite（重启/发版不清零）。
         security.enable_login_guard_persistence()
         yield
@@ -343,19 +325,15 @@ async def lifespan(app: FastAPI):
         raise
     finally:
         log.info("APP_SHUTDOWN")
-        state.alas_expiry_worker = None
-        alas_expiry_worker.begin_shutdown()
         await asyncio.to_thread(security.stop_login_guard_persistence)
         tasks = (
             ("mirror_autostop", state.mirror_autostop_task),
             ("account_expiration", state.account_expiration_task),
             ("push", state.push_task),
-            ("alas_health", state.alas_health_task),
         )
         state.mirror_autostop_task = None
         state.account_expiration_task = None
         state.push_task = None
-        state.alas_health_task = None
         for component, task in tasks:
             if task is None:
                 continue
@@ -366,11 +344,6 @@ async def lifespan(app: FastAPI):
                 pass
             except BaseException as exc:
                 note_cleanup_error(component, exc)
-        try:
-            if not await asyncio.to_thread(alas_expiry_worker.stop):
-                log.warning("ALAS_EXPIRY_WORKER_STOP_TIMEOUT")
-        except BaseException as exc:
-            note_cleanup_error("alas_expiry", exc)
         try:
             await manager.stop_all()
         except BaseException as exc:

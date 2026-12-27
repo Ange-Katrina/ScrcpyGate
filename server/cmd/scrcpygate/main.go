@@ -50,7 +50,7 @@ func run(args []string) error {
 	if len(args) > 0 {
 		cmd, args = args[0], args[1:]
 	}
-	if len(args) != 0 && cmd != "ban" && cmd != "unban" && !(cmd == "alas-token-status" && len(args) == 1 && args[0] == "--check") {
+	if len(args) != 0 && cmd != "ban" && cmd != "unban" && !(cmd == "credential-status" && len(args) == 1 && args[0] == "--check") {
 		return errors.New("unexpected arguments")
 	}
 	switch cmd {
@@ -58,7 +58,7 @@ func run(args []string) error {
 		if !strings.EqualFold(os.Getenv("SCRCPYGATE_SHOW_GENERATED_PASSWORD"), "true") {
 			return errors.New("generated password output requires explicit authorization")
 		}
-	case "healthcheck", "serve", "ban", "ban-list", "unban", "geo-status", "geo-off", "generate-alas-key", "alas-token-status", "migrate-alas-token", "clear-alas-token":
+	case "healthcheck", "serve", "ban", "ban-list", "unban", "geo-status", "geo-off", "generate-alas-key", "credential-status", "rotate-credentials", "clear-alas-password":
 	default:
 		return errors.New("unknown command")
 	}
@@ -73,8 +73,8 @@ func run(args []string) error {
 		os.Unsetenv("ADB_SERVER_SOCKET")
 	}
 	dir := c.String("WEB_SCRCPY_DATA_DIR", "data")
-	if cmd == "alas-token-status" {
-		return storage.TokenStatus(dir)
+	if cmd == "credential-status" {
+		return storage.CredentialStatus(dir)
 	}
 	s, e := storage.Open(dir)
 	if e != nil {
@@ -160,13 +160,13 @@ func run(args []string) error {
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true, "mode": s.Setting("geo_mode", c.String("GEO_MODE", "off"))})
 	case "generate-alas-key":
 		e = s.Provision()
-	case "clear-alas-token":
-		e = s.Save(map[string]string{"alas_token": "", "alas_enabled": "false"})
-	case "migrate-alas-token":
+	case "clear-alas-password":
+		e = s.Save(map[string]string{"alas_password": "", "alas_enabled": "false"})
+	case "rotate-credentials":
 		if err := s.RotateCredentials(); err != nil {
 			return err
 		}
-		return storage.TokenStatus(dir)
+		return storage.CredentialStatus(dir)
 	}
 	if e != nil {
 		return e

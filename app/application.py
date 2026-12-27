@@ -7,12 +7,13 @@ import os
 from pathlib import Path
 
 from fastapi import FastAPI
+from starlette.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from . import security, web_ui
 from .config_defaults import DEFAULTS
 from .logging_config import setup_logging
-from .middleware import LocaleContextMiddleware, SelectiveGZipMiddleware, WebSocketAccessMiddleware, security_middleware
+from .middleware import LocaleContextMiddleware, WebSocketAccessMiddleware, security_middleware
 from .runtime import install_runtime, lifespan
 from .version import get_version
 from .routers import (
@@ -20,15 +21,12 @@ from .routers import (
     admin_access_log,
     admin_ban,
     admin_geo,
-    admin_alas,
     admin_audit,
     admin_overview,
     admin_push,
     admin_settings,
     admin_video,
     admin_workbench,
-    alas,
-    alas_embed,
     mirror,
     mirror_record,
     notifications,
@@ -54,7 +52,7 @@ def create_app() -> FastAPI:
     install_runtime(app)
     if os.environ.get("LOGIN_POW_PROVIDER", "").strip() not in {"", "builtin"}:
         logging.getLogger(__name__).warning("LOGIN_POW_PROVIDER 已停用，登录验证统一使用内置 PoW")
-    app.add_middleware(SelectiveGZipMiddleware, minimum_size=500)
+    app.add_middleware(GZipMiddleware, minimum_size=500)
     app.add_middleware(LocaleContextMiddleware)
     app.add_middleware(WebSocketAccessMiddleware)
     app.middleware("http")(security_middleware)
@@ -65,15 +63,10 @@ def create_app() -> FastAPI:
     app.mount("/vendor", StaticFiles(directory=STATIC_ROOT / "vendor"), name="vendor")
     app.mount("/css", StaticFiles(directory=STATIC_ROOT / "css"), name="css")
     web_ui.install(app)
-    # Keep this order aligned with the former route declaration order in
-    # app.main.  In particular, ALAS proxy paths must stay ahead of generic
-    # catch-all routes and WebSocket paths remain registered last.
     app.include_router(public.router)
     app.include_router(notifications.router)
     app.include_router(mirror.router)
     app.include_router(mirror_record.router)
-    app.include_router(alas.router)
-    app.include_router(alas_embed.router)
     app.include_router(admin_overview.router)
     app.include_router(admin_push.router)
     app.include_router(admin_access.router)
@@ -81,7 +74,6 @@ def create_app() -> FastAPI:
     app.include_router(admin_ban.router)
     app.include_router(admin_geo.router)
     app.include_router(admin_video.router)
-    app.include_router(admin_alas.router)
     app.include_router(admin_settings.router)
     app.include_router(admin_workbench.router)
     app.include_router(admin_audit.router)

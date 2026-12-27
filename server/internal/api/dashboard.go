@@ -31,7 +31,7 @@ func (s *Server) adminReports(r chi.Router) {
 
 // overviewAlas keeps the initial dashboard independent of remote availability.
 func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
-	v, err := s.runtimeSettings()
+	v, err := s.alasSettingsSnapshot()
 	if err != nil {
 		v.keyFailed = true
 	}
@@ -51,7 +51,7 @@ func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 		}
 		owners[a.Name] = a
 	}
-	configured := v.enabled && v.token != "" && !v.keyFailed
+	configured := v.enabled && !v.keyFailed
 	state := "disabled"
 	message := ""
 	selected := ""
@@ -70,9 +70,8 @@ func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 	if probe && configured {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		var ok bool
-		remote, ok = v.client.Catalog(ctx)
-		if !ok {
+		remote, err = v.client.Discover(ctx)
+		if err != nil {
 			message = "ALAS unavailable"
 			state = "unreachable"
 		} else {
@@ -113,7 +112,7 @@ func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 			state = "unreachable"
 		}
 	}
-	return M{"ok": !v.enabled || configured && failed == 0 && message == "", "settings": v.public(), "enabled": v.enabled, "token_set": v.token != "" || v.keyFailed, "configured": configured, "status": state, "task": task, "config": selected, "configs": names, "bound_configs": bound, "runtime_configs": remote, "config_statuses": statuses, "config_count": len(names), "running_count": running, "error": message, "catalog_error": message, "bindings": bindings}, nil
+	return M{"ok": !v.enabled || configured && failed == 0 && message == "", "settings": v.public(), "enabled": v.enabled, "password_set": v.password != "" || v.keyFailed, "configured": configured, "status": state, "task": task, "config": selected, "configs": names, "bound_configs": bound, "remote_configs": remote, "config_statuses": statuses, "config_count": len(names), "running_count": running, "error": message, "catalog_error": message, "bindings": bindings}, nil
 }
 
 // auditRows decodes metadata without exposing any raw serialized field.
@@ -214,7 +213,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "alerts unavailable")
 		return
 	}
-	activities, e := storage.Rows(s.db, `SELECT event_id,ts,username,actor_role,action,action AS action_code,target_type,target_id,outcome,outcome AS result,reason,severity,severity AS level,request_id,source_ip,detail,detail AS summary,metadata_json FROM audit_log WHERE action NOT IN ('authentication','admin_access','http_boundary','csrf_validation') AND NOT (action='alas_embed_ws_denied' AND reason='filtered') AND NOT (action='http_operation' AND reason IN ('http_404','http_405')) ORDER BY id DESC LIMIT 12`)
+	activities, e := storage.Rows(s.db, `SELECT event_id,ts,username,actor_role,action,action AS action_code,target_type,target_id,outcome,outcome AS result,reason,severity,severity AS level,request_id,source_ip,detail,detail AS summary,metadata_json FROM audit_log WHERE action NOT IN ('authentication','admin_access','http_boundary','csrf_validation') AND NOT (action='http_operation' AND reason IN ('http_404','http_405')) ORDER BY id DESC LIMIT 12`)
 	if e != nil {
 		fail(w, 503, "audit unavailable")
 		return

@@ -54,7 +54,7 @@ jobs:
           python tools/ci.py check-files
           python -m ruff check --no-cache app adb_manager.py scrcpy.py tools rtc/check_lab.py
           while IFS= read -r -d '' file; do node --check "$file"; done < <(git ls-files -z 'static/*.js' 'static/**/*.js')
-          for file in tools/*.sh rtc/*.sh server/internal/alas/bundle/*.sh; do sh -n "$file"; done
+          for file in tools/*.sh rtc/*.sh; do sh -n "$file"; done
           git diff --check
       - name: Validate both Compose deployment modes
         run: |
@@ -65,12 +65,9 @@ jobs:
           SG_PYTHON_INTEROP: '1'
           SG_RTC_INTEROP: '1'
           WEB_SCRCPY_DATA_DIR: ${{ runner.temp }}/sg-go-tests
-          SG_BUNDLE_ZIP: ${{ runner.temp }}/alas-runtime.zip
         run: |
           mkdir -p "$WEB_SCRCPY_DATA_DIR"
-          python -m tools.export_panel --check
           python -m tools.export_runtime --check
-          go -C server run ./cmd/alas-package > "$SG_BUNDLE_ZIP"
           python -m unittest discover -s tools -p 'check_*.py'
           python -m tools.ci_native
           node --test tools/check_*.js
@@ -160,7 +157,7 @@ jobs:
         run: sh tools/ci_smoke.sh "$IMAGE"
       - name: Verify Compose first login, password rotation and persistence
         run: python3 tools/ci_compose.py scrcpygate-ci:${{ matrix.arch }}
-      - name: Exercise the verified gateway and companion package
+      - name: Exercise the verified gateway with full-stack defaults
         run: |
           export SCRCPYGATE_IMAGE=scrcpygate-ci:${{ matrix.arch }}
           export WEB_SCRCPY_PORT=15000
@@ -170,28 +167,18 @@ jobs:
           trap 'compose down --volumes' EXIT
           # Validate the bundled gateway without starting a privileged emulator on the runner.
           compose up --no-build --pull never -d --wait --wait-timeout 120 --no-deps scrcpygate
-          compose exec -T scrcpygate test -s /app/link/config.json
-          compose exec -T scrcpygate test -s /app/link/overlay/sitecustomize.py
-          compose exec -T scrcpygate test -s /app/link/overlay/scrcpygate_runtime.py
           PREVIEW_TEST_PASSWORD=$(compose exec -T scrcpygate cat /app/data/initial_admin_password.txt)
           export PREVIEW_TEST_PASSWORD
           python3 -m tools.smoke_go --container-port 15000
           compose exec -T scrcpygate /app/bin/scrcpygate healthcheck
-          compose exec -T scrcpygate python -m app.cli alas-token-status --check | python3 -c 'import json,sys; assert json.load(sys.stdin)["current_key_valid"]'
+          compose exec -T scrcpygate python -m app.cli credential-status --check | python3 -c 'import json,sys; assert json.load(sys.stdin)["current_key_valid"]'
           compose exec -T scrcpygate python -c 'import os, onepush, workers.onepush.sender; assert os.geteuid() != 0'
           compose exec -T scrcpygate test -s /app/app/codec/codec-probe.jar
           compose exec -T scrcpygate test -x /app/bin/sg-bridge
-          compose cp scrcpygate:/app/build/alas-runtime.zip "$RUNNER_TEMP/alas-runtime.zip"
-          python3 - "$RUNNER_TEMP/alas-runtime.zip" <<'PY'
-          import hashlib, json, pathlib, sys, zipfile
-          source = pathlib.Path("server/internal/alas/bundle")
-          with zipfile.ZipFile(sys.argv[1]) as bundle:
-              hashes = json.loads(bundle.read("manifest.json"))["sha256"]
-              assert set(bundle.namelist()) == set(hashes) | {"manifest.json"}
-              assert {"launcher.py", "overlay/sitecustomize.py", "overlay/scrcpygate_runtime.py"} <= hashes.keys()
-              for name, digest in hashes.items():
-                  data = bundle.read(name)
-                  assert hashlib.sha256(data).hexdigest() == digest and data == (source / name).read_bytes()
+          compose exec -T scrcpygate python - <<'PY'
+          import sqlite3
+          db = sqlite3.connect("file:/app/data/webscrcpy.db?mode=ro", uri=True)
+          assert db.execute("SELECT username, config_name, device_id FROM user_alas_configs").fetchall() == [("admin", "alas", "redroid")]
           PY
       - uses: aquasecurity/setup-trivy@v0.3.1
         with:

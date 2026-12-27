@@ -183,8 +183,6 @@ class UserConnectionRegistry:
         """Database session IDs are already hashed. Never hash them a second time."""
         if not hashes:
             return 0
-        from .alas_gateway import revoke_source_sessions
-        revoke_source_sessions(hashes)
         normalized = self._normalize_username(username)
         batches = await self._snapshot_for_revocation((normalized,), session_hashes=hashes)
         connections = batches.get(normalized, ())

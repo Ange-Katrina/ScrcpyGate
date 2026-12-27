@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -232,7 +233,7 @@ func (c Client) open(ctx context.Context, name string) (*session, error) {
 	s := &session{conn: conn, cancel: stop, frames: make(chan frame, 32), instances: map[string]string{}, menu: map[string]string{}, pins: map[string]string{}}
 	go s.pump(life)
 	for !s.initialized && err == nil {
-		_, err = s.next(limit, c.token)
+		_, err = s.next(limit, c.password)
 	}
 	if err == nil && name != "" {
 		s.name = name
@@ -287,8 +288,23 @@ func (s *session) action(ctx context.Context, op string, allowed func() bool) er
 	return nil
 }
 
+// A native scheduler and its configuration share one writer, even during OnePush sync.
+var writers sync.Map
+
+// beginChange binds a write to this endpoint and instance until readback completes.
+func (c Client) beginChange(name string) (func(), bool) {
+	key := [2]string{c.Base, strings.ToLower(name)}
+	_, busy := writers.LoadOrStore(key, struct{}{})
+	return func() { writers.Delete(key) }, !busy
+}
+
 // Control uses a fresh session so a failed callback cannot affect a later request.
 func (c Client) Control(ctx context.Context, name, op string, allowed func() bool) error {
+	release, ok := c.beginChange(name)
+	if !ok {
+		return ErrConflict
+	}
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	s, e := c.open(ctx, name)

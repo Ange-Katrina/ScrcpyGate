@@ -14,7 +14,6 @@ from ..http_helpers import (
     register_current_user_websocket,
     reject_unauthenticated_websocket,
 )
-from ..services.alas_exit_guard import note_connected, note_disconnected
 from ..services.audit_service import audit_websocket_event
 from ..mirror_manager import manager
 from ..mirror_websocket import control_socket, video_socket
@@ -167,10 +166,8 @@ async def ws_events(websocket: WebSocket):
 
     if not await register_current_user_websocket(websocket, user, session_id=session_id):
         return
-    note_connected(username)
     try:
         await websocket.accept()
         await manager.register_event_ws(websocket, username, session_check=session_check)
     finally:
         await account_connections.unregister(username, websocket, session_id)
-        note_disconnected(username, has_other_connections=manager.event_connection_count(username) > 0)

@@ -6,44 +6,10 @@ import (
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/storage"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
 )
-
-// emulatorSerial recognizes all three shipped ALAS schemas before considering a unique custom emulator section.
-func emulatorSerial(doc M) string {
-	if data, ok := doc["data"].(M); ok {
-		doc = data
-	}
-	serial := func(raw any) string {
-		block, _ := raw.(M)
-		s, _ := block["Serial"].(string)
-		return strings.TrimSpace(s)
-	}
-	for _, keys := range [][2]string{{"Alas", "Emulator"}, {"Fpy", "FpyEmulator"}, {"Maa", "MaaEmulator"}} {
-		node, _ := doc[keys[0]].(M)
-		if s := serial(node[keys[1]]); s != "" {
-			return s
-		}
-	}
-	found := ""
-	for _, group := range doc {
-		node, _ := group.(M)
-		for key, item := range node {
-			if strings.HasSuffix(strings.ToLower(key), "emulator") {
-				if s := serial(item); s != "" {
-					if found != "" && found != s {
-						return ""
-					}
-					found = s
-				}
-			}
-		}
-	}
-	return found
-}
 
 // adbEndpoint requires an explicit port and never matches loopback, wildcard or USB serials.
 func adbEndpoint(raw string) (string, string) {
@@ -73,7 +39,7 @@ func adbEndpoint(raw string) (string, string) {
 func (s *Server) alasMatches(w http.ResponseWriter, r *http.Request) {
 	save := r.Method == "POST"
 	u := current(r)
-	out := M{"ok": false, "error": "ALAS_RUNTIME_NOT_CONFIGURED"}
+	out := M{"ok": false, "error": "ALAS_NOT_CONFIGURED"}
 	matches, created, skipped := []M{}, []M{}, []M{}
 	if save {
 		out["created"], out["skipped"] = created, skipped
@@ -81,16 +47,16 @@ func (s *Server) alasMatches(w http.ResponseWriter, r *http.Request) {
 	} else {
 		out["matches"] = matches
 	}
-	v, e := s.runtimeSettings()
-	if e != nil || !v.enabled || v.token == "" {
+	v, e := s.alasSettingsSnapshot()
+	if e != nil || !v.enabled || v.keyFailed {
 		reply(w, 200, out)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	names, ok := v.client.Catalog(ctx)
-	if !ok || len(names) == 0 {
-		out["error"] = "ALAS_RUNTIME_CATALOG_EMPTY"
+	names, err := v.client.Discover(ctx)
+	if err != nil || len(names) == 0 {
+		out["error"] = "ALAS_CATALOG_EMPTY"
 		reply(w, 200, out)
 		return
 	}
@@ -118,13 +84,20 @@ func (s *Server) alasMatches(w http.ResponseWriter, r *http.Request) {
 	}
 	truncated := false
 	for _, name := range names {
-		data, code := v.client.Do(ctx, "config", name, "", nil)
-		addr, state := adbEndpoint(emulatorSerial(data))
+		page, err := v.client.Fields(ctx, name, "", true)
+		var serial string
+		for _, field := range page.Fields {
+			if strings.HasSuffix(field.Name, "Emulator_Serial") {
+				serial, _ = field.Value.(string)
+				break
+			}
+		}
+		addr, state := adbEndpoint(serial)
 		item := M{"config_name": name, "address": addr}
 		candidates := byEndpoint[addr]
 		switch {
-		case code != 200 || data == nil:
-			state = "runtime_error"
+		case err != nil:
+			state = "connection_error"
 			truncated = true
 			item["detail"] = "ALAS unavailable"
 		case state != "":
@@ -148,8 +121,8 @@ func (s *Server) alasMatches(w http.ResponseWriter, r *http.Request) {
 			} else if state == "matched" {
 				d := candidates[0]
 				id := d["id"].(string)
-				currentRuntime, err := s.runtimeSettings()
-				if err != nil || currentRuntime.activeClient() != v.client || !s.sessionValid(u) {
+				currentAlas, err := s.alasSettingsSnapshot()
+				if err != nil || currentAlas.activeClient() != v.client || !s.sessionValid(u) {
 					fail(w, 409, "runtime or login changed")
 					return
 				}
@@ -183,109 +156,10 @@ func (s *Server) alasMatches(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, out)
 }
 
-// configFields forwards only the scoped field contract to runtimes that support revision-checked task edits.
-func (s *Server) configFields(w http.ResponseWriter, r *http.Request) {
-	q, e := url.ParseQuery(r.URL.RawQuery)
-	name := alas.Name(q.Get("config"))
-	if e != nil || len(q) != 2 || len(q["config"]) != 1 || len(q["device_id"]) != 1 || name == "" || q.Get("device_id") == "" {
-		fail(w, 400, "select device and configuration")
-		return
-	}
-	u := current(r)
-	id, e := s.db.ResolveDevice(q.Get("device_id"))
-	if e != nil {
-		fail(w, 404, "device not found")
-		return
-	}
-	write := r.Method != "GET"
-	validate := r.Method == "POST"
-	op := "config-fields"
-	var data M
-	if write {
-		if !body(w, r, &data) {
-			return
-		}
-		_, changes := data["changes"].(M)
-		_, revision := data["revision"].(string)
-		if !changes || !revision || len(data) != 2 {
-			fail(w, 400, "invalid edit")
-			return
-		}
-		if validate {
-			op += "/validate"
-		}
-	}
-	v, e := s.runtimeSettings()
-	if e != nil {
-		fail(w, 502, "ALAS unavailable")
-		return
-	}
-	a, ok := s.chooseBinding(u, id, name)
-	allowed := func() bool {
-		active, err := s.runtimeSettings()
-		latest, found := s.chooseBinding(u, id, name)
-		return err == nil && active.activeClient() == v.activeClient() && found && latest == a && s.sessionValid(u) && s.canDevice(u.Name, id, false)
-	}
-	if !ok || !u.Active() || write && !a.Edit || !allowed() {
-		fail(w, 403, "configuration denied")
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
-	defer cancel()
-	var payload any
-	if write {
-		payload = data
-	}
-	doc, status := v.activeClient().Authorized(ctx, op, a.Name, "", payload, allowed)
-	switch status {
-	case 409:
-		fail(w, 409, "configuration changed or running")
-		return
-	case 413:
-		fail(w, 413, "edit too large")
-		return
-	case 403:
-		fail(w, 403, "configuration denied")
-		return
-	case 400:
-		if write {
-			fail(w, 400, "invalid edit")
-			return
-		}
-	}
-	rev, valid := doc["revision"].(string)
-	if status != 200 || !valid || doc["ok"] != true || doc["config"] != a.Name {
-		fail(w, 502, "ALAS field API unavailable")
-		return
-	}
-	if !allowed() {
-		fail(w, 403, "configuration denied")
-		return
-	}
-	out := M{"config": a.Name, "revision": rev, "can_edit": a.Edit}
-	if validate {
-		if doc["valid"] != true || rev != data["revision"] {
-			fail(w, 502, "validation unavailable")
-			return
-		}
-		out["valid"] = true
-	} else if write {
-		u.action = "alas_fields_update"
-	} else {
-		fields, _ := doc["fields"].([]any)
-		if len(fields) == 0 {
-			fail(w, 502, "no fields")
-			return
-		}
-		out["fields"], out["status"] = fields, doc["status"]
-	}
-	reply(w, 200, out)
-}
-
-// checkRuntimeHealth keeps a failed catalog from erasing the previous running baseline.
-func (s *Server) checkRuntimeHealth(ctx context.Context, v runtimeSettings, previous map[string]string) map[string]string {
-	names, ok := v.activeClient().Catalog(ctx)
-	if !ok {
+// checkAlasHealth keeps a failed catalog from erasing the previous running baseline.
+func (s *Server) checkAlasHealth(ctx context.Context, v alasSettingsSnapshot, previous map[string]string) map[string]string {
+	names, err := v.activeClient().Discover(ctx)
+	if err != nil {
 		return previous
 	}
 	states := map[string]string{}
@@ -293,7 +167,7 @@ func (s *Server) checkRuntimeHealth(ctx context.Context, v runtimeSettings, prev
 		if ctx.Err() != nil {
 			return previous
 		}
-		st := v.runtimeStatus(ctx, name)
+		st := v.alasStatus(ctx, name)
 		state, _ := st["status"].(string)
 		state = strings.ToLower(state)
 		states[name] = state
@@ -307,7 +181,7 @@ func (s *Server) checkRuntimeHealth(ctx context.Context, v runtimeSettings, prev
 			continue
 		}
 		allowed := func() bool {
-			active, e := s.runtimeSettings()
+			active, e := s.alasSettingsSnapshot()
 			if e != nil || !active.enabled || v.client != active.client || ctx.Err() != nil {
 				return false
 			}
@@ -341,13 +215,13 @@ func (s *Server) monitorHealth(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-			v, e := s.runtimeSettings()
+			v, e := s.alasSettingsSnapshot()
 			if e != nil || !v.enabled || v.client != last {
 				previous = nil
 			}
-			if e == nil && v.enabled && v.token != "" {
+			if e == nil && v.enabled && !v.keyFailed {
 				last = v.client
-				previous = s.checkRuntimeHealth(ctx, v, previous)
+				previous = s.checkAlasHealth(ctx, v, previous)
 			}
 			timer.Reset(interval)
 		}

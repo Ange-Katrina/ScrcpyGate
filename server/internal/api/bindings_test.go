@@ -2,9 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -27,7 +24,7 @@ func addViewer(t *testing.T, s *Server) (string, string) {
 	return sid, u.CSRF
 }
 
-// TestAlasBindings runs the administrator and viewer paths against one simulated legacy Runtime.
+// TestAlasBindings runs the administrator and viewer paths against a simulated native PyWebIO server.
 func TestAlasBindings(t *testing.T) {
 	s, db := fixture(t)
 	if e := db.Provision(); e != nil {
@@ -48,35 +45,15 @@ func TestAlasBindings(t *testing.T) {
 	}
 	var actions atomic.Int32
 	var stopFails atomic.Bool
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Alas-Gyre-Token") != "demo-value" {
-			w.WriteHeader(403)
-			return
-		}
-		if r.URL.Query().Get("config") != "Demo" {
-			t.Error("unbound configuration", r.URL)
-			w.WriteHeader(404)
-			return
-		}
-		if r.Method == "POST" {
-			actions.Add(1)
-			if stopFails.Load() && strings.HasSuffix(r.URL.Path, "stop") {
-				w.WriteHeader(409)
-				return
-			}
-			if strings.HasSuffix(r.URL.Path, "restart") {
-				w.WriteHeader(404)
-				return
-			}
-		}
-		fmt.Fprint(w, `{"ok":true,"config":"Demo","status":"idle","task":"sample","info":"private-field"}`)
-	}))
+	up := serveALAS(t, testALAS{password: "demo-value", names: []string{"Demo"},
+		state:  func(name string) bool { return stopFails.Load() },
+		action: func(name, op string) bool { actions.Add(1); return !stopFails.Load() }})
 	defer up.Close()
-	token, e := db.Seal("v1:", "demo-value")
+	token, e := db.Seal("a1:", "demo-value")
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e = db.Save(map[string]string{"alas_enabled": "true", "alas_base_url": up.URL, "alas_token": token}); e != nil {
+	if e = db.Save(map[string]string{"alas_enabled": "true", "alas_base_url": up.URL, "alas_password": token}); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = db.Exec(`INSERT INTO devices(id,name,address,created_at) VALUES ('internal','demo','10.0.0.7:5555','today'),('other','second','10.0.0.8:5555','today')`); e != nil {
@@ -107,18 +84,26 @@ func TestAlasBindings(t *testing.T) {
 	if json.Unmarshal([]byte(data), &catalog) != nil || len(catalog.Configs) != 1 || !strings.HasPrefix(catalog.Configs[0].ID, "dev_") {
 		t.Fatal(data)
 	}
-	check("GET", "/api/alas/status?config=Demo&device_id="+catalog.Configs[0].ID, "", user, csrf, 200, `"task":"sample"`)
+	if !strings.Contains(data, `"device_name":"demo"`) {
+		t.Fatal("missing public label", data)
+	}
+	fields := "/api/alas/config-fields?config=Demo&device_id=" + catalog.Configs[0].ID
+	check("GET", fields, "", user, csrf, 200, `"can_edit":false`)
+	check("GET", fields+"&task=Alas", "", user, csrf, 400, "")
+	check("GET", fields+"&task=Main&task=Alas", "", user, csrf, 400, "")
+	check("PUT", fields+"&task=Main", "{}", user, csrf, 403, "")
+	check("GET", "/api/alas/status?config=Demo&device_id="+catalog.Configs[0].ID, "", user, csrf, 200, `"status":"idle"`)
 	check("GET", "/api/alas/status?config=Unbound", "", user, csrf, 403, "")
 	check("POST", run, selectConfig, user, csrf, 403, "")
 	check("PUT", permissions, binding+`,"can_run":true}`, admin, key, 200, `"can_run":true`)
 	check("PUT", permissions, strings.Replace(binding, "internal", "other", 1)+"}", admin, key, 409, "alas_binding_move_confirm")
-	check("POST", run, selectConfig, user, csrf, 200, `"action":"restart"`)
-	if actions.Load() != 3 {
+	check("POST", run, selectConfig, user, csrf, 200, `"action":"start"`)
+	if actions.Load() != 1 {
 		t.Fatal(actions.Load())
 	}
 	stopFails.Store(true)
-	check("POST", run, selectConfig, user, csrf, 200, `"status_code":409`)
-	if actions.Load() != 5 {
+	check("POST", run, selectConfig, user, csrf, 200, `"status_code":502`)
+	if actions.Load() != 2 {
 		t.Fatal("started after stop failure")
 	}
 	if _, e = db.Exec("UPDATE users SET expires_at=1 WHERE username='viewer'"); e != nil {
@@ -134,7 +119,7 @@ func TestAlasBindings(t *testing.T) {
 		t.Fatal("permission leak", n, e)
 	}
 	check("POST", run, selectConfig, user, csrf, 403, "")
-	if actions.Load() != 5 {
+	if actions.Load() != 2 {
 		t.Fatal("unexpected task control")
 	}
 }

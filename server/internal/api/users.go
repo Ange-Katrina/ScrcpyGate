@@ -146,7 +146,6 @@ func (s *Server) users(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		u.action = "user_upsert"
-		s.gateway.revoke(name)
 		if remove || hash != "" || before.role != after.role || before.enabled != after.enabled || before.expires != after.expires || after.must {
 			s.live.revoke(name, "")
 		}

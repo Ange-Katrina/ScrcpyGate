@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from .. import security
 from ..http_helpers import parse_body
-from ..services import alas_push, push_service
+from ..services import push_service
 from ..services.audit_service import audit_request
 
 router = APIRouter()
@@ -18,28 +18,6 @@ router = APIRouter()
 async def read_deliveries(request: Request):
     security.require_admin(request)
     return {"items": await asyncio.to_thread(push_service.recent_deliveries)}
-
-
-@router.get("/api/admin/push/alas-template")
-async def read_alas_template(request: Request):
-    security.require_admin(request)
-    return await asyncio.to_thread(alas_push.template_settings)
-
-
-@router.put("/api/admin/push/alas-template")
-async def write_alas_template(request: Request):
-    security.verify_csrf(request)
-    admin = security.require_admin(request)
-    payload = await parse_body(request)
-    try:
-        result = await asyncio.to_thread(
-            alas_push.save_template, str(payload.get("config_name") or ""),
-            str(payload.get("recipient_field") or ""),
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    audit_request(request, admin, "alas_push_template_update", target_type="settings", target_id="alas_onepush")
-    return result
 
 
 @router.get("/api/admin/push")

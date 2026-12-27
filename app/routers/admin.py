@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from .. import alas, i18n, security, storage
+from .. import i18n, security, storage
 from ..account_access import account_connections
 from ..adb_monitor import adb_monitor
 from ..devices import devices_payload
@@ -24,15 +24,6 @@ from ..logging_config import logging_health
 from ..mirror_manager import manager
 from ..mirror_runtime import acquire_control_lock
 from ..runtime import runtime_for
-from ..services.alas_service import (
-    _admin_alas_call,
-    admin_alas_overview,
-    admin_alas_payload,
-    admin_alas_permissions_payload,
-    admin_overview_storage_payload,
-    bound_alas_config_names,
-    clear_alas_status_cache,
-)
 from ..services.audit_service import (
     AUDIT_EXPORT_MAX_ROWS,
     SQLITE_INT_MAX,
@@ -45,7 +36,6 @@ from ..services.audit_service import (
     collect_audit_export as _collect_audit_export,
 )
 from ..services.mirror_service import resolve_device_or_404
-from ..workers import ALAS_OVERVIEW_MAX_WORKERS
 from .admin_access import (
     admin_adb_status,
     admin_delete_device,
@@ -64,22 +54,6 @@ from .admin_access import (
     admin_users,
     router as access_router,
 )
-from .admin_alas import (
-    admin_alas,
-    admin_alas_check,
-    admin_alas_config,
-    admin_alas_configs,
-    admin_alas_features,
-    admin_alas_permissions,
-    admin_alas_visibility,
-    admin_save_alas,
-    admin_save_alas_config,
-    admin_save_alas_features,
-    admin_save_alas_visibility,
-    admin_set_alas_permission,
-    admin_toggle_alas,
-    router as alas_router,
-)
 from .admin_audit import (
     admin_alerts,
     admin_audit_event,
@@ -95,7 +69,6 @@ from .admin_overview import (
     _dashboard_activity_projection,
     admin_dashboard_snapshot,
     admin_overview,
-    admin_overview_alas,
     router as overview_router,
 )
 from .admin_settings import (
@@ -139,7 +112,6 @@ from .admin_workbench import (
 )
 
 AUDIT_EXPORT_MAX_SECONDS = 31 * 24 * 60 * 60
-ADMIN_ALAS_OVERVIEW_CONCURRENCY = ALAS_OVERVIEW_MAX_WORKERS
 
 
 # Compatibility aggregate only.  The application factory does not register
@@ -149,7 +121,6 @@ for _group_router in (
     overview_router,
     access_router,
     video_router,
-    alas_router,
     settings_router,
     workbench_router,
     audit_router,
@@ -159,13 +130,11 @@ router = all_router
 
 
 __all__ = [
-    "ADMIN_ALAS_OVERVIEW_CONCURRENCY",
     "AUDIT_EXPORT_MAX_ROWS",
     "AUDIT_EXPORT_MAX_SECONDS",
     "SQLITE_INT_MAX",
     "_DASHBOARD_ACTION_LABELS",
     "_UI_SETTING_FIELDS",
-    "_admin_alas_call",
     "_admin_video_preset_payload",
     "_audit_csv_cell",
     "_audit_filter_int",
@@ -180,13 +149,6 @@ __all__ = [
     "account_connections",
     "acquire_control_lock",
     "admin_adb_status",
-    "admin_alas",
-    "admin_alas_check",
-    "admin_alas_config",
-    "admin_alas_configs",
-    "admin_alas_features",
-    "admin_alas_permissions",
-    "admin_alas_visibility",
     "admin_dashboard_snapshot",
     "admin_delete_device",
     "admin_delete_user",
@@ -196,24 +158,17 @@ __all__ = [
     "admin_login_guard",
     "admin_login_guard_unlock",
     "admin_overview",
-    "admin_overview_alas",
     "admin_permissions",
     "admin_reconnect_adb_device",
     "admin_replace_user_permissions",
     "admin_reset_workbench",
     "admin_resolve_alert",
-    "admin_save_alas",
-    "admin_save_alas_config",
-    "admin_save_alas_features",
-    "admin_save_alas_visibility",
     "admin_save_login_guard",
     "admin_save_ui_settings",
     "admin_save_video_settings",
     "admin_save_workbench",
-    "admin_set_alas_permission",
     "admin_set_permission",
     "admin_test_adb_device",
-    "admin_toggle_alas",
     "admin_transfer_control",
     "admin_ui_settings",
     "admin_ui_settings_export",
@@ -242,11 +197,8 @@ __all__ = [
     "admin_logs",
     "admin_runtime_logs",
     "admin_sessions",
-    "alas_router",
     "audit_request",
     "audit_router",
-    "bound_alas_config_names",
-    "clear_alas_status_cache",
     "devices_payload",
     "i18n",
     "logging_health",
@@ -265,11 +217,6 @@ __all__ = [
     "video_option_error_message",
     "video_router",
     "workbench_router",
-    "alas",
     "adb_monitor",
-    "admin_alas_overview",
-    "admin_alas_payload",
-    "admin_alas_permissions_payload",
-    "admin_overview_storage_payload",
     "audit_websocket_event",
 ]

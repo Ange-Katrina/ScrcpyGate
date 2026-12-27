@@ -2,16 +2,13 @@ package api
 
 import (
 	"encoding/json"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 )
 
-// TestRuntimeMatchesAndFields verifies exact address matching, manual grant preservation and field scoping.
-func TestRuntimeMatchesAndFields(t *testing.T) {
+// TestNativeMatchesAndFields verifies exact address matching, manual grant preservation and field scoping.
+func TestNativeMatchesAndFields(t *testing.T) {
 	s, db := fixture(t)
 	admin, key := adminSession(t, s)
 	user, k := addViewer(t, s)
@@ -19,38 +16,19 @@ func TestRuntimeMatchesAndFields(t *testing.T) {
 		t.Fatal(e)
 	}
 	var restarts atomic.Int32
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Alas-Gyre-Token") != "test-runtime" {
-			w.WriteHeader(401)
-			return
-		}
-		name := r.URL.Query().Get("config")
-		switch strings.TrimPrefix(r.URL.Path, "/api/gyre/") {
-		case "configs":
-			fmt.Fprint(w, `{"configs":["Demo","Loop"]}`)
-		case "config":
-			addr := "host.test:5555"
-			if name == "Loop" {
-				addr = "127.0.0.1:5555"
+	up := serveALAS(t, testALAS{password: "test-runtime", names: []string{"Demo", "Loop"},
+		action: func(name, op string) bool {
+			if name == "Demo" && op == "start" {
+				restarts.Add(1)
 			}
-			json.NewEncoder(w).Encode(M{"config": name, "data": M{"Alas": M{"Emulator": M{"Serial": addr}}}})
-		case "config-fields", "config-fields/validate":
-			fmt.Fprint(w, `{"config":"Demo","ok":true,"revision":"r","fields":[{"id":"task"}],"valid":true,"token":"hidden"}`)
-		case "status":
-			fmt.Fprintf(w, `{"config":%q,"ok":true,"status":"idle"}`, name)
-		case "restart":
-			restarts.Add(1)
-			fmt.Fprint(w, `{"ok":true}`)
-		default:
-			w.WriteHeader(404)
-		}
-	}))
+			return true
+		}})
 	defer up.Close()
-	token, e := db.Seal("v1:", "test-runtime")
+	token, e := db.Seal("a1:", "test-runtime")
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e = db.Save(map[string]string{"alas_enabled": "true", "alas_base_url": up.URL, "alas_token": token}); e != nil {
+	if e = db.Save(map[string]string{"alas_enabled": "true", "alas_base_url": up.URL, "alas_password": token}); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = db.Exec("INSERT INTO devices(id,name,address,created_at) VALUES('raw-id','desk','HOST.test:5555','')"); e != nil {
@@ -69,21 +47,27 @@ func TestRuntimeMatchesAndFields(t *testing.T) {
 	}
 	path := "/api/alas/config-fields"
 	query := "?device_id=" + device + "&config=Demo"
-	if w := call(s, "GET", path+query, "", user, k); w.Code != 200 || strings.Contains(w.Body.String(), "hidden") {
+	if w := call(s, "GET", path+query, "", user, k); w.Code != 200 || strings.Contains(w.Body.String(), "private-field") || !strings.Contains(w.Body.String(), "Main_Scheduler_Enable") {
 		t.Fatal(w.Code, w.Body)
 	}
 	data := `{"revision":"r","changes":{"task":true}}`
 	if w := call(s, "PUT", path+query, data, user, k); w.Code != 403 {
 		t.Fatal(w.Code, w.Body)
 	}
-	if w := call(s, "POST", path+"/validate"+query, data, admin, key); w.Code != 200 {
+	if w := call(s, "GET", path+query+"&task=Alas", "", user, k); w.Code != 400 {
+		t.Fatal(w.Code, w.Body)
+	}
+	if w := call(s, "GET", "/api/alas/logs?device_id="+device+"&config=Loop", "", user, k); w.Code != 403 {
+		t.Fatal(w.Code)
+	}
+	if w := call(s, "PUT", path+query+"&task=Main", data, admin, key); w.Code != 409 {
 		t.Fatal(w.Code, w.Body)
 	}
 	if w := call(s, "GET", path+query+"&config=Loop", "", user, k); w.Code != 400 {
 		t.Fatal(w.Code, w.Body)
 	}
-	v, _ := s.runtimeSettings()
-	s.checkRuntimeHealth(t.Context(), v, map[string]string{"Demo": "running"})
+	v, _ := s.alasSettingsSnapshot()
+	s.checkAlasHealth(t.Context(), v, map[string]string{"Demo": "running"})
 	if restarts.Load() != 1 {
 		t.Fatal("restarted intentionally idle task", restarts.Load())
 	}

@@ -15,17 +15,15 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 
 from .application import app, create_app
-from . import alas, alas_gateway, security, storage
+from . import security, storage
 from .account_access import account_connections, account_expiration_monitor
 from .adb_monitor import adb_monitor
 from .audit_dispatcher import AuditDispatcher
-from .middleware import LocaleContextMiddleware, SelectiveGZipMiddleware
+from .middleware import LocaleContextMiddleware
 from .mirror_manager import manager
 from .mirror_runtime import acquire_control_lock, release_control_lock
 from .mirror_websocket import control_socket, video_socket
 from .http_helpers import (
-    ALAS_EMBED_DENIED_DEFAULT_MESSAGE_KEY,
-    ALAS_EMBED_DENIED_MESSAGE_KEYS,
     API_REQUEST_BODY_MAX_BYTES,
     REQUEST_BODY_IDLE_TIMEOUT_DETAIL,
     REQUEST_BODY_IDLE_TIMEOUT_SECONDS,
@@ -33,12 +31,6 @@ from .http_helpers import (
     SERVER_ERROR_MESSAGE_KEYS,
     _locale_vary_header,
     _read_request_body_limited,
-    alas_embed_denial_detail,
-    alas_embed_denied_html_response,
-    alas_embed_denied_message,
-    alas_embed_reason_code,
-    alas_embed_return_url,
-    alas_embed_route_class,
     audit_detail,
     parse_bool,
     parse_body,
@@ -71,11 +63,6 @@ from .services.audit_service import (
     safe_log_path as _safe_log_path,
     should_audit_http_failure as _should_audit_http_failure,
 )
-from .services.alas_service import (
-    _admin_alas_call,
-    admin_alas_payload,
-    alas_binding_for_user,
-)
 from .services.domain_helpers import fullscreen_video_options, user_video_options
 from .services.mirror_service import (
     public_mirror_failure,
@@ -83,19 +70,10 @@ from .services.mirror_service import (
     resolve_device_or_404,
 )
 from .video_options import profile_payloads, public_video_options
-from .routers import admin as admin_router
-from .routers import alas as alas_router
-
-
-# A small number of integrations invoke this read-only route handler directly.
-# The HTTP route itself is registered by ``public.router``.
-api_alas_status = alas_router.api_alas_status
-
 
 # These constants were imported by deployment diagnostics and focused tests
 # before the module split.  Keep them as read-only compatibility values.
 AUDIT_EXPORT_MAX_SECONDS = 31 * 24 * 60 * 60
-ADMIN_ALAS_OVERVIEW_CONCURRENCY = admin_router.ADMIN_ALAS_OVERVIEW_CONCURRENCY
 
 
 @asynccontextmanager
@@ -135,8 +113,6 @@ __all__ = [
     "RuntimeState",
     "security",
     "storage",
-    "alas",
-    "alas_gateway",
     "manager",
     "adb_monitor",
     "account_connections",
@@ -150,13 +126,10 @@ __all__ = [
     "public_video_options",
     # Stable direct-import compatibility names retained for the transition.
     "LocaleContextMiddleware",
-    "SelectiveGZipMiddleware",
     "acquire_control_lock",
     "control_socket",
     "release_control_lock",
     "video_socket",
-    "ALAS_EMBED_DENIED_DEFAULT_MESSAGE_KEY",
-    "ALAS_EMBED_DENIED_MESSAGE_KEYS",
     "API_REQUEST_BODY_MAX_BYTES",
     "REQUEST_BODY_IDLE_TIMEOUT_DETAIL",
     "REQUEST_BODY_IDLE_TIMEOUT_SECONDS",
@@ -164,12 +137,6 @@ __all__ = [
     "SERVER_ERROR_MESSAGE_KEYS",
     "_locale_vary_header",
     "_read_request_body_limited",
-    "alas_embed_denial_detail",
-    "alas_embed_denied_html_response",
-    "alas_embed_denied_message",
-    "alas_embed_reason_code",
-    "alas_embed_return_url",
-    "alas_embed_route_class",
     "audit_detail",
     "parse_bool",
     "redirect_to_login",
@@ -190,13 +157,8 @@ __all__ = [
     "_flush_request_audit_events",
     "_safe_log_path",
     "_should_audit_http_failure",
-    "_admin_alas_call",
-    "admin_alas_payload",
-    "alas_binding_for_user",
     "public_mirror_failure",
     "public_sessions_for_user",
     "resolve_device_or_404",
-    "api_alas_status",
     "AUDIT_EXPORT_MAX_SECONDS",
-    "ADMIN_ALAS_OVERVIEW_CONCURRENCY",
 ]

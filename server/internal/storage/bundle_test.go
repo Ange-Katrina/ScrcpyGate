@@ -1,9 +1,6 @@
 package storage
 
 import (
-	"encoding/json"
-	"os"
-	"path/filepath"
 	"testing"
 )
 
@@ -15,35 +12,15 @@ func TestBundleFirstBoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	path := filepath.Join(dir, "link", "config.json")
-	t.Setenv("SCRCPYGATE_BUNDLE_CONFIG", path)
-	if err = s.Provision(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.InitAdmin("", true); err == nil {
-		t.Fatal("missing shared volume should roll back admin creation")
-	}
-	if err = os.Mkdir(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("SCRCPYGATE_FULL", "true")
 	if _, err = s.InitAdmin("", true); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var config map[string]string
-	if err = json.Unmarshal(data, &config); err != nil {
-		t.Fatal(err)
-	}
-	sealed := s.Setting("alas_token", "")
-	token, err := s.Unseal("v1:", sealed)
-	if err != nil || len(token) < 32 || token != config["api_token"] || token == sealed {
-		t.Fatal("invalid companion token")
+	if s.Setting("alas_password", "") != "" {
+		t.Fatal("unexpected credential")
 	}
 	if s.Setting("alas_enabled", "") != "true" || s.Setting("alas_base_url", "") != "http://alas:22267" {
-		t.Fatal("missing companion")
+		t.Fatal("missing native ALAS")
 	}
 	var n int
 	err = s.QueryRow(`SELECT count(*) FROM user_alas_configs a JOIN user_devices u USING(username, device_id)
@@ -58,7 +35,7 @@ func TestBundleFirstBoot(t *testing.T) {
 	if _, err = s.InitAdmin("", true); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.QueryRow("SELECT count(*) FROM devices").Scan(&n); err != nil || n != 0 || s.Setting("alas_enabled", "") != "false" || s.Setting("alas_token", "") != sealed {
+	if err = s.QueryRow("SELECT count(*) FROM devices").Scan(&n); err != nil || n != 0 || s.Setting("alas_enabled", "") != "false" {
 		t.Fatal("reset operator changes")
 	}
 }
@@ -70,12 +47,12 @@ func TestExistingAdminSkipsBundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	t.Setenv("SCRCPYGATE_BUNDLE_CONFIG", "")
+	t.Setenv("SCRCPYGATE_FULL", "")
 	if _, err = s.InitAdmin("standalone-password", false); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("SCRCPYGATE_BUNDLE_CONFIG", filepath.Join(s.Dir, "config.json"))
-	if _, err = s.InitAdmin("", true); err != nil || s.Setting("alas_enabled", "") != "false" || s.Setting("alas_token", "") != "" {
+	t.Setenv("SCRCPYGATE_FULL", "true")
+	if _, err = s.InitAdmin("", true); err != nil || s.Setting("alas_enabled", "") != "false" || s.Setting("alas_password", "") != "" {
 		t.Fatal("existing settings changed", err)
 	}
 }

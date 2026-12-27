@@ -32,7 +32,7 @@ class ComposeTests(unittest.TestCase):
         base = self.render("compose.yaml")
         self.assertEqual(set(base["services"]), {"scrcpygate"})
         gateway = base["services"]["scrcpygate"]
-        self.assertNotIn("SCRCPYGATE_BUNDLE_CONFIG", gateway["environment"])
+        self.assertNotIn("SCRCPYGATE_FULL", gateway["environment"])
         self.assertEqual(gateway["image"], "ghcr.io/neanc/scrcpygate:latest")
         self.assertNotIn("build", gateway)
         port, = gateway["ports"]
@@ -47,7 +47,7 @@ class ComposeTests(unittest.TestCase):
             self.assertEqual(model["services"]["scrcpygate"]["image"], "scrcpygate-ci:amd64")
 
     def test_full(self):
-        """The gateway owns the shared configuration and only ReDroid needs privilege."""
+        """The gateway and native ALAS have separate storage and only ReDroid needs privilege."""
         url = "https://gate.example.org"
         model = self.render("compose.full.yaml", PUBLIC_BASE_URL=url, WEB_SCRCPY_PORT="15400")
         services = model["services"]
@@ -56,11 +56,11 @@ class ComposeTests(unittest.TestCase):
         self.assertEqual(gateway["image"], "ghcr.io/neanc/scrcpygate:latest")
         self.assertNotIn("build", gateway)
         self.assertEqual(gateway["ports"][0]["published"], "15400")
-        self.assertEqual(alas["environment"]["PYTHONPATH"], "/link/overlay")
+        self.assertNotIn("PYTHONPATH", alas["environment"])
         self.assertIn(alas["healthcheck"]["start_period"], {"30m", "30m0s"})
         self.assertFalse(any(v["type"] == "bind" for svc in services.values() for v in svc["volumes"]))
         self.assertEqual(gateway["environment"]["PUBLIC_BASE_URL"], url)
-        self.assertEqual(gateway["environment"]["SCRCPYGATE_BUNDLE_CONFIG"], "/app/link/config.json")
+        self.assertEqual(gateway["environment"]["SCRCPYGATE_FULL"], "true")
         self.assertTrue(redroid["privileged"])
         self.assertIn("sys.boot_completed", str(redroid["healthcheck"]))
         self.assertEqual(set(gateway["cap_drop"]), {"ALL"})
@@ -69,7 +69,7 @@ class ComposeTests(unittest.TestCase):
         self.assertEqual(alas["image"], "ghcr.io/neanc/alas-pixi-alpine:latest")
         self.assertNotIn("--run", str(alas["command"]))
         mounts = {v["source"]: v for v in alas["volumes"]}
-        self.assertTrue(mounts["link"]["read_only"])
+        self.assertEqual(set(mounts), {"alas"})
         self.assertNotIn("data", mounts)
         self.assertNotIn("PUBLIC_BASE_URL", alas["environment"])
         self.assertNotEqual(model["name"], self.render("compose.yaml")["name"])

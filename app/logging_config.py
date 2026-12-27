@@ -95,6 +95,7 @@ _SENSITIVE_FIELD_NAMES = {
     "database_url",
     "connection_string",
     "alas_token",
+    "alas_password",
 }
 _SEVERITY_NUMBERS = {
     logging.DEBUG: 5,

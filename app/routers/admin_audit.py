@@ -10,7 +10,7 @@ import time
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from .. import alas_embed_transport, security, storage
+from .. import security, storage
 from ..mirror_manager import manager
 from ..services.log_storage_service import clean_retired, disk_usage
 from ..http_helpers import parse_body, public_error_detail
@@ -199,7 +199,6 @@ async def admin_log_storage(request: Request):
     except OSError:
         raise HTTPException(503, "无法读取日志目录，请检查权限并重试") from None
     report["video_bytes"] = sum(session.join_cache_bytes() for session in manager.sessions.values())
-    report["alas_bytes"] = alas_embed_transport.static_proxy_cache_bytes()
     return JSONResponse(report, headers={"Cache-Control": "no-store"})
 
 

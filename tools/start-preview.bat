@@ -16,7 +16,6 @@ set "INITIAL_ADMIN_PASSWORD="
 set "INITIAL_ADMIN_PASSWORD_FILE="
 set "SESSION_COOKIE_SECURE=false"
 set "PUBLIC_BASE_URL="
-set "ALAS_EMBED_ORIGIN="
 set "SCRCPYGATE_CONFIG_FILE="
 echo Open http://127.0.0.1:15000/login
 echo First login: admin  -  see preview-data\initial_admin_password.txt

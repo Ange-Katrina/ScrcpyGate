@@ -20,18 +20,6 @@ from .booleans import parse_bool_strict
 from .config import secret_value
 from .config_defaults import DEFAULTS
 from .device_labels import DEFAULT_DEVICE_LABEL
-from .alas_secrets import (
-    AlasTokenError,
-    TOKEN_KEY_ENV,
-    TOKEN_PREVIOUS_KEY_ENV,
-    decrypt_token,
-    encrypt_token,
-    is_encrypted_token,
-    key_diagnostics,
-    key_is_configured,
-    key_is_valid,
-    token_summary,
-)
 from . import (
     access_log,
     storage_access,
@@ -195,12 +183,8 @@ DEFAULT_SETTINGS = {
     "alas_enabled": "false",
     "alas_base_url": "http://127.0.0.1:22267",
     "alas_current_config": "alas",
-    "alas_token": "",
-    # ALAS remains available to administrators and its Runtime is unaffected;
-    # this only controls whether the ordinary workbench exposes ALAS controls.
+    "alas_password": "",
     "workbench_alas_visible": "true",
-    # 管理员可关闭的 ALAS 页面选项（JSON 列表），关闭后注入脚本隐藏对应 UI。
-    "alas_feature_switches": "",
     "ui_system_name": "ScrcpyGate",
     "ui_language": "",
     "ui_theme_mode": "system",
@@ -227,8 +211,6 @@ DEFAULT_SETTINGS = {
 # restart cannot overwrite settings changed through the current UI or restore
 # a token that an administrator deliberately cleared.
 LEGACY_ENV_MIGRATED_SETTING = "_legacy_env_migrated_v1"
-LEGACY_ALAS_TOKEN_PENDING_SETTING = "_legacy_alas_token_pending_v1"
-LEGACY_ALAS_TOKEN_KEY = "ALAS_GYRE_TOKEN"
 
 VIDEO_QUALITY_MIGRATION_VERSION = "3"
 NORMAL_VIDEO_PROFILES = ("smooth", "balanced", "sharp", "low_latency")
@@ -685,7 +667,6 @@ def _init_db_locked(*, generated_admin: bool = False) -> bool:
     # never reports a permanently active session.
     finalize_open_viewer_watch_sessions()
     admin_created = migrate_legacy_data(generated_admin=generated_admin)
-    migrate_alas_token_storage()
     with db_connect() as conn:
         _migrate_video_quality_presets(conn)
         conn.commit()
@@ -718,302 +699,6 @@ def _compact_database() -> None:
                 pass
     except (sqlite3.Error, OSError):  # pragma: no cover - maintenance is optional
         pass
-
-
-def _legacy_env_has_alas_token() -> bool:
-    """Return whether the legacy import file still contains a token assignment."""
-    try:
-        if storage_core.LEGACY_ENV_FILE.is_symlink():
-            return True
-        env = storage_core.parse_env_file(storage_core.LEGACY_ENV_FILE)
-    except (OSError, UnicodeError):
-        return True
-    return bool(str(env.get(LEGACY_ALAS_TOKEN_KEY, "")).strip())
-
-
-def _clear_legacy_alas_token() -> bool:
-    """Atomically remove the legacy token assignment after DB migration."""
-    path = storage_core.LEGACY_ENV_FILE
-    try:
-        if not path.exists():
-            return False
-        if path.is_symlink():
-            raise RuntimeError("legacy ALAS environment file must not be a symlink")
-        source = path.read_text(encoding="utf-8", errors="surrogateescape")
-    except FileNotFoundError:
-        return False
-    except (OSError, UnicodeError) as exc:
-        raise RuntimeError("legacy ALAS environment file cannot be read") from exc
-
-    kept: list[str] = []
-    removed = False
-    for line in source.splitlines(keepends=True):
-        probe = line.rstrip("\r\n")
-        if "=" in probe:
-            name = probe.split("=", 1)[0].strip()
-            if name.startswith("export") and len(name) > len("export") and name[len("export")].isspace():
-                name = name[len("export") :].strip()
-            if name == LEGACY_ALAS_TOKEN_KEY:
-                removed = True
-                continue
-        kept.append(line)
-    if not removed:
-        return False
-
-    temporary = path.with_name(f".{path.name}.scrcpygate-token-{uuid.uuid4().hex}.tmp")
-    try:
-        with temporary.open("x", encoding="utf-8", errors="surrogateescape", newline="") as handle:
-            handle.write("".join(kept))
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(temporary, 0o600)
-        os.replace(temporary, path)
-        try:
-            directory_fd = os.open(str(path.parent), os.O_RDONLY)
-        except OSError:
-            directory_fd = None
-        if directory_fd is not None:
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
-    except (OSError, UnicodeError) as exc:
-        try:
-            temporary.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise RuntimeError("legacy ALAS token could not be removed atomically") from exc
-    return True
-
-
-def migrate_alas_token_storage() -> dict[str, object]:
-    """Migrate legacy ALAS tokens at the controlled database-init boundary.
-
-    Credential failures do not abort startup: an unreadable credential must not take the
-    whole service down (that also blocks ``reset-admin``, so an operator could
-    not even get in to fix it).  The stored value is left untouched and a loud,
-    actionable warning is logged instead; the ALAS runtime paths already report
-    a token they cannot decrypt, so the UI stays truthful while the admin either
-    restores the matching key or clears the token. Database failures still
-    propagate so that an unavailable database cannot be reported as healthy.
-    """
-    with db_connect() as conn:
-        row = conn.execute("SELECT value FROM settings WHERE key='alas_token'").fetchone()
-        raw = str(row["value"] or "") if row else ""
-        pending = conn.execute(
-            "SELECT value FROM settings WHERE key=?", (LEGACY_ALAS_TOKEN_PENDING_SETTING,)
-        ).fetchone()
-        if not raw and pending and pending["value"] == "true":
-            # Other legacy settings/permissions stay migrated. Retry only the
-            # credential whose encryption failed, without replaying grants.
-            try:
-                if storage_core.LEGACY_ENV_FILE.is_symlink():
-                    raise OSError("legacy file must not be a symlink")
-                legacy = storage_core.parse_env_file(storage_core.LEGACY_ENV_FILE)
-                token = str(legacy.get(LEGACY_ALAS_TOKEN_KEY, "") or "")
-                if not token:
-                    return {"ok": False, "action": "legacy_token_pending"}
-                raw = encrypt_token(token)
-            except (OSError, AlasTokenError):
-                AUDIT_LOGGER.warning("ALAS_TOKEN_LEGACY_PENDING restore a valid key and retry migration")
-                return {"ok": False, "action": "legacy_token_pending"}
-            conn.execute("UPDATE settings SET value=? WHERE key='alas_token'", (raw,))
-            conn.execute("DELETE FROM settings WHERE key=?", (LEGACY_ALAS_TOKEN_PENDING_SETTING,))
-            conn.commit()
-        if not raw:
-            marker = conn.execute(
-                "SELECT value FROM settings WHERE key=?",
-                (LEGACY_ENV_MIGRATED_SETTING,),
-            ).fetchone()
-            if marker and str(marker["value"] or "").lower() in ("1", "true", "yes", "on"):
-                # A legacy file may have survived a rollback even after the
-                # administrator cleared the DB value.  Remove that stale
-                # credential without importing it again.
-                conn.commit()
-                _clear_legacy_alas_token_safely()
-            return {"ok": True, "action": "empty"}
-        if is_encrypted_token(raw):
-            try:
-                _token, source = decrypt_token(raw, allow_legacy=True)
-            except AlasTokenError as exc:
-                # 保留原文：换回正确密钥后仍能解密。这里只降级并说清"该怎么修"。
-                AUDIT_LOGGER.warning(
-                    "ALAS_TOKEN_UNDECRYPTABLE error=%s token=%s key=%s hint=%s",
-                    exc,
-                    json.dumps(token_summary(raw), sort_keys=True),
-                    json.dumps(key_diagnostics(), sort_keys=True),
-                    "restore the matching key (ALAS_TOKEN_ENCRYPTION_KEY / "
-                    "ALAS_TOKEN_ENCRYPTION_KEY_PREVIOUS / data/.alas-token-encryption-key, "
-                    "e.g. from a deployment backup) and restart, or clear the token with "
-                    "`python -m app.cli clear-alas-token` and re-enter it in the ALAS settings",
-                )
-                return {"ok": False, "action": "undecryptable", "error": str(exc)}
-            if source != TOKEN_KEY_ENV:
-                try:
-                    encrypted = encrypt_token(_token)
-                except AlasTokenError as exc:
-                    AUDIT_LOGGER.warning(
-                        "ALAS_TOKEN_ROTATION_SKIPPED error=%s key=%s hint=%s",
-                        exc,
-                        json.dumps(key_diagnostics(), sort_keys=True),
-                        "set ALAS_TOKEN_ENCRYPTION_KEY to rotate the token; it stays readable "
-                        "through ALAS_TOKEN_ENCRYPTION_KEY_PREVIOUS in the meantime",
-                    )
-                    return {"ok": False, "action": "rotation_skipped", "error": str(exc)}
-                conn.execute("UPDATE settings SET value=? WHERE key='alas_token'", (encrypted,))
-                conn.commit()
-            _clear_legacy_alas_token_safely()
-            return {"ok": True, "action": "encrypted", "source": source}
-        if not key_is_configured():
-            # 明文凭据留在库里确实是安全问题，但把服务整体打挂并不能解决它：
-            # 明确告警 + 让管理员进来设置密钥或清空该值。
-            AUDIT_LOGGER.warning(
-                "ALAS_TOKEN_PLAINTEXT_WITHOUT_KEY token=%s key=%s hint=%s",
-                json.dumps(token_summary(raw), sort_keys=True),
-                json.dumps(key_diagnostics(), sort_keys=True),
-                "set ALAS_TOKEN_ENCRYPTION_KEY (or run `python -m app.cli generate-alas-key`) "
-                "and restart to encrypt it, or clear it with `python -m app.cli clear-alas-token`",
-            )
-            return {"ok": False, "action": "plaintext_without_key"}
-        try:
-            encrypted = encrypt_token(raw)
-        except AlasTokenError as exc:
-            AUDIT_LOGGER.warning(
-                "ALAS_TOKEN_ENCRYPT_FAILED error=%s key=%s",
-                exc,
-                json.dumps(key_diagnostics(), sort_keys=True),
-            )
-            return {"ok": False, "action": "encrypt_failed", "error": str(exc)}
-        conn.execute("UPDATE settings SET value=? WHERE key='alas_token'", (encrypted,))
-        conn.commit()
-    _clear_legacy_alas_token_safely()
-    return {"ok": True, "action": "encrypted", "source": "migrated"}
-
-
-def _clear_legacy_alas_token_safely() -> bool:
-    """Best-effort legacy-token cleanup: never let it stop startup.
-
-    The legacy env file is an old-deployment artifact.  If it cannot be read or
-    rewritten (symlink, permissions, read-only mount) the DB migration itself
-    has already succeeded, so log loudly and keep booting — the operator still
-    has to remove that plaintext credential by hand.
-    """
-    try:
-        return bool(_clear_legacy_alas_token())
-    except RuntimeError as exc:
-        AUDIT_LOGGER.warning(
-            "ALAS_TOKEN_LEGACY_FILE_KEPT error=%s hint=%s",
-            exc,
-            "remove the ALAS_GYRE_TOKEN assignment from the legacy env file by hand",
-        )
-        return False
-
-
-def clear_alas_token(*, settings: dict[str, str] | None = None) -> dict[str, object]:
-    """Clear the stored ALAS token (recovery path when its encryption key is lost).
-
-    Returns a redacted summary so the CLI can report what happened without ever
-    printing the credential.
-    """
-    with db_connect() as conn:
-        row = conn.execute("SELECT value FROM settings WHERE key='alas_token'").fetchone()
-        previous = str(row["value"] or "") if row else ""
-        if settings:
-            conn.executemany("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", settings.items())
-        conn.execute("UPDATE settings SET value='' WHERE key='alas_token'")
-        conn.execute("DELETE FROM settings WHERE key=?", (LEGACY_ALAS_TOKEN_PENDING_SETTING,))
-        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?, 'true')", (LEGACY_ENV_MIGRATED_SETTING,))
-        conn.commit()
-    legacy_removed = _clear_legacy_alas_token_safely()
-    summary = {
-        "ok": True,
-        "action": "cleared",
-        "cleared": bool(previous),
-        "previous": token_summary(previous),
-        "legacy_file_removed": legacy_removed,
-    }
-    AUDIT_LOGGER.warning("ALAS_TOKEN_CLEARED cleared=%s legacy_removed=%s", bool(previous), legacy_removed)
-    return summary
-
-
-def get_alas_token_migration_status() -> dict[str, object]:
-    """Return a redacted, machine-readable ALAS token migration status."""
-    row = None
-    marker = None
-    database_state = ""
-    database_path = storage_core.DB_PATH
-    if database_path.is_symlink():
-        database_state = "database_invalid"
-    elif not database_path.is_file():
-        database_state = "database_missing"
-    else:
-        try:
-            with readonly_db_connect() as conn:
-                row = conn.execute("SELECT value FROM settings WHERE key='alas_token'").fetchone()
-                marker = conn.execute(
-                    "SELECT value FROM settings WHERE key=?",
-                    (LEGACY_ENV_MIGRATED_SETTING,),
-                ).fetchone()
-        except (OSError, sqlite3.Error):
-            database_state = "database_unreadable"
-    raw = str(row["value"] or "") if row else ""
-    current_key_configured = key_is_configured()
-    current_key_valid = key_is_valid(TOKEN_KEY_ENV)
-    previous_key_configured = bool(os.environ.get(TOKEN_PREVIOUS_KEY_ENV, "").strip())
-    previous_key_valid = not previous_key_configured or key_is_valid(TOKEN_PREVIOUS_KEY_ENV)
-    status: dict[str, object] = {
-        "ok": not database_state,
-        "state": database_state or ("empty" if not raw else "unknown"),
-        "format": "empty" if not raw else "unknown",
-        "decryptable": not bool(raw),
-        "key_source": None,
-        "needs_rotation": False,
-        "current_key_configured": current_key_configured,
-        "current_key_valid": current_key_valid,
-        "previous_key_configured": previous_key_configured,
-        "previous_key_valid": previous_key_valid,
-        "legacy_env_token_present": _legacy_env_has_alas_token(),
-        "legacy_env_migrated": bool(marker and str(marker["value"] or "").lower() in ("1", "true", "yes", "on")),
-    }
-    if database_state:
-        return status
-    if not raw:
-        if not current_key_valid:
-            status.update(ok=False, state="key_missing_or_invalid", needs_rotation=True)
-        elif not previous_key_valid:
-            status.update(ok=False, state="invalid_previous_key", needs_rotation=True)
-        if status["legacy_env_token_present"]:
-            status.update(ok=False, state="legacy_env_pending", needs_rotation=True)
-        return status
-    if not is_encrypted_token(raw):
-        return {
-            **status,
-            "ok": False,
-            "state": "plaintext_legacy",
-            "format": "legacy",
-            "decryptable": False,
-            "needs_rotation": True,
-        }
-    status["format"] = "v1"
-    try:
-        _token, source = decrypt_token(raw)
-    except AlasTokenError:
-        return {
-            **status,
-            "ok": False,
-            "state": "unreadable",
-            "decryptable": False,
-            "needs_rotation": True,
-        }
-    status.update(
-        state="current" if source == "ALAS_TOKEN_ENCRYPTION_KEY" else "previous",
-        decryptable=True,
-        key_source="current" if source == "ALAS_TOKEN_ENCRYPTION_KEY" else "previous",
-        needs_rotation=source != "ALAS_TOKEN_ENCRYPTION_KEY",
-    )
-    if status["legacy_env_token_present"]:
-        status.update(ok=False, state="legacy_env_pending", needs_rotation=True)
-    return status
 
 
 def _create_user_alas_configs_table(conn: sqlite3.Connection, name: str = "user_alas_configs") -> None:
@@ -1487,49 +1172,6 @@ def migrate_legacy_data(*, generated_admin: bool = False) -> bool:
                     raw = env.get(key.upper()) or env.get(key)
                     if raw is not None:
                         conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (key, str(raw)))
-                if env.get("ALAS_GYRE_ENABLED") is not None:
-                    enabled = env.get("ALAS_GYRE_ENABLED", "").lower() in ("1", "true", "yes", "on")
-                    conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('alas_enabled',?)", ("true" if enabled else "false",))
-                for legacy, key in (("ALAS_GYRE_BASE_URL", "alas_base_url"), ("ALAS_GYRE_CONFIG", "alas_current_config")):
-                    if env.get(legacy) is not None:
-                        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (key, env[legacy]))
-                if env.get("ALAS_GYRE_TOKEN") is not None:
-                    current_token = conn.execute(
-                        "SELECT value FROM settings WHERE key='alas_token'"
-                    ).fetchone()
-                    # Never replace a configured or encrypted token with the
-                    # legacy plaintext value.  An empty default is imported
-                    # only during this one-time migration.
-                    if not current_token or not str(current_token["value"] or "").strip():
-                        legacy_token = str(env.get("ALAS_GYRE_TOKEN") or "")
-                        if legacy_token and not key_is_configured():
-                            conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?, 'true')", (LEGACY_ALAS_TOKEN_PENDING_SETTING,))
-                            # 旧 .env 里的明文 token + 没有密钥：跳过导入并告警，不要让
-                            # 整个服务（以及 reset-admin）起不来。
-                            AUDIT_LOGGER.warning(
-                                "ALAS_TOKEN_LEGACY_ENV_SKIPPED key=%s hint=%s",
-                                json.dumps(key_diagnostics(), sort_keys=True),
-                                "set ALAS_TOKEN_ENCRYPTION_KEY (or run `python -m app.cli "
-                                "generate-alas-key`) and restart to import ALAS_GYRE_TOKEN, then "
-                                "remove it from the legacy env file",
-                            )
-                        else:
-                            if legacy_token:
-                                try:
-                                    legacy_token = encrypt_token(legacy_token)
-                                except AlasTokenError as exc:
-                                    conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?, 'true')", (LEGACY_ALAS_TOKEN_PENDING_SETTING,))
-                                    AUDIT_LOGGER.warning(
-                                        "ALAS_TOKEN_LEGACY_ENV_SKIPPED error=%s key=%s",
-                                        exc,
-                                        json.dumps(key_diagnostics(), sort_keys=True),
-                                    )
-                                    legacy_token = ""
-                            if legacy_token:
-                                conn.execute(
-                                    "INSERT OR REPLACE INTO settings(key,value) VALUES('alas_token',?)",
-                                    (legacy_token,),
-                                )
                 conn.execute(
                     "INSERT OR REPLACE INTO settings(key,value) VALUES(?, 'true')",
                     (LEGACY_ENV_MIGRATED_SETTING,),

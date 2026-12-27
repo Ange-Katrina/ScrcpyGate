@@ -1,7 +1,7 @@
 """Compatibility exports for domain helpers moved to focused services.
 
 Video preference and session-cookie helpers remain here until their own route
-phases.  ALAS, Gateway and mirror helpers are static re-exports only; new code
+phases.  Mirror helpers are static re-exports only; new code
 must import their owning service directly.
 """
 
@@ -25,38 +25,6 @@ from ..video_options import (
     resolve_default_projection_profile,
     settings_to_video_options,
     stream_mode_or_default,
-)
-from .alas_service import (
-    ADMIN_ALAS_OVERVIEW_CONCURRENCY,
-    _admin_alas_call,
-    _alas_overview_owners,
-    _alas_runtime_unreachable,
-    _alas_status_for_many,
-    admin_alas_overview,
-    admin_alas_overview_local,
-    admin_alas_payload,
-    admin_alas_permissions_payload,
-    admin_alas_status_for_config,
-    admin_overview_storage_payload,
-    admin_runtime_alas_config_names,
-    alas_binding_for_user,
-    alas_device_for_user,
-    bound_alas_config_names,
-    cached_public_alas_status,
-    clear_alas_status_cache,
-    log_alas_embed_denied,
-    log_alas_websocket_close,
-    public_admin_alas_bindings,
-    public_alas_status,
-    public_user_alas_bindings,
-    require_alas_binding,
-)
-from .gateway_service import (
-    _alas_gateway_url,
-    _gateway_context,
-    _gateway_iframe_src,
-    _gateway_request_context,
-    _gateway_websocket_context,
 )
 from .mirror_service import public_mirror_failure, public_sessions_for_user, resolve_device_or_404
 
@@ -251,38 +219,10 @@ def clear_session_cookie(response: Response) -> None:
 
 
 __all__ = [
-    "ADMIN_ALAS_OVERVIEW_CONCURRENCY",
-    "_admin_alas_call",
-    "_alas_gateway_url",
-    "_alas_overview_owners",
-    "_alas_runtime_unreachable",
-    "_alas_status_for_many",
-    "_gateway_context",
-    "_gateway_iframe_src",
-    "_gateway_request_context",
-    "_gateway_websocket_context",
-    "admin_alas_overview",
-    "admin_alas_overview_local",
-    "admin_alas_payload",
-    "admin_alas_permissions_payload",
-    "admin_alas_status_for_config",
-    "admin_overview_storage_payload",
-    "admin_runtime_alas_config_names",
-    "alas_binding_for_user",
-    "alas_device_for_user",
-    "bound_alas_config_names",
-    "cached_public_alas_status",
-    "clear_alas_status_cache",
     "clear_session_cookie",
     "default_video_options",
-    "log_alas_embed_denied",
-    "log_alas_websocket_close",
-    "public_admin_alas_bindings",
-    "public_alas_status",
     "public_mirror_failure",
     "public_sessions_for_user",
-    "public_user_alas_bindings",
-    "require_alas_binding",
     "resolve_device_or_404",
     "set_session_cookie",
     "user_video_fallback",

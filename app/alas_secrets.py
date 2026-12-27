@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import hashlib
 import os
 import re
 import secrets
@@ -19,8 +18,6 @@ from .config_defaults import DEFAULTS
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
-TOKEN_PREFIX = "v1:"
-TOKEN_AAD = b"scrcpygate:alas-token:v1"
 PUSH_PREFIX = "p1:"
 PUSH_AAD = b"scrcpygate:push-config:v1"
 TOKEN_KEY_ENV = "ALAS_TOKEN_ENCRYPTION_KEY"
@@ -30,7 +27,7 @@ TOKEN_KEY_FILE_NAME = ".alas-token-encryption-key"
 
 
 class AlasTokenError(ValueError):
-    """Raised when an ALAS token cannot be safely encrypted or decrypted."""
+    """Raised when an ALAS password cannot be safely encrypted or decrypted."""
 
 
 def _decode_urlsafe_base64(value: str) -> bytes:
@@ -140,14 +137,14 @@ def _check_database_before_key_creation() -> None:
     try:
         with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
             rows = dict(conn.execute(
-                "SELECT key,value FROM settings WHERE key IN ('alas_token','push_onepush_config')"
+                "SELECT key,value FROM settings WHERE key IN ('alas_password','push_onepush_config')"
             ).fetchall())
     except sqlite3.Error as exc:
         raise AlasTokenError("database cannot be checked; no key was created") from exc
     if str(rows.get("push_onepush_config") or "").startswith(PUSH_PREFIX):
         raise AlasTokenError("encrypted push configuration exists; restore its matching key before provisioning")
-    if is_encrypted_token(str(rows.get("alas_token") or "")):
-        raise AlasTokenError("encrypted ALAS token exists; restore its matching key before provisioning")
+    if str(rows.get("alas_password") or "").startswith("a1:"):
+        raise AlasTokenError("encrypted ALAS password exists; restore its matching key before provisioning")
 
 
 def provision_key_file() -> dict[str, object]:
@@ -200,15 +197,6 @@ def provision_key_file() -> dict[str, object]:
     return {"ok": True, "action": "created", "path": str(path), "source": "file"}
 
 
-def key_is_configured() -> bool:
-    try:
-        return bool(_current_key_raw())
-    except AlasTokenError:
-        # An invalid but present file is still configured; callers can expose a
-        # redacted "invalid" state instead of misreporting it as missing.
-        return True
-
-
 def key_is_valid(name: str = TOKEN_KEY_ENV) -> bool:
     """Return whether an injected or provisioned key decodes to 32 bytes."""
     try:
@@ -222,19 +210,6 @@ def key_is_valid(name: str = TOKEN_KEY_ENV) -> bool:
     except AlasTokenError:
         return False
     return True
-
-
-def encrypt_token(token: str) -> str:
-    candidates = _key_candidates()
-    if not candidates or candidates[0][0] != TOKEN_KEY_ENV:
-        raise AlasTokenError(f"{TOKEN_KEY_ENV} is not configured")
-    value = str(token or "")
-    if not value:
-        return ""
-    nonce = secrets.token_bytes(12)
-    ciphertext = AESGCM(candidates[0][1]).encrypt(nonce, value.encode("utf-8"), TOKEN_AAD)
-    payload = base64.urlsafe_b64encode(nonce + ciphertext).decode("ascii").rstrip("=")
-    return TOKEN_PREFIX + payload
 
 
 def encrypt_push_config(value: str) -> str:
@@ -262,83 +237,3 @@ def decrypt_push_config(value: str) -> str:
         except (ValueError, UnicodeError):
             continue
     raise AlasTokenError("push configuration ciphertext cannot be authenticated")
-
-
-def is_encrypted_token(value: str) -> bool:
-    return str(value or "").startswith(TOKEN_PREFIX)
-
-
-def key_diagnostics() -> dict[str, object]:
-    """Describe the key material this process can see — never the key itself.
-
-    Used by startup warnings and the CLI status command so an operator can tell
-    *which* key source is in play when a stored token cannot be decrypted
-    (env var vs key file vs nothing, and whether a rotation key is present).
-    """
-    diagnostics: dict[str, object] = {
-        "injected": injected_key_present(),
-        "previous_injected": bool(os.environ.get(TOKEN_PREVIOUS_KEY_ENV, "").strip()),
-        "key_file": "",
-        "key_file_exists": False,
-    }
-    try:
-        path = _token_key_file_path()
-    except Exception:  # noqa: BLE001 - diagnostics must never raise
-        return diagnostics
-    diagnostics["key_file"] = str(path)
-    try:
-        diagnostics["key_file_exists"] = bool(path.is_file())
-    except OSError:
-        diagnostics["key_file_exists"] = False
-    return diagnostics
-
-
-def token_summary(value: str) -> dict[str, object]:
-    """Redacted fingerprint of a stored token (ciphertext hash, never plaintext).
-
-    Lets an operator match "the token in this database" against a backup or a
-    key without ever printing the credential.
-    """
-    raw = str(value or "")
-    if not raw:
-        return {"present": False}
-    return {
-        "present": True,
-        "encrypted": is_encrypted_token(raw),
-        "length": len(raw),
-        "fingerprint": hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()[:12],
-    }
-
-
-def decrypt_token(value: str, *, allow_legacy: bool = False) -> tuple[str, str]:
-    """Decrypt a stored token, requiring an explicit opt-in for legacy data.
-
-    Legacy plaintext values are accepted only by the one-time storage
-    migration path.  Normal runtime callers must never receive plaintext
-    credentials from an un-migrated database or configuration file.
-    """
-    raw = str(value or "")
-    if not raw:
-        return "", TOKEN_KEY_ENV
-    if not is_encrypted_token(raw):
-        if not allow_legacy:
-            raise AlasTokenError("legacy ALAS token requires migration")
-        return raw, "legacy"
-    encoded = raw[len(TOKEN_PREFIX):]
-    try:
-        payload = _decode_urlsafe_base64(encoded)
-    except (ValueError, UnicodeError, binascii.Error) as exc:
-        raise AlasTokenError("ALAS token ciphertext is invalid") from exc
-    if len(payload) <= 12:
-        raise AlasTokenError("ALAS token ciphertext is invalid")
-    nonce, ciphertext = payload[:12], payload[12:]
-    candidates = _key_candidates()
-    if not candidates:
-        raise AlasTokenError(f"{TOKEN_KEY_ENV} is not configured")
-    for name, key in candidates:
-        try:
-            plaintext = AESGCM(key).decrypt(nonce, ciphertext, TOKEN_AAD)
-            return plaintext.decode("utf-8"), name
-        except Exception:
-            continue
-    raise AlasTokenError("ALAS token ciphertext cannot be authenticated")

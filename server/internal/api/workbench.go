@@ -191,11 +191,11 @@ func (s *Server) workbench(w http.ResponseWriter, r *http.Request) {
 		}
 		status["status"] = "unbound"
 		if a, ok := s.chooseBinding(u, id, alas.Name(n)); ok {
-			v, e := s.runtimeSettings()
+			v, e := s.alasSettingsSnapshot()
 			if e != nil {
 				status["status"] = "disconnected"
 			} else {
-				status = v.runtimeStatus(r.Context(), a.Name)
+				status = v.alasStatus(r.Context(), a.Name)
 			}
 			status["can_run"] = a.Run
 			status["can_edit"] = a.Edit

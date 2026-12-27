@@ -92,12 +92,12 @@ def baseline():
     assert client.get("/healthz").json() == {"ok": True}
     assert client.get("/admin").headers["location"] == "/login"
     assert client.get("/api/me").status_code == 401
-    for path in ("/ws/events", "/ws/devices/demo/video", "/ws/devices/demo/control", "/alas/embed/proxy/ws"):
+    for path in ("/ws/events", "/ws/devices/demo/video", "/ws/devices/demo/control"):
         try:
             with client.websocket_connect("ws://localhost" + path, headers={"Origin": "http://localhost"}):
                 raise AssertionError(path)
         except WebSocketDisconnect as error:
-            assert error.code == (1008 if path.startswith("/alas/") else 4401), (path, error.code)
+            assert error.code == 4401, (path, error.code)
     check_sender(_send)
     challenge = client.get("/api/auth/challenge?user=demo").json()["challenge"]
     assert challenge["provider"] == "builtin"
@@ -124,5 +124,7 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["routes"]:
         print("\n".join(routes()))
     else:
-        assert set(CONTRACT.read_text().splitlines()).issubset(routes())
+        # ALAS transport now lives exclusively in the Go server.
+        shared = (line for line in CONTRACT.read_text().splitlines() if "/alas" not in line)
+        assert set(shared).issubset(routes())
         baseline()

@@ -75,9 +75,6 @@ def _exercise_routes():
                 "username": "viewer", "device_id": storage.public_device_id(device_id), "can_view": True,
             })
             assert response.status_code == 200, response.status_code
-        for device_id, config in [(legacy, "legacy"), (friendly, "friendly")]:
-            storage.upsert_user_alas_binding("viewer", config, False, False, device_id=device_id)
-
         for path in ("/api/devices", "/api/workbench/snapshot"):
             response = viewer.get(path)
             assert response.status_code == 200, response.status_code
@@ -89,10 +86,6 @@ def _exercise_routes():
                 assert record["name"] == record["display_name"] == DEFAULT_DEVICE_LABEL
                 assert "address" not in record and "real_device_id" not in record
 
-        response = viewer.get("/api/alas/configs")
-        assert response.status_code == 200, response.status_code
-        labels = {item["config_name"]: item["device_name"] for item in response.json()["configs"]}
-        assert labels == {"legacy": DEFAULT_DEVICE_LABEL, "friendly": "Lab tablet"}, labels
         assert viewer.get("/api/admin/devices").status_code == 403
         rows = {item["id"]: item for item in admin.get("/api/admin/devices").json()["devices"]}
         assert rows[unlabeled]["address"] == endpoint

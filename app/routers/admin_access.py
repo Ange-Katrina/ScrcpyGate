@@ -6,7 +6,7 @@ import asyncio
 
 from fastapi import APIRouter, HTTPException, Request
 
-from .. import alas, alas_gateway, i18n, security, storage
+from .. import alas, i18n, security, storage
 from .. import runtime_settings as rt
 from ..account_access import account_connections
 from ..adb_monitor import adb_monitor
@@ -17,7 +17,6 @@ from ..http_helpers import parse_body, public_error_detail
 from ..mirror_manager import manager
 from ..mirror_runtime import acquire_control_lock, invalidate_control_epoch
 from ..services.alas_service import admin_alas_permissions_payload
-from ..services.alas_push import clear_unbound_configs, sync_user_bindings
 from ..services.audit_service import audit_request
 from ..services.reauth import confirm_password
 from ..services.mirror_service import resolve_device_or_404
@@ -123,7 +122,6 @@ async def admin_upsert_user(request: Request):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=public_error_detail(exc)) from exc
     updated = await asyncio.to_thread(storage.get_user, username)
-    gateway_contexts_revoked = alas_gateway.revoke_user_contexts(username)
     should_close_connections = (
         "expires_at" in payload
         or "enabled" in payload
@@ -179,19 +177,9 @@ async def admin_upsert_user(request: Request):
             "enabled_after": bool(updated["enabled"]) if updated and "enabled" in updated.keys() else True,
             "alas_visible_after": bool(updated["alas_visible"]) if updated and "alas_visible" in updated.keys() else True,
             "connections_revoked": should_close_connections,
-            "gateway_contexts_revoked": gateway_contexts_revoked,
         },
     )
-    if updated and not storage.user_is_active(updated):
-        worker = getattr(getattr(request.app.state, "runtime", None), "alas_expiry_worker", None)
-        if worker is not None:
-            worker.submit(username)
-    # Preserve this route's get-config/save-config result, but optional Runtime
-    # calls for a QQ change must not delay revoking the user's connections.
-    push_setup = None
-    if previous and updated and previous["qq"] != updated["qq"]:
-        push_setup = await asyncio.to_thread(sync_user_bindings, username)
-    return {"ok": True, "push_setup": push_setup, "users": await asyncio.to_thread(storage.list_users)}
+    return {"ok": True, "users": await asyncio.to_thread(storage.list_users)}
 
 
 @router.delete("/api/admin/users/{username}")
@@ -201,16 +189,13 @@ async def admin_delete_user(username: str, request: Request):
     if username == admin["username"]:
         raise HTTPException(status_code=403, detail=i18n.translate("server.error.cannot_delete_current_admin"))
     await confirm_password(request, admin, (await parse_body(request)).get("current_password"))
-    bound_names = [row["config_name"] for row in await asyncio.to_thread(storage.list_user_alas_bindings, username)]
     try:
         await asyncio.to_thread(storage.delete_user, username)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=public_error_detail(exc)) from exc
-    alas_gateway.revoke_user_contexts(username)
     await account_connections.close_user_connections(username)
-    push_cleanup = await asyncio.to_thread(clear_unbound_configs, bound_names)
     audit_request(request, admin, "user_delete", target_type="account", target_id=username)
-    return {"ok": True, "push_cleanup": push_cleanup, "users": await asyncio.to_thread(storage.list_users)}
+    return {"ok": True, "users": await asyncio.to_thread(storage.list_users)}
 
 
 @router.post("/api/admin/users/{username}/password-reminder")
@@ -413,7 +398,6 @@ async def admin_upsert_device(request: Request):
         metadata={"created": previous is None, "enabled": enabled, "address_changed": address_changed},
     )
     if previous and not enabled and (bool(previous["enabled"]) or address_changed):
-        alas_gateway.revoke_device_contexts(device_id)
         await manager.remove_device(device_id, reason="device_disabled", notify_users=notify_users)
         await _notify_device_unavailable(public_device_label(name, address=address, device_id=device_id), notify_users)
     elif address_changed:
@@ -492,7 +476,6 @@ async def admin_delete_device(device_id: str, request: Request):
     except Exception:
         adb_monitor.restore_device(device_id)
         raise
-    alas_gateway.revoke_device_contexts(device_id)
     await manager.remove_device(device_id, notify_users=notify_users)
     audit_request(request, admin, "device_delete", target_type="device", target_id=device_id)
     await _notify_device_unavailable(
@@ -573,7 +556,6 @@ async def admin_set_permission(request: Request):
         raise HTTPException(status_code=400, detail=public_error_detail(exc)) from exc
     if not can_control or not can_view:
         await asyncio.to_thread(invalidate_control_epoch, device_id)
-    gateway_contexts_revoked = alas_gateway.revoke_device_contexts(device_id, username)
     connections_revoked = 0
     target_user = await asyncio.to_thread(storage.get_user, username)
     permission_revoked = (not can_view) or (had_control and not can_control)
@@ -602,7 +584,6 @@ async def admin_set_permission(request: Request):
             "can_view": can_view,
             "can_control": can_control,
             "control_revoked": bool(had_control and not can_control),
-            "gateway_contexts_revoked": gateway_contexts_revoked,
             "connections_revoked": connections_revoked,
         },
     )
@@ -634,9 +615,6 @@ async def admin_replace_user_permissions(username: str, request: Request):
     alas_assignments = payload.get("alas_assignments", payload.get("alasAssignments"))
     if not isinstance(device_permissions, list) or (alas_submitted and not isinstance(alas_assignments, list)):
         raise HTTPException(status_code=400, detail="permissions must be arrays")
-    previous_alas_names = {
-        str(row["config_name"]) for row in await asyncio.to_thread(storage.list_user_alas_bindings, target)
-    } if alas_submitted else set()
 
     async def resolve_rows(rows, device_keys):
         normalized = []
@@ -691,7 +669,6 @@ async def admin_replace_user_permissions(username: str, request: Request):
         for row in current_rows
         if str(row.get("username") or "") == target and bool(row.get("can_control"))
     }
-    gateway_contexts_revoked = alas_gateway.revoke_user_contexts(target)
     revoked_devices = (previous_view_devices - current_view_devices) | (
         previous_control_devices - current_control_devices
     )
@@ -699,18 +676,6 @@ async def admin_replace_user_permissions(username: str, request: Request):
     for device_id in revoked_devices:
         await asyncio.to_thread(invalidate_control_epoch, device_id)
         connections_revoked += await account_connections.close_device_connections(target, device_id)
-    push_setup = None
-    push_cleanup = None
-    if alas_submitted:
-        current_alas_names = {
-            str(row["config_name"]) for row in await asyncio.to_thread(storage.list_user_alas_bindings, target)
-        }
-        removed_names = sorted(previous_alas_names - current_alas_names)
-        if removed_names:
-            push_cleanup = await asyncio.to_thread(clear_unbound_configs, removed_names)
-        new_names = sorted(current_alas_names - previous_alas_names)
-        if new_names:
-            push_setup = await asyncio.to_thread(sync_user_bindings, target, new_names)
     target_user = await asyncio.to_thread(storage.get_user, target)
     if target_user and target_user["role"] != "admin" and target != admin["username"]:
         await asyncio.to_thread(
@@ -730,14 +695,13 @@ async def admin_replace_user_permissions(username: str, request: Request):
         metadata={
             "device_permissions": result["device_permissions"],
             "alas_assignments": result["alas_assignments"],
-            "gateway_contexts_revoked": gateway_contexts_revoked,
             "connections_revoked": connections_revoked,
         },
     )
     permissions = await asyncio.to_thread(storage.list_permissions)
     alas_permissions = await asyncio.to_thread(admin_alas_permissions_payload)
     return {
-        "ok": True, **result, "push_setup": push_setup, "push_cleanup": push_cleanup,
+        "ok": True, **result,
         "permissions": permissions, "alas": alas_permissions,
     }
 

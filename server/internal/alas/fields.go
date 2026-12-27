@@ -120,6 +120,7 @@ func (s *session) page(ctx context.Context, task string, admin bool) (Page, erro
 		case <-ctx.Done():
 			return p, ctx.Err()
 		case <-quiet:
+			p.Status = s.state
 			if len(p.Fields) == 0 {
 				return p, ErrInvalid
 			}
@@ -201,6 +202,11 @@ func (p Page) change(revision, key string, value any) (any, error) {
 
 // Edit sends exactly one pin callback and verifies the persisted value through a new session.
 func (c Client) Edit(ctx context.Context, name, task string, admin bool, revision, key string, value any, allowed func() bool) (Page, error) {
+	release, ok := c.beginChange(name)
+	if !ok {
+		return Page{}, ErrConflict
+	}
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
 	defer cancel()
 	s, e := c.open(ctx, name)

@@ -8,7 +8,7 @@ from functools import lru_cache
 from urllib.parse import urlparse
 from fastapi import HTTPException, Request, WebSocket
 
-from . import alas_gateway, i18n, storage
+from . import i18n, storage
 from .booleans import InvalidBooleanValue, parse_bool_strict
 from .config import env_bool as _read_env_bool
 from .config import env_int as _read_env_int
@@ -100,11 +100,6 @@ def allowed_hosts() -> frozenset[str]:
         _read_env_str("ALLOWED_HOSTS", DEFAULTS["ALLOWED_HOSTS"]),
         _read_env_str("PUBLIC_BASE_URL", DEFAULTS["PUBLIC_BASE_URL"]),
     ))
-    origin = alas_gateway.configured_origin()
-    if origin:
-        parsed = urlparse(origin)
-        if parsed.hostname:
-            hosts.add(parsed.hostname.lower().rstrip("."))
     return frozenset(hosts)
 
 
@@ -123,7 +118,6 @@ def _allowed_origins_from_raw(allowed_origins_raw: str, public_base_raw: str) ->
 
 
 def allowed_origins() -> frozenset[str]:
-    # An isolated iframe is a destination, not a trusted origin for the app.
     return _allowed_origins_from_raw(
         _read_env_str("ALLOWED_ORIGINS", DEFAULTS["ALLOWED_ORIGINS"]),
         _read_env_str("PUBLIC_BASE_URL", DEFAULTS["PUBLIC_BASE_URL"]),
@@ -143,24 +137,6 @@ def connection_origin(connection: Request | WebSocket) -> str:
         scheme = scheme.replace("ws", "http", 1)
     host = headers.get("host", "")
     return normalize_origin(f"{scheme}://{host}")
-
-
-def is_alas_origin_request(connection: Request | WebSocket) -> bool:
-    expected = alas_gateway.configured_origin()
-    return bool(expected and connection_origin(connection) == expected)
-
-
-def alas_proxy_path(path: str) -> bool:
-    return path == "/alas/embed/proxy" or path.startswith("/alas/embed/proxy/")
-
-
-def alas_route_allowed(path: str) -> bool:
-    return path in {"/healthz", "/alas/gateway", "/alas/gateway/", "/alas/access-status"} or alas_proxy_path(path)
-
-
-def alas_cookie_secure() -> bool:
-    origin = alas_gateway.configured_origin()
-    return origin.startswith("https://")
 
 
 def request_host_allowed(request: Request) -> bool:
@@ -188,9 +164,6 @@ def origin_allowed(origin: str | None, request_host_url: str | None = None) -> b
     if not normalized:
         return False
     target = normalize_origin(request_host_url)
-    # Even an overly broad ALLOWED_ORIGINS must not cross this boundary.
-    if normalized == alas_gateway.configured_origin():
-        return normalized == target
     return normalized == target or normalized in allowed_origins()
 
 
@@ -248,8 +221,6 @@ def client_ip(request: Request) -> str:
 def _audit_route(request: Request) -> str:
     route = getattr(request.scope.get("route"), "path", "") if hasattr(request, "scope") else ""
     path = str(route or getattr(getattr(request, "url", None), "path", "/") or "/")
-    if path.startswith("/alas/embed/proxy"):
-        return "/alas/embed/proxy/*"
     return path[:240]
 
 
@@ -555,11 +526,6 @@ def websocket_origin_allowed(ws: WebSocket) -> bool:
     if host_from_header(host) not in allowed_hosts():
         return False
     target = connection_origin(ws)
-    gateway = alas_gateway.configured_origin()
-    if gateway and target == gateway:
-        # HTTP host routing does not run for WebSockets. Only the gateway's
-        # own proxy socket belongs on this origin; primary routes never do.
-        return alas_proxy_path(ws.url.path) and normalize_origin(origin) == gateway
     if not origin:
         return env_bool("ALLOW_MISSING_WEBSOCKET_ORIGIN", DEFAULTS["ALLOW_MISSING_WEBSOCKET_ORIGIN"])
     return origin_allowed(origin, target)

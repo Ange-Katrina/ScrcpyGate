@@ -70,9 +70,7 @@ async def audit_websocket_event(
     ts: int | None = None,
 ) -> None:
     path = str(getattr(getattr(websocket, "url", None), "path", "") or "")
-    if path.startswith("/alas/embed/proxy"):
-        socket_name = "alas"
-    elif path == "/ws/events":
+    if path == "/ws/events":
         socket_name = "events"
     elif path.endswith("/video"):
         socket_name = "video"
@@ -116,8 +114,6 @@ def safe_log_path(path: str) -> str:
     normalized = str(path or "/").replace("\\", "/")
     if normalized.startswith("/static/"):
         return "/static/*"
-    if normalized.startswith("/alas/embed/proxy"):
-        return "/alas/embed/proxy/*"
     return normalized
 
 
@@ -126,7 +122,7 @@ def should_audit_http_failure(request: Request, status_code: int) -> bool:
         return False
     if request.method.upper() not in {"GET", "HEAD", "OPTIONS"}:
         return True
-    return request.url.path.startswith(("/admin", "/api/admin", "/alas/embed", "/api/alas"))
+    return request.url.path.startswith(("/admin", "/api/admin", "/api/alas"))
 
 
 async def flush_request_audit_events(request: Request) -> None:

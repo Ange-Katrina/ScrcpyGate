@@ -9,7 +9,7 @@ import threading
 
 from fastapi import APIRouter, HTTPException, Request
 
-from .. import alas, i18n, security, storage, workbench_features
+from .. import i18n, security, storage, workbench_features
 from ..booleans import InvalidBooleanValue, parse_bool_strict
 from ..http_helpers import parse_body, public_error_detail, video_option_error_message
 from ..mirror_manager import manager
@@ -257,7 +257,6 @@ def _normalize_ui_setting_updates(payload: dict) -> dict:
 # 用户会打开看的配置文件——留在导出里等于一个假开关。
 _VIDEO_IMPORT_INT_KEYS = ("video_bit_rate", "max_size", "max_fps")
 _VIDEO_IMPORT_PROFILE_KEYS = ("video_profile", "video_fullscreen_profile")
-_ALAS_IMPORT_FORBIDDEN_KEYS = ("token", "api_token", "clear_token")
 _AUTO_STOP_MINUTES_MAX = 1440
 # 与 admin_video._parse_video_limits 的上限保持一致（10080 分钟 = 7 天）。
 _MAX_SESSION_MINUTES_MAX = 10080
@@ -352,34 +351,6 @@ def _normalize_imported_video(section: dict) -> dict[str, str]:
                 )
             )
     return updates
-
-
-def _validate_imported_alas(section: dict) -> dict:
-    """Return a validated ALAS settings payload; credentials are never imported."""
-    for key in _ALAS_IMPORT_FORBIDDEN_KEYS:
-        if key in section:
-            raise HTTPException(
-                status_code=400,
-                detail=i18n.translate("server.error.invalid_setting_value"),
-            )
-    payload: dict = {}
-    if "enabled" in section:
-        parse_bool_strict(section["enabled"])
-        payload["enabled"] = section["enabled"]
-    if section.get("base_url") is not None:
-        raw = str(section.get("base_url") or "").strip().rstrip("/") or "http://127.0.0.1:22267"
-        try:
-            alas.resolve_base_url(raw)
-        except ValueError as exc:
-            # Match save_settings: a syntax error is rejected, an unreachable
-            # Runtime still saves so it can become reachable later.
-            if "unreachable" not in str(exc):
-                raise
-        payload["base_url"] = section["base_url"]
-    if "workbench_alas_visible" in section:
-        parse_bool_strict(section["workbench_alas_visible"])
-        payload["workbench_alas_visible"] = section["workbench_alas_visible"]
-    return payload
 
 
 def _validate_imported_workbench(section: dict) -> dict[str, str]:
@@ -597,7 +568,6 @@ def _admin_ui_settings_export_payload() -> dict:
             "geoAllowCidrs": settings["geo_allow_cidrs"],
         },
         "video": video,
-        "alas": alas.public_settings(),
         "workbench": {
             "features": workbench_features.switches_from(
                 storage.get_setting(workbench_features.SETTING_KEY, "")
@@ -629,9 +599,6 @@ async def admin_ui_settings_import(request: Request):
     raw_video = payload.get("video")
     if raw_video is not None and not isinstance(raw_video, dict):
         raise HTTPException(status_code=400, detail=i18n.translate("server.error.invalid_setting_value"))
-    raw_alas = payload.get("alas")
-    if raw_alas is not None and not isinstance(raw_alas, dict):
-        raise HTTPException(status_code=400, detail=i18n.translate("server.error.invalid_setting_value"))
     raw_workbench = payload.get("workbench")
     if raw_workbench is not None and not isinstance(raw_workbench, dict):
         raise HTTPException(status_code=400, detail=i18n.translate("server.error.invalid_setting_value"))
@@ -647,18 +614,6 @@ async def admin_ui_settings_import(request: Request):
         ) from None
     except VideoOptionError as exc:
         raise HTTPException(status_code=400, detail=video_option_error_message(exc)) from exc
-    try:
-        alas_updates = (
-            await asyncio.to_thread(_validate_imported_alas, raw_alas) if raw_alas else {}
-        )
-    except InvalidBooleanValue:
-        raise HTTPException(
-            status_code=400,
-            detail=i18n.translate("server.error.invalid_setting_value"),
-        ) from None
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=public_error_detail(exc)) from exc
-
     workbench_updates = (
         await asyncio.to_thread(_validate_imported_workbench, raw_workbench)
         if raw_workbench
@@ -671,9 +626,6 @@ async def admin_ui_settings_import(request: Request):
         if video_updates:
             await asyncio.to_thread(storage.set_settings, video_updates)
             applied_sections.append("video")
-        if alas_updates:
-            await asyncio.to_thread(alas.save_settings, alas_updates)
-            applied_sections.append("alas")
         if workbench_updates:
             await asyncio.to_thread(storage.set_settings, workbench_updates)
             applied_sections.append("workbench")
@@ -689,7 +641,6 @@ async def admin_ui_settings_import(request: Request):
             "changed_fields": sorted(updates.keys()),
             "applied_sections": applied_sections,
             "video_fields": sorted(video_updates.keys()),
-            "alas_fields": sorted(alas_updates.keys()),
             "workbench_fields": sorted(workbench_updates.keys()),
         },
     )
@@ -698,7 +649,6 @@ async def admin_ui_settings_import(request: Request):
         "imported": {
             "applied_sections": applied_sections,
             "video_fields": sorted(video_updates.keys()),
-            "alas_fields": sorted(alas_updates.keys()),
             "workbench_fields": sorted(workbench_updates.keys()),
         },
     }

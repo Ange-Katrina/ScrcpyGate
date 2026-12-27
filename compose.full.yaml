@@ -5,33 +5,20 @@ services:
     extends:
       file: compose.yaml
       service: scrcpygate
-    # Refresh the matching ALAS companion before the gateway becomes healthy.
-    entrypoint: ["/bin/sh", "-ec"]
-    command:
-      - |
-        unzip -oq /app/build/alas-runtime.zip 'overlay/*' -d /app/link
-        exec /app/bin/scrcpygate serve
     environment:
-      SCRCPYGATE_BUNDLE_CONFIG: /app/link/config.json
-    volumes:
-      - link:/app/link
+      SCRCPYGATE_FULL: "true"
 
   alas:
     image: ghcr.io/neanc/alas-pixi-alpine:latest
     restart: unless-stopped
     init: true
     depends_on:
-      scrcpygate:
-        condition: service_healthy
       redroid:
         condition: service_started
     environment:
       TZ: Asia/Shanghai
-      SCRCPYGATE_ALAS_CONFIG: /link/config.json
-      PYTHONPATH: /link/overlay
     volumes:
       - alas:/AzurLaneAutoScript
-      - link:/link:ro
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
@@ -45,10 +32,10 @@ services:
         fi
         exec /usr/local/bin/entrypoint.sh start
     healthcheck:
-      test: ["CMD-SHELL", "test $$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:22267/api/gyre/health) = 401"]
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:22267/"]
       interval: 10s
       timeout: 5s
-      # A cold volume must finish the GitHub clone before the API can respond.
+      # A cold volume must finish the GitHub clone before the WebUI can respond.
       start_period: 30m
 
   redroid:
@@ -72,6 +59,5 @@ services:
 
 volumes:
   data:
-  link:
   alas:
   redroid:
