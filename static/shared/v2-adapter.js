@@ -601,7 +601,6 @@
   }
   // 预设帧率由服务端限制在 15..240(与画质页三个输入框的 min/max 一致),所以 0 只可能
   // 来自字段缺失或早期数据。这里只在"没有帧率"时兜底为 30,不再把 0 显示成一个帧率。
-  function presetFps(value) { var fps = Number(value); return isFinite(fps) && fps > 0 ? fps : 30; }
   function profileDisplayName(profile, details) {
     var key = String(profile || '').trim();
     var labels = { grid: '宫格预览', smooth: '流畅', balanced: '均衡', sharp: '高清', low_latency: '低延迟' };
@@ -662,105 +661,44 @@
     ];
   }
 
-  function presetItems(profiles, labels, customProfiles, catalog) {
-    if (Array.isArray(catalog) && catalog.length) {
-      var catalogSeen = {};
-      return catalog.reduce(function (items, row) {
-        row = row || {};
-        var id = String(row.id || row.preset_id || row.presetId || '');
-        if (!id || catalogSeen[id]) return items;
-        catalogSeen[id] = true;
-        var builtin = row.builtin === true || row.kind === 'builtin' || row.readonly === true;
-        items.push({
-          id: id,
-          presetId: id,
-          name: String(row.display_name || row.name || id),
-          displayName: String(row.display_name || row.name || id),
-          width: Number(row.width) || profileWidth(row.max_size),
-          height: Number(row.height) || profileHeight(row.max_size),
-          fps: presetFps(row.fps || row.max_fps),
-          bitrate: row.bitrate_mbps != null ? Number(row.bitrate_mbps) : bpsToMbps(row.video_bit_rate),
-          builtin: builtin,
-          readonly: row.readonly === true,
-          system: builtin,
-          editable: row.editable !== false,
-          fullscreenOnly: row.fullscreen_only === true,
-          projectionAllowed: row.projection_allowed !== false,
-          fullscreenAllowed: row.fullscreen_allowed !== false,
-          enabled: row.enabled !== false,
-          maxRes: 'none'
-        });
-        return items;
-      }, []);
-    }
-    var items = [];
-    var seen = {};
-    var customFingerprints = {};
-    Object.keys(profiles || {}).forEach(function (key) {
-      var p = profiles[key] || {};
-      var builtin = BUILTIN_PRESETS.indexOf(key) >= 0;
-      var fingerprint = [p.max_size || '', p.max_fps || '', p.video_bit_rate || '', p.label || ''].join('|');
-      if (!builtin && customFingerprints[fingerprint]) return;
-      if (!builtin) customFingerprints[fingerprint] = true;
-      var label = (labels || {})[key] || key;
-      seen[key] = true;
-      items.push({
-        id: key,
-        presetId: key,
-        name: label,
-        displayName: label,
-        width: profileWidth(p.max_size),
-        height: profileHeight(p.max_size),
-        fps: presetFps(p.max_fps),
-        bitrate: bpsToMbps(p.video_bit_rate),
-        builtin: builtin,
-        readonly: builtin,
-        system: builtin,
-        maxRes: 'none'
-      });
-    });
-    Object.keys(customProfiles || {}).forEach(function (key) {
-      // /api/video/preferences already includes custom profiles in `profiles`.
-      // Admin responses also expose them under `custom_profiles`; only append
-      // entries that were not present in the primary profile map.
-      if (seen[key]) return;
-      var p = customProfiles[key] || {};
-      items.push({
-        id: key,
-        presetId: key,
-        name: p.label || (labels || {})[key] || key,
-        displayName: p.label || (labels || {})[key] || key,
-        width: profileWidth(p.max_size),
-        height: profileHeight(p.max_size),
-        fps: presetFps(p.max_fps),
-        bitrate: bpsToMbps(p.video_bit_rate),
-        builtin: false,
-        readonly: false,
-        system: false,
-        maxRes: 'none'
-      });
-    });
-    return items;
+  // 管理端与工作台都使用 Go 返回的同一份预设目录。
+  function presetItems(catalog) {
+    return catalog.map(row => ({
+      id: row.id,
+      presetId: row.id,
+      name: row.display_name,
+      displayName: row.display_name,
+      width: row.width,
+      height: row.height,
+      fps: row.fps,
+      bitrate: row.bitrate_mbps,
+      builtin: row.builtin,
+      readonly: row.readonly,
+      system: row.builtin,
+      editable: row.editable,
+      fullscreenOnly: row.fullscreen_only,
+      projectionAllowed: row.projection_allowed,
+      fullscreenAllowed: row.fullscreen_allowed,
+      enabled: row.enabled,
+      maxRes: 'none'
+    }));
   }
 
-  function buildQualityPayload(prefs, admin) {
+  // 读取与保存共用完整的画质响应。
+  function buildQualityPayload(prefs) {
     var defaults = prefs.defaults || prefs.effective || {};
     var effective = prefs.effective || prefs.preferences || defaults;
-    var emergencyPreset = prefs.emergency_preset || prefs.emergencyPreset || (admin && (admin.emergency_preset || admin.emergencyPreset)) || null;
+    var emergencyPreset = prefs.emergency_preset || prefs.emergencyPreset || null;
     var usingEmergency = prefs.using_emergency_preset === true
       || prefs.usingEmergencyPreset === true
       || String(defaults.profile || '').toLowerCase() === 'emergency'
       || String(effective.profile || '').toLowerCase() === 'emergency';
-    var profiles = prefs.profiles || {};
-    var labels = prefs.profile_labels || {};
-    var custom = (admin && admin.custom_profiles) || {};
-    var adminSettings = (admin && admin.settings) || {};
-    var viewerStop = normalizedViewerStopSettings(Object.assign({}, adminSettings, prefs));
+    var viewerStop = normalizedViewerStopSettings(prefs);
     adoptViewerStopSettings(viewerStop);
-    var defaultPreset = prefs.default_preset_id || prefs.default_preset || (admin && (admin.default_preset_id || admin.default_preset)) || '';
+    var defaultPreset = prefs.default_preset_id || prefs.default_preset || '';
     var maxSize = Number(effective.max_size) || 1280;
     var fps = Number(effective.max_fps) || 30;
-    var enabledModes = prefs.enabled_stream_modes || (admin && admin.enabled_stream_modes) || ['raw'];
+    var enabledModes = prefs.enabled_stream_modes || ['raw'];
     if (!Array.isArray(enabledModes)) {
       enabledModes = String(enabledModes || 'raw').split(',').map(function (mode) { return mode.trim(); }).filter(Boolean);
     }
@@ -771,7 +709,7 @@
     // Emergency is a runtime-only fallback and must never look like a
     // selectable preset in the management editor.
     if (selected === 'custom' || selected === 'auto' || String(selected).toLowerCase() === 'emergency') selected = '';
-    var sessionMinutes = parseInt(adminSettings.max_session_minutes, 10);
+    var sessionMinutes = parseInt(prefs.max_session_minutes, 10);
     if (isNaN(sessionMinutes) || sessionMinutes < 0) sessionMinutes = 0;
     // 显示单位：整小时用小时档，其余用分钟档，保证回显与保存往返一致。
     var sessionValue = sessionMinutes;
@@ -792,7 +730,6 @@
       defaultMode: streamModeToPage(effective.scrcpy_stream_mode || 'raw'),
       fullscreenQuality: prefs.fullscreen_profile || '',
       defaultPreset: defaultPreset,
-      unwatched_seconds: viewerStop.unwatched_seconds,
       viewer_focus_enabled: viewerStop.viewer_focus_enabled,
       viewer_focus_grace_seconds: viewerStop.viewer_focus_grace_seconds,
       viewer_focus_timeout_seconds: viewerStop.viewer_focus_timeout_seconds,
@@ -802,7 +739,6 @@
       viewer_warning_seconds: viewerStop.viewer_warning_seconds,
       viewer_grid_idle_enabled: viewerStop.viewer_grid_idle_enabled,
       viewer_control_renew_enabled: viewerStop.viewer_control_renew_enabled,
-      disconnect_seconds: viewerStop.disconnect_seconds,
       sessionLimitH: String(sessionValue),
       sessionLimitUnit: sessionUnit,
       viewerHiddenStopEnabled: viewerStop.viewer_hidden_stop_enabled,
@@ -811,9 +747,8 @@
       viewerBlurStopMin: viewerStop.viewer_blur_stop_minutes,
       viewerStopSettingsSynced: false
     };
-    var catalog = prefs.preset_catalog || (admin && admin.preset_catalog) || null;
-    var items = presetItems(profiles, labels, custom, catalog);
-    var configuredSelected = prefs.selected_preset_id || prefs.selectedPresetId || (admin && admin.selected_preset_id) || '';
+    var items = presetItems(prefs.preset_catalog);
+    var configuredSelected = prefs.selected_preset_id || prefs.selectedPresetId || '';
     if (configuredSelected && items.some(function (item) { return item.id === String(configuredSelected); })) selected = String(configuredSelected);
     var selectedItem = items.filter(function (item) { return item.id === selected; })[0];
     if (selectedItem) {
@@ -824,7 +759,7 @@
       config.bitrate = selectedItem.bitrate;
     }
     return {
-      limits: prefs.limits || (admin && admin.limits) || {},
+      limits: prefs.limits || {},
       presets: { items: items },
       builtinPresets: items.filter(function (p) { return p.builtin; }),
       customPresets: items.filter(function (p) { return !p.builtin; }),
@@ -851,10 +786,10 @@
       viewer_blur_stop_enabled: viewerStop.viewer_blur_stop_enabled,
       viewer_blur_stop_minutes: viewerStop.viewer_blur_stop_minutes,
       viewer_stop_settings_synced: viewerStop.viewer_stop_settings_synced,
-      bandwidth_presets: (admin && Array.isArray(admin.bandwidth_presets)) ? admin.bandwidth_presets : bandwidthTierDefaults(),
+      bandwidth_presets: prefs.bandwidth_presets || bandwidthTierDefaults(),
       // 带宽档位对应的内置预设目标值(后端 BANDWIDTH_RECOMMENDATIONS),供保存前的确认框预览。
-      bandwidth_recommendations: (admin && admin.bandwidth_recommendations) ? admin.bandwidth_recommendations : {},
-      resolution_cap_options: (admin && Array.isArray(admin.resolution_cap_options)) ? admin.resolution_cap_options : RESOLUTION_CAPS,
+      bandwidth_recommendations: prefs.bandwidth_recommendations || {},
+      resolution_cap_options: prefs.resolution_cap_options || RESOLUTION_CAPS,
       using_emergency_preset: usingEmergency,
       usingEmergencyPreset: usingEmergency,
       emergency_preset: emergencyPreset,
@@ -1297,8 +1232,6 @@
       viewer_warning_seconds: Number(value('viewer_warning_seconds', 60)),
       viewer_grid_idle_enabled: boolValue(value('viewer_grid_idle_enabled', true), true),
       viewer_control_renew_enabled: boolValue(value('viewer_control_renew_enabled', true), true),
-      disconnect_seconds: Number(value('disconnect_seconds', 15)),
-      unwatched_seconds: Number(value('unwatched_seconds', 30)),
       viewer_hidden_stop_enabled: boolValue(value('viewer_hidden_stop_enabled', VIEWER_STOP_DEFAULTS.viewer_hidden_stop_enabled), true),
       viewer_hidden_stop_minutes: minutesValue(value('viewer_hidden_stop_minutes', VIEWER_STOP_DEFAULTS.viewer_hidden_stop_minutes), 5),
       viewer_blur_stop_enabled: boolValue(value('viewer_blur_stop_enabled', VIEWER_STOP_DEFAULTS.viewer_blur_stop_enabled), false),
@@ -1557,38 +1490,14 @@
     return state.userRole === 'admin';
   }
 
+  // 普通用户与管理员在工作台上都读取自己的偏好。
   function handlerQualityConfig() {
-    // Regular users can read the public preference endpoint.  Calling the
-    // admin endpoint speculatively creates a guaranteed 403 and can look like
-    // abusive traffic to an upstream WAF, eventually blocking device reads.
-    var adminRequest = currentUserIsAdmin()
-      ? apiGet('/api/admin/video').catch(function () { return null; })
-      : Promise.resolve(null);
-    return Promise.all([
-      apiGet('/api/video/preferences'),
-      adminRequest
-    ]).then(function (results) {
-      return buildQualityPayload(results[0], results[1]);
-    });
+    return apiGet('/api/video/preferences').then(buildQualityPayload);
   }
 
+  // 管理页读取系统的默认画质。
   function handlerAdminQualityConfig() {
-    return apiGet('/api/admin/video').then(function (admin) {
-      var prefs = Object.assign({}, admin || {}, {
-        defaults: (admin && admin.defaults) || {},
-        effective: (admin && admin.defaults) || {},
-        profiles: (admin && admin.profiles) || {},
-        profile_labels: (admin && admin.profile_labels) || {},
-        enabled_stream_modes: (admin && admin.enabled_stream_modes) || ['raw'],
-        fullscreen_profile: (admin && admin.fullscreen_profile) || '',
-        enabled_presets: (admin && admin.enabled_presets) || BUILTIN_PRESETS.slice(),
-        max_size_limit: (admin && admin.max_size_limit) || 1920,
-        bandwidth_preset: (admin && admin.bandwidth_preset) || '',
-        bandwidth_profile: (admin && admin.bandwidth_profile) || null,
-        bandwidth_profile_id: (admin && admin.bandwidth_profile_id) || '',
-      });
-      return buildQualityPayload(prefs, admin);
-    });
+    return apiGet('/api/admin/video').then(buildQualityPayload);
   }
 
   function parseResMode(body, fallbackMaxSize) {
@@ -1699,7 +1608,7 @@
     }
     var uqKeys = ['default_preset', 'default_preset_id', 'video_default_preset', 'enabled_presets', 'bandwidth_preset', 'bandwidth_profile', 'bandwidth_profile_id', 'max_size_limit'];
     uqKeys.forEach(function (k) { if (body[k] !== undefined) adminUpdates[k] = body[k]; });
-    ['viewer_focus_enabled', 'viewer_focus_grace_seconds', 'viewer_focus_timeout_seconds', 'viewer_focus_reset_seconds', 'viewer_idle_minutes', 'control_idle_minutes', 'viewer_warning_seconds', 'viewer_grid_idle_enabled', 'viewer_control_renew_enabled', 'disconnect_seconds', 'unwatched_seconds', 'viewer_hidden_stop_enabled', 'viewer_hidden_stop_minutes', 'viewer_blur_stop_enabled', 'viewer_blur_stop_minutes', 'viewer_stop_settings_synced'].forEach(function (k) {
+    ['viewer_focus_enabled', 'viewer_focus_grace_seconds', 'viewer_focus_timeout_seconds', 'viewer_focus_reset_seconds', 'viewer_idle_minutes', 'control_idle_minutes', 'viewer_warning_seconds', 'viewer_grid_idle_enabled', 'viewer_control_renew_enabled', 'viewer_hidden_stop_enabled', 'viewer_hidden_stop_minutes', 'viewer_blur_stop_enabled', 'viewer_blur_stop_minutes', 'viewer_stop_settings_synced'].forEach(function (k) {
       if (body[k] !== undefined) adminUpdates[k] = body[k];
     });
     if (body.viewerHiddenStopEnabled !== undefined) adminUpdates.viewer_hidden_stop_enabled = body.viewerHiddenStopEnabled;
@@ -1722,7 +1631,7 @@
     }
     return apiPut('/api/admin/video', adminUpdates)
       .then(function (payload) { return requireSuccessful(payload, '画质设置保存失败'); })
-      .then(handlerAdminQualityConfig);
+      .then(buildQualityPayload);
   }
 
   function handlerQualityPresets(action, opts) {
@@ -1731,32 +1640,19 @@
     var id = params.id || params.presetId || '';
     var path = '/api/admin/video/presets' + (action === 'create' ? '' : '/' + encodeURIComponent(id));
     var request;
-    if (action === 'create') {
-      request = apiPost(path, {
-        name: body.name,
-        width: Number(body.width),
-        height: Number(body.height),
-        fps: Number(body.fps),
-        bitrate: Number(body.bitrate),
-        fullscreen_only: body.fullscreen_only === true
-      });
-    } else if (action === 'update') {
-      request = apiPut(path, {
-        name: body.name,
-        width: Number(body.width),
-        height: Number(body.height),
-        fps: Number(body.fps),
-        bitrate: Number(body.bitrate),
-        fullscreen_only: body.fullscreen_only === true
-      });
-    } else {
+    if (action === 'delete') {
       request = apiDelete(path);
+    } else {
+      const save = action === 'create' ? apiPost : apiPut;
+      request = save(path, {
+        name: body.name, width: Number(body.width), height: Number(body.height),
+        fps: Number(body.fps), bitrate: Number(body.bitrate),
+        fullscreen_only: body.fullscreen_only === true
+      });
     }
     return request.then(function (payload) {
       return requireSuccessful(payload, '画质预设操作失败');
-    }).then(function () {
-      return handlerAdminQualityConfig();
-    });
+    }).then(buildQualityPayload);
   }
 
   function handlerQualityStatus() {
@@ -1792,7 +1688,7 @@
     if (!id) return Promise.reject(unsupportedError('请选择要恢复的内置预设'));
     return apiPost('/api/admin/video/presets/' + encodeURIComponent(id) + '/reset', {})
       .then(function (payload) { return requireSuccessful(payload, '恢复默认设置失败'); })
-      .then(handlerAdminQualityConfig);
+      .then(buildQualityPayload);
   }
 
   function handlerAdminQualityRestart() {

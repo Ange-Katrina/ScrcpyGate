@@ -292,29 +292,6 @@
     ]
   },
   {
-    "name": "ADB_ROTATION_RESTART_FALLBACK",
-    "group": "adb",
-    "area": "quality",
-    "kind": "bool",
-    "zh": "转屏重启兼容模式",
-    "en": "Rotation restart fallback",
-    "default": false,
-    "rule": null
-  },
-  {
-    "name": "ADB_ROTATION_POLL_INTERVAL",
-    "group": "adb",
-    "area": "quality",
-    "kind": "int",
-    "zh": "转屏轮询 (秒，0 关闭)",
-    "en": "Rotation poll (s, 0 disables)",
-    "default": 3,
-    "rule": [
-      0,
-      60
-    ]
-  },
-  {
     "name": "SG_RTC_ENABLED",
     "group": "transport",
     "area": "quality",

@@ -30,7 +30,7 @@ func TestQualityAndWorkbench(t *testing.T) {
 	if err := db.Save(map[string]string{"alas_password": "a1:sample-private", "push_onepush_config": "p1:sample-private"}); err != nil {
 		t.Fatal(err)
 	}
-	if w := call(s, "GET", "/api/admin/video", "", admin, ""); w.Code != 200 || strings.Contains(w.Body.String(), "device_public_salt") || strings.Contains(w.Body.String(), "sample-private") || strings.Contains(w.Body.String(), "alas_password") || !strings.Contains(w.Body.String(), `"geo_mode":`) {
+	if w := call(s, "GET", "/api/admin/video", "", admin, ""); w.Code != 200 || strings.Contains(w.Body.String(), "device_public_salt") || strings.Contains(w.Body.String(), "sample-private") || strings.Contains(w.Body.String(), "alas_password") || strings.Contains(w.Body.String(), `"settings":`) {
 		t.Fatal(w.Code, w.Body)
 	}
 	if e := db.Save(map[string]string{"workbench_alas_visible": "false"}); e != nil {
@@ -80,4 +80,21 @@ func TestWorkbenchSettings(t *testing.T) {
 		t.Fatal(w.Code, w.Body)
 	}
 	check(admin, true)
+}
+
+// TestQualityTimers exposes only timers used by the live viewer and control loops.
+func TestQualityTimers(t *testing.T) {
+	s, _ := fixture(t)
+	sid, key := adminSession(t, s)
+	for _, name := range []string{"unwatched_seconds", "disconnect_seconds", "auto_stop_minutes"} {
+		w := call(s, "PUT", "/api/admin/video", "{\""+name+"\":30}", sid, key)
+		if w.Code != 400 {
+			t.Fatalf("unused timer %s accepted: %d", name, w.Code)
+		}
+	}
+	w := call(s, "PUT", "/api/admin/video", `{"max_session_minutes":90,"control_idle_minutes":7}`, sid, key)
+	var data M
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &data) != nil || data["max_session_minutes"] != float64(90) || data["control_idle_minutes"] != float64(7) || data["settings"] != nil {
+		t.Fatal("unexpected timer response", w.Code)
+	}
 }

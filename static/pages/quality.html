@@ -557,27 +557,6 @@
                 </div>
                 <div class="param-group">
                   <div class="param-group-title"><i data-lucide="timer"></i>视频流资源管理</div>
-                  <div class="param-row" id="row-disconnect_seconds">
-                    <div class="param-copy">
-                      <label class="param-label" for="disconnect_seconds">异常断线重连宽限</label>
-                      <div class="param-desc">最后一个观看端因网络异常断开时生效，独立于正常停流等待时间。</div>
-                    </div>
-                    <div class="param-control">
-                      <input class="num-control" id="disconnect_seconds" type="number" min="1" max="86400" step="1" required><span class="unit">秒</span>
-                      <div class="param-field-error"><span>请输入 1 至 86400 之间的整数</span></div>
-                    </div>
-                  </div>
-                  <div class="param-row" id="row-unwatched_seconds">
-                    <div class="param-copy">
-                      <label class="param-label" for="unwatched_seconds"><i data-lucide="timer"></i>无观看端自动停止时间</label>
-                      <div class="param-desc">最后一个观看端正常离开后停止编码，0 表示使用传输设置中的断线宽限。</div>
-                    </div>
-                    <div class="param-control">
-                      <input class="num-control" type="number" id="unwatched_seconds" min="0" max="86400" step="1" value="30" required>
-                      <span class="unit">秒</span>
-                      <div class="param-field-error" id="err-unwatched_seconds"><i data-lucide="circle-alert"></i><span>秒数需在 0 至 86400 之间</span></div>
-                    </div>
-                  </div>
                   <div class="param-row" id="row-session-limit">
                     <div class="param-copy">
                       <label class="param-label" for="inp-session-limit"><i data-lucide="timer-reset"></i>连续投屏时间上限</label>

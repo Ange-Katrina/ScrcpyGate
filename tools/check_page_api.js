@@ -39,3 +39,24 @@ test('admin controls use direct HTTP routes without loading the player', async (
     assert.ok(!scripts[page+'.html'].some(s => s.includes('v2-adapter.js')), page);
   }
 });
+
+// A single catalog response contains presets and the effective viewer policy.
+test('quality uses one request per read or save, including administrator sessions', async () => {
+  const window = {ScrcpyGateConfig:{endpoints}};
+  const document = {addEventListener() {}};
+  const ctx = {window, document};
+  for (const name of ['api','session','v2-adapter']) {
+    vm.runInNewContext(fs.readFileSync(require.resolve('../static/shared/'+name+'.js'),'utf8'),ctx);
+  }
+  window.ScrcpyGateSession.current = () => ({roleKey:'admin'});
+  const api = window.ScrcpyGateApi, calls = [];
+  api.request = async (path, opts) => {
+    calls.push([path,opts.method]);
+    return {defaults:{profile:'balanced'}, effective:{profile:'balanced'}, max_session_minutes:90,
+      preset_catalog:[{id:'balanced',display_name:'720p',width:1280,height:720,fps:30,bitrate_mbps:3,builtin:true}]};
+  };
+  assert.equal((await api.configured('quality.config')).presets.items[0].id, 'balanced');
+  const result = await api.configured('quality.admin.update', {body:{sessionLimitH:90}});
+  assert.equal(result.config.sessionLimitH, '90');
+  assert.deepEqual(calls, [['/api/video/preferences','GET'],['/api/admin/video','PUT']]);
+});

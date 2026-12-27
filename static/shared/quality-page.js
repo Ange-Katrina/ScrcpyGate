@@ -43,7 +43,7 @@
       var qualityDirty = false;
       var baseline = defaultParams();
       var focusFields = ['viewer_focus_enabled', 'viewer_focus_grace_seconds', 'viewer_focus_timeout_seconds', 'viewer_focus_reset_seconds'];
-      var policyFields = focusFields.concat(['viewer_idle_minutes','control_idle_minutes','viewer_warning_seconds','viewer_grid_idle_enabled','viewer_control_renew_enabled','disconnect_seconds','unwatched_seconds']);
+      var policyFields = focusFields.concat(['viewer_idle_minutes','control_idle_minutes','viewer_warning_seconds','viewer_grid_idle_enabled','viewer_control_renew_enabled']);
       var current = defaultParams();
        var selectedPresetId = null;
       // 卡片上"选中预览"的预设：只影响高亮与徽标，不改表单、不进待保存变更。

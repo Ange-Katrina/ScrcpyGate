@@ -124,7 +124,7 @@ func siteUpdates(input M) (map[string]string, bool) {
 	return changes, true
 }
 
-const videoExportKeys = "video_profile video_bit_rate max_size max_fps scrcpy_stream_mode scrcpy_enabled_stream_modes video_enabled_presets video_bandwidth_preset video_max_size_limit video_fullscreen_profile auto_stop_minutes max_session_minutes"
+const videoExportKeys = "video_profile video_bit_rate max_size max_fps scrcpy_stream_mode scrcpy_enabled_stream_modes video_enabled_presets video_bandwidth_preset video_max_size_limit video_fullscreen_profile max_session_minutes"
 
 // siteExport selects only public configuration fields and references.
 func (s *Server) siteExport(w http.ResponseWriter) {
@@ -174,8 +174,8 @@ func (s *Server) importVideo(data M) (map[string]string, bool) {
 			}
 		case "video_bandwidth_preset":
 			options["bandwidth_preset"] = v
-		case "max_fps", "max_size", "video_bit_rate", "max_session_minutes", "auto_stop_minutes":
-			bounds := map[string][2]int{"max_fps": {1, 240}, "max_size": {640, 1920}, "video_bit_rate": {100000, 10000000}, "max_session_minutes": {0, 10080}, "auto_stop_minutes": {0, 1440}}[k]
+		case "max_fps", "max_size", "video_bit_rate", "max_session_minutes":
+			bounds := map[string][2]int{"max_fps": {1, 240}, "max_size": {640, 1920}, "video_bit_rate": {100000, 10000000}, "max_session_minutes": {0, 10080}}[k]
 			n, e := strconv.Atoi(raw)
 			if e != nil || n < bounds[0] || n > bounds[1] {
 				return nil, false

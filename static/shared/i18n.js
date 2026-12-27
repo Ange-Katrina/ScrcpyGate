@@ -1114,11 +1114,8 @@
     '默认使用': 'Uses ', '切换将中断当前会话并需手动重启': 'Switching interrupts the current session',
     '始终可用）': 'always available)', '编码状态': 'Encoder', '硬件': 'Hardware',
     '编码由服务端固定启用，当前版本不支持在此修改': 'Fixed on the server, cannot be changed in this version',
-    '只读': 'Read-only', '会话时限': 'Session limits', '无观看端自动停止时间': 'Auto-stop with no viewers',
-    '最后一个观看端离开后，超过该时长自动停止投屏': 'Stop casting this long after the last viewer leaves',
-    '0 表示仅保留 5 秒重连宽限': '0 keeps only a 5 s reconnect grace',
-    '0 为仅保留 5 秒重连宽限': '0 keeps only a 5 s reconnect grace',
-    '仅 5 秒重连宽限': '5 s reconnect grace',
+    '只读': 'Read-only', '会话时限': 'Session limits',
+
     '分钟需在': 'Must be between ', '秒需在': 'Must be between ', '连续投屏时间上限': 'Max cast duration',
     '单次投屏会话允许的最长持续时间，到达后自动结束': 'Longest allowed duration for one session',
     '小时需在': 'Must be between ', '默认': 'Default', '原生传输协议，显著降低编码延迟': 'Native protocol, much lower latency',
@@ -1369,7 +1366,7 @@
     'ALAS 状态摘要': 'ALAS summary', 'ALAS 管理视图': 'ALAS management view', '搜索用户名': 'Search username',
     '关联状态': 'Linked state', '刷新目录': 'Refresh directory', '搜索配置名称': 'Search config name',
     'ALAS 连接设置': 'ALAS connection settings', '关闭连接设置': 'Close connection settings', '关闭配置关联': 'Close bindings',
-    '无观看端自动停止时间单位': 'Auto-stop time unit', '连续投屏时间上限单位': 'Max duration unit', 'Raw v2 传输模式': 'Raw v2 transfer mode',
+    '连续投屏时间上限单位': 'Max duration unit', 'Raw v2 传输模式': 'Raw v2 transfer mode',
     'protocol 备用模式': 'protocol fallback mode', 'legacy 备用模式': 'legacy fallback mode', '如：日常流畅': 'e.g. Daily smooth',
     '日志审计统计': 'Log audit stats', '检查日志完整性': 'Check log integrity', '手动刷新': 'Manual refresh',
     '导出当前筛选视图': 'Export current view', '日志视图切换': 'Log view switch', '搜索关键词': 'Search keyword',
@@ -1746,10 +1743,10 @@
     '提前提醒': 'Advance warning',
     '提醒时间包含在等待时间内，0 表示关闭提醒。': 'The warning is included in the timeout. Set to 0 to disable reminders.',
     '视频流资源管理': 'Stream cleanup',
-    '异常断线重连宽限': 'Reconnection grace period',
-    '最后一个观看端因网络异常断开时生效，独立于正常停流等待时间。': 'Applies when the last viewer loses connection. Independent of the normal stop delay.',
-    '最后一个观看端正常离开后停止编码，0 表示使用传输设置中的断线宽限。': 'Stop encoding after the last viewer leaves. Set to 0 to use the transport grace period.',
-    '秒数需在 0 至 86400 之间': 'Enter 0 to 86400 seconds',
+
+
+
+
     '使用传输宽限': 'Use transport grace period',
     '每个观看端独立计时，重新开始观看时重置。0 表示不限制。': 'Each viewer has a separate timer. Starting again resets it. Set to 0 for unlimited time.',
     '焦点管理': 'Workspace focus',
@@ -1775,7 +1772,6 @@
     '长时间未控制设备，已释放控制权': 'Control released due to inactivity',
     '请输入 0 至 1440 之间的整数': 'Enter a whole number from 0 to 1440',
     '请输入 0 至 300 之间的整数': 'Enter a whole number from 0 to 300',
-    '请输入 1 至 86400 之间的整数': 'Enter a whole number from 1 to 86400',
     '将从服务端重新加载默认配置为当前配置与保存基线，': 'Reloads the server defaults as the current config and save baseline; ',
     '开启后不会出现在普通投屏选择中': 'When on it never appears in the normal casting picker',
     '开启后以“切换标签页后停止观看”为主设置，同步两项的启用状态和时长；关闭后保留最后同步值': 'When on, "Stop watching after switching tabs" is the master setting and both stop toggles stay in sync; when off the last synced values are kept',
@@ -1819,7 +1815,6 @@
     '这些规则是普通用户的分权边界：放开条目会把对应的导航入口、管理员工具或模拟器设置暴露给普通用户，改动前请确认影响。': 'These rules are the permission boundary for standard users: opening an entry exposes the matching navigation items, admin tools or emulator settings to standard users — check the impact first.',
     '运行与编辑': 'Run and edit',
     '写死的清单，页面只读': 'Hard-coded list; this page is read-only',
-    '最后一个观看端离开后，超过该时长自动停止投屏；0 表示仅保留 5 秒重连宽限': 'Stop casting once the last viewer has been gone for this long; 0 keeps only the 5 s reconnect grace period',
     '从该设备进入 ALAS 时优先使用此配置。': 'This config is used first when entering ALAS from this device.',
 
     // ---- 补齐缺失的整句/片段（英文模式下中英混杂的根因）----
