@@ -101,36 +101,43 @@ func (s *Server) alasLogs(w http.ResponseWriter, r *http.Request, c alas.Client,
 	}
 	defer conn.CloseNow()
 	u := current(r)
-	p := &page{user: u.Name, hash: u.Hash, device: id, logStream: true, revoked: make(chan struct{})}
+	p := &page{user: u.Name, hash: u.Hash, ip: u.ip, device: id, logStream: true, revoked: make(chan struct{})}
 	if !s.live.register(p) {
 		return
 	}
 	defer s.live.unregister(p)
-	ctx, cancel := context.WithCancel(conn.CloseRead(r.Context()))
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(conn.CloseRead(r.Context()))
+	defer cancel(nil)
 	go func() {
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
-		defer cancel()
 		for {
 			select {
 			case <-p.revoked:
+				cancel(alas.ErrDenied)
 				return
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
 				if !allowed() {
+					cancel(alas.ErrDenied)
 					return
 				}
 			}
 		}
 	}()
-	_ = c.Logs(ctx, name, func(text string) error {
+	err = c.Logs(ctx, name, func(text string) error {
 		if !allowed() {
 			return alas.ErrDenied
 		}
 		deadline, done := context.WithTimeout(ctx, 3*time.Second)
 		defer done()
+		if u.Role != "admin" {
+			text = logSensitive.ReplaceAllString(text, "[redacted]")
+		}
 		return conn.Write(deadline, websocket.MessageText, []byte(text))
 	})
+	if errors.Is(err, alas.ErrDenied) || errors.Is(context.Cause(ctx), alas.ErrDenied) {
+		_ = conn.Close(websocket.StatusPolicyViolation, "ALAS access changed")
+	}
 }

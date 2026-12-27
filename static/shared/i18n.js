@@ -1028,6 +1028,7 @@
     '用户、QQ、设备或 ALAS': 'User, QQ, device or ALAS',
     '搜索用户名或姓名': 'Search by username or name',
     // ALAS 管理
+    '访问权限已变更，请重新打开': 'Access changed. Reopen to check permissions.',
     "WebUI 地址": "WebUI address",
     "填写网关可以访问的 ALAS WebUI 地址": "Use an ALAS WebUI address reachable from the gateway",
     "WebUI 密码（可选）": "WebUI password (optional)",

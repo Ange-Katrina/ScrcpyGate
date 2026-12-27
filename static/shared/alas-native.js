@@ -41,8 +41,13 @@
       first = false;
       view.delay = 1500;
     };
-    ws.onclose = () => {
+    ws.onclose = event => {
       if (current !== view) return;
+      if (event.code === 1008) {
+        close();
+        root.textContent = tr('访问权限已变更，请重新打开');
+        return;
+      }
       view.stream.textContent = tr('日志连接已断开，正在重连…');
       view.timer = setTimeout(() => follow(view), view.delay);
       view.delay = Math.min(view.delay * 2, 30000);
