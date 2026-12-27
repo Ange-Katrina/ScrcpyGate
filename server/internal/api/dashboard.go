@@ -82,7 +82,9 @@ func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 				names = append(names, n)
 			}
 		}
-		statuses = s.configStatuses(ctx, v, nil, names)
+		if err == nil {
+			statuses = s.configStatuses(ctx, v, nil, names)
+		}
 	} else if !configured {
 		for _, name := range names {
 			statuses = append(statuses, M{"config": name, "status": state, "task": "", "ok": !v.enabled, "error": message})
@@ -99,7 +101,9 @@ func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 			selected = n
 			task, _ = st["task"].(string)
 		}
-		if st["ok"] != true {
+		if st["status"] == "unknown" {
+			state = "unknown"
+		} else if st["ok"] != true {
 			failed++
 		}
 	}

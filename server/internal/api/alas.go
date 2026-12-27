@@ -263,11 +263,19 @@ func (s *Server) alasCatalog(w http.ResponseWriter, r *http.Request) {
 
 // alasStatus whitelists the fields that can be returned to workbench users.
 func (v alasSettingsSnapshot) alasStatus(ctx context.Context, n string) M {
+	return v.statusAfterDiscovery(ctx, n, nil)
+}
+
+// statusAfterDiscovery reuses a failed catalog check instead of repeating a rejected login.
+func (v alasSettingsSnapshot) statusAfterDiscovery(ctx context.Context, n string, err error) M {
 	out := M{"ok": true, "configured": v.enabled && !v.keyFailed, "checked_at": time.Now().Unix(), "config": n, "status": "disabled", "task": ""}
 	if !v.enabled {
 		return out
 	}
-	state, task, err := v.activeClient().Status(ctx, n)
+	var state, task string
+	if err == nil {
+		state, task, err = v.activeClient().Status(ctx, n)
+	}
 	if err != nil {
 		out["ok"] = false
 		out["status"] = "disconnected"
@@ -307,7 +315,7 @@ func (s *Server) alasSettings(w http.ResponseWriter, r *http.Request) {
 	if !r.URL.Query().Has("config") && len(names) > 0 && !slices.Contains(names, n) {
 		n = names[0]
 	}
-	status := v.alasStatus(r.Context(), n)
+	status := v.statusAfterDiscovery(r.Context(), n, discoveryErr)
 	if v.enabled && !v.keyFailed {
 		status["connection_state"] = connectionState(v.client, discoveryErr)
 	}
@@ -323,7 +331,10 @@ func (s *Server) alasSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "accounts unavailable")
 		return
 	}
-	status["config_statuses"] = s.configStatuses(r.Context(), v, status, bound, names)
+	status["config_statuses"] = []M{}
+	if discoveryErr == nil || !v.enabled {
+		status["config_statuses"] = s.configStatuses(r.Context(), v, status, bound, names)
+	}
 	status["settings"], status["enabled"], status["password_set"], status["bound_configs"] = v.public(), v.enabled, v.password != "" || v.keyFailed, bound
 	if status["error"] == nil {
 		status["error"] = ""

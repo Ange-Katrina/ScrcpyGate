@@ -54,6 +54,9 @@ func serveALAS(t *testing.T, peer testALAS) *httptest.Server {
 		btn := func(scope, label, color, cb, style string) {
 			send("output", M{"type": "buttons", "scope": "#pywebio-scope-" + scope, "style": style, "callback_id": prefix + cb, "buttons": []M{{"label": label, "color": color, "value": 0}}})
 		}
+		if peer.visit != nil {
+			peer.visit()
+		}
 		if peer.password != "" {
 			send("run_script", M{"code": "localStorage.getItem(key)", "eval": true, "args": M{"key": "password"}})
 			if _, v := recv(); v != peer.password {
@@ -64,9 +67,6 @@ func serveALAS(t *testing.T, peer testALAS) *httptest.Server {
 		if peer.prompt != nil {
 			send("input_group", peer.prompt)
 			return
-		}
-		if peer.visit != nil {
-			peer.visit()
 		}
 		for i, name := range peer.names {
 			btn(fmt.Sprint("alas-instance-", i), name, "aside", name, "")

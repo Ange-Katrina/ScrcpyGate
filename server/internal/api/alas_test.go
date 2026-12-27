@@ -1,9 +1,11 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -93,5 +95,47 @@ func TestConcurrentALASChanges(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestOverviewLoginFailure checks that a rejected credential is not retried per assignment.
+func TestOverviewLoginFailure(t *testing.T) {
+	s, db := fixture(t)
+	admin, _ := adminSession(t, s)
+	var attempts atomic.Int32
+	up := serveALAS(t, testALAS{password: "changed", visit: func() { attempts.Add(1) }})
+	defer up.Close()
+	if err := db.Save(map[string]string{"alas_enabled": "true", "alas_base_url": up.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if code, detail := s.saveGrant(grant{User: "admin", Name: "Demo"}); code != 200 {
+		t.Fatal(code, detail)
+	}
+	for _, path := range []string{"/api/admin/alas", "/api/admin/overview/alas?runtime=1"} {
+		attempts.Store(0)
+		w := call(s, "GET", path, "", admin, "")
+		if w.Code != 200 || attempts.Load() != 1 || !strings.Contains(w.Body.String(), "Demo") {
+			t.Errorf("%s status %d, login attempts %d", path, w.Code, attempts.Load())
+		}
+	}
+}
+
+// TestOverviewTimeout keeps unchecked entries distinct from confirmed failures.
+func TestOverviewTimeout(t *testing.T) {
+	s, db := fixture(t)
+	up := serveALAS(t, testALAS{names: []string{"Demo"}})
+	defer up.Close()
+	if err := db.Save(map[string]string{"alas_enabled": "true", "alas_base_url": up.URL}); err != nil {
+		t.Fatal(err)
+	}
+	v, _ := s.alasSettingsSnapshot()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	states := s.configStatuses(ctx, v, M{"config": "Demo", "status": "idle", "ok": true}, []string{"Demo", "Other"})
+	if states[0]["status"] != "idle" || states[1]["status"] != "unknown" || states[1]["error"] != nil {
+		t.Fatal(states)
+	}
+	if st := s.configStatuses(t.Context(), v, nil, []string{"Other"})[0]; st["status"] != "disconnected" {
+		t.Fatal(st)
 	}
 }
