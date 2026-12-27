@@ -35,7 +35,7 @@ test('admin controls use direct HTTP routes without loading the player', async (
   for (const [page,assets] of Object.entries(scripts)) {
     assert.equal(assets.some(s => s.includes('mirror-transport.js')), page === 'mirror.html', page);
   }
-  for (const page of ['login','site','mirror-admin','push']) {
+  for (const page of ['login','site','mirror-admin','push','security']) {
     assert.ok(!scripts[page+'.html'].some(s => s.includes('v2-adapter.js')), page);
   }
 });
@@ -59,4 +59,13 @@ test('quality uses one request per read or save, including administrator session
   const result = await api.configured('quality.admin.update', {body:{sessionLimitH:90}});
   assert.equal(result.config.sessionLimitH, '90');
   assert.deepEqual(calls, [['/api/video/preferences','GET'],['/api/admin/video','PUT']]);
+});
+
+// Security actions use the same path interpolation as the other direct endpoints.
+test('security actions are available without the workbench adapter', async () => {
+  const api = client();
+  assert.deepEqual(await api.configured('access.records'), ['/api/admin/access/records','GET']);
+  assert.deepEqual(await api.configured('access.settings.update'), ['/api/admin/settings','PUT']);
+  const params = {ip:'2001:db8::1'};
+  assert.deepEqual(await api.configured('ban.lift',{params}), ['/api/admin/ip-bans/2001%3Adb8%3A%3A1','DELETE']);
 });

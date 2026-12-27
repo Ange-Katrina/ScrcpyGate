@@ -91,6 +91,30 @@
     "devices.release": {
       "path": "/api/devices/:deviceId/control/release",
       "method": "POST"
+    },
+    "access.records": {
+      "path": "/api/admin/access/records",
+      "method": "GET"
+    },
+    "access.settings.update": {
+      "path": "/api/admin/settings",
+      "method": "PUT"
+    },
+    "ban.list": {
+      "path": "/api/admin/ip-bans",
+      "method": "GET"
+    },
+    "ban.create": {
+      "path": "/api/admin/ip-bans",
+      "method": "POST"
+    },
+    "ban.lift": {
+      "path": "/api/admin/ip-bans/:ip",
+      "method": "DELETE"
+    },
+    "ban.events": {
+      "path": "/api/admin/ip-bans/:ip/events",
+      "method": "GET"
     }
   },
   "scripts": {
@@ -268,7 +292,6 @@
       "<link rel=\"stylesheet\" href=\"/static/css/segmented.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/admin-shell.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/security-page.css\">",
-      "<script src=\"/static/shared/v2-adapter.js\"></script>",
       "<script defer src=\"/static/shared/admin-shell.js\"></script>",
       "<link rel=\"stylesheet\" href=\"/static/css/runtime-settings.css\">",
       "<script defer src=\"/static/shared/runtime-settings.js\"></script>",

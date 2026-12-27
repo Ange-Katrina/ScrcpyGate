@@ -15,16 +15,19 @@
   var pollInput = document.getElementById('vis-filter-admin-poll');
   var state = { beforeId: null, loading: false, sequence: 0, records: [] };
 
+  // Escape server values before inserting a row.
   function esc(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
     });
   }
 
+  // Present request times in the local timezone.
   function timeLabel(seconds) {
     return seconds ? new Date(Number(seconds) * 1000).toLocaleString() : '—';
   }
 
+  // Keep pagination and time filters in the same query.
   function filters() {
     var end = Math.floor(Date.now() / 1000);
     var params = { from_ts: end - Number(windowSelect.value || 86400), to_ts: end, limit: 50 };
@@ -51,24 +54,21 @@
 
   /* loadRecords fetches one bounded page and keeps the server cursor for the next page. */
   function loadRecords(reset) {
-    if (state.loading) return;
+    if (state.loading && !reset) return;
     if (reset) {
       state.beforeId = null;
       state.records = [];
     }
     state.loading = true;
     var sequence = ++state.sequence;
-    window.ScrcpyGateApi.configured('access.records', { query: filters(), force: true }).then(function (payload) {
+    window.ScrcpyGateApi.configured('access.records', { query: filters(), force: true }).then(function (data) {
       if (sequence !== state.sequence) return;
-      var data = payload && payload.data && typeof payload.data === 'object' ? payload.data : (payload || {});
-      var pageItems = Array.isArray(data.items) ? data.items : [];
-      state.records = reset ? pageItems : state.records.concat(pageItems);
+      state.records = reset ? data.items : state.records.concat(data.items);
       render(state.records);
-      var page = data.page || {};
-      state.beforeId = page.next_before_id || null;
-      more.hidden = page.has_more !== true;
-      if (data.enabled !== undefined) enabled.setAttribute('aria-checked', String(data.enabled));
-      if (data.retentionDays !== undefined && data.retentionDays !== null) retention.value = String(data.retentionDays);
+      state.beforeId = data.page.next_before_id;
+      more.hidden = !data.page.has_more;
+      enabled.setAttribute('aria-checked', String(data.enabled));
+      retention.value = String(data.retention_days);
     }).catch(function (error) {
       if (sequence !== state.sequence) return;
       rows.innerHTML = '<tr><td class="table-empty" colspan="7">' + esc(error.message || '加载失败') + '</td></tr>';
