@@ -304,9 +304,9 @@
             updateSubmit();
 
             function attempt(proofPayload) {
-                var body = { username: name, password: secret, remember: keepLogin, proof: proofPayload };
+                var body = { username: name, password: secret, remember: keepLogin, proof: proofPayload || undefined };
                 if (setup) body.confirm_password = confirmPassword.value;
-                return window.ScrcpyGateApi.post('auth.login', { body: body });
+                return window.ScrcpyGateApi.configured('auth.login', { body: body });
             }
 
             statusRevision += 1;
@@ -316,7 +316,7 @@
                     // a Secure cookie on a direct HTTP test URL. Verify the session before
                     // navigating so the user gets an actionable error instead of a redirect loop.
                     loginAccepted = true;
-                    return window.ScrcpyGateApi.get('session.current').then(function (current) {
+                    return window.ScrcpyGateApi.configured('session.current').then(function (current) {
                         if (!current || !current.user || !login || !login.user ||
                             login.user.username !== name || current.user.username !== name ||
                             !login.csrf_token || current.csrf_token !== login.csrf_token) {

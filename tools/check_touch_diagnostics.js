@@ -70,6 +70,14 @@ function fixture({admin = true, frameApi = true, request} = {}) {
   class ClockDate extends Date { static now(){return origin+ms;} }
   const context = {window,document,performance:window.performance,CustomEvent,Date:ClockDate,ArrayBuffer,Uint8Array,console};
   vm.runInNewContext(fs.readFileSync(require.resolve('../static/shared/record-cadence.js'),'utf8'),context);
+  // Match production script order while stubbing only network and current account.
+  const {request:send} = window.ScrcpyGateApi;
+  const {current} = window.ScrcpyGateSession;
+  for (const name of ['api','session']) {
+    vm.runInNewContext(fs.readFileSync(require.resolve('../static/shared/'+name+'.js'),'utf8'),context);
+  }
+  window.ScrcpyGateApi.request = send;
+  window.ScrcpyGateSession.current = current;
   vm.runInNewContext(src,context);
   const {videoRecord, state, videoRecordRaw, mirrorRecord} = window.ScrcpyGateV2;
   const call = (name,opts) => window.ScrcpyGateApi.configured(name,opts);

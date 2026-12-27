@@ -2,7 +2,7 @@
 
 // 投屏、控制和诊断共享同一条观看会话，离开工作台时由此模块释放。
 window.ScrcpyGateMirrorTransport = function createMirrorTransport({
-    Api, state, apiPost, apiRequest, requireSuccessful, unsupportedError, httpStatus, dispatch, wsBase,
+    Api, state, apiPost, apiRequest, requireSuccessful, unsupportedError, httpStatus, wsBase,
     currentUserIsAdmin, pad2, browserDeviceId, adaptQuality, adoptViewerStopSettings, currentLatencyTuning,
     PROFILE_LATENCY_TUNING, profileWidth, profileHeight, targetVideoMbps
 }) {

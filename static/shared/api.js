@@ -1,19 +1,14 @@
 (function (window, document) {
   'use strict';
 
-  /*
-   * The UI never invents API paths. A server-rendered bootstrap may provide
-   * window.ScrcpyGateConfig = { endpoints: { 'resource.action': '/path' } }.
-   * Until that contract exists, pages stay in an explicit unavailable state.
-   */
+  // 直连接口由页面清单提供，按页加载的模块只注册需要转换的操作。
+  const handlers = Object.create(null);
   var DEFAULT_TIMEOUT = 15000;
   var authRedirecting = false;
   var authInvalidEventSent = false;
   var inflightGets = new Map();
   var recentGets = new Map();
   var readCacheEpoch = 0;
-  var backgroundJobs = new Map();
-  var BACKGROUND_DELAYS = [30000, 60000, 120000, 300000];
 
   function getCacheTtl(url) {
     var path = String(url || '').split('?', 1)[0];
@@ -69,20 +64,6 @@
       authInvalidEventSent = true;
       scheduleAuthenticationRedirect();
     });
-  }
-
-  function routeConfig(name) {
-    var route = routes()[name];
-    if (!route) {
-      throw createError('API_NOT_CONFIGURED', '接口尚未配置：' + name);
-    }
-    if (typeof route === 'string') {
-      return { path: route, method: 'GET' };
-    }
-    if (!route.path) {
-      throw createError('API_ROUTE_INVALID', '接口配置无效：' + name);
-    }
-    return route;
   }
 
   function baseUrl() {
@@ -197,21 +178,34 @@
     });
   }
 
-  /* 浏览器稳定设备标识：由适配器生成（localStorage 里存一份随机 id），
-     适配器还没加载时退回直接读 localStorage；都没有就不带这个头。 */
-  var DEVICE_ID_KEY = 'scrcpygate-device-id';
-  function deviceIdHeader() {
-    try {
-      if (window.ScrcpyGateV2 && typeof window.ScrcpyGateV2.browserDeviceId === 'function') {
-        return String(window.ScrcpyGateV2.browserDeviceId() || '');
+  var BROWSER_ID_KEY = 'scrcpygate-device-id';
+
+  var cachedDeviceId;
+
+  // 在登录和投屏连接上复用同一浏览器标识。
+  function browserDeviceId() {
+    if (cachedDeviceId) return cachedDeviceId;
+    var value = '';
+    try { value = String(window.localStorage.getItem(BROWSER_ID_KEY) || ''); } catch (e) { value = ''; }
+    if (!/^b-[0-9a-z]{8,32}$/.test(value)) {
+      var random = '';
+      try {
+        var bytes = new Uint8Array(8);
+        if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(bytes);
+        else for (var i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+        for (var j = 0; j < bytes.length; j++) random += ('0' + bytes[j].toString(16)).slice(-2);
+      } catch (e) {
+        random = String(Date.now().toString(16)) + Math.random().toString(16).slice(2, 10);
       }
-      return String(window.localStorage.getItem(DEVICE_ID_KEY) || '');
-    } catch (error) {
-      return '';
+      value = 'b-' + random.slice(0, 16);
+      try { window.localStorage.setItem(BROWSER_ID_KEY, value); } catch (e) {}
     }
+    cachedDeviceId = value;
+    return value;
   }
 
-  function request(path, options) {    options = options || {};
+  function request(path, options) {
+    options = options || {};
     var method = String(options.method || 'GET').toUpperCase();
     var headers = new Headers(options.headers || {});
     headers.set('Accept', 'application/json');
@@ -223,7 +217,7 @@
     var token = csrfToken();
     if (token) headers.set('X-CSRF-Token', token);
     // 浏览器稳定设备标识：登录会话列表据此把同一台设备的多条会话归并成一行。
-    var deviceId = deviceIdHeader();
+    var deviceId = browserDeviceId();
     if (deviceId) headers.set('X-Device-Id', deviceId);
     var body = options.body;
     if (body !== undefined && body !== null && headers.get('Content-Type') === 'application/json' && typeof body !== 'string') {
@@ -300,6 +294,9 @@
           recentGets.set(requestKey, { at: Date.now(), payload: clonePayload(payload) });
           if (recentGets.size > 64) recentGets.delete(recentGets.keys().next().value);
         }
+        if ((path === '/api/me' || path === '/api/auth/login') && payload?.csrf_token) {
+          document.querySelector('meta[name="csrf-token"]')?.setAttribute('content', payload.csrf_token);
+        }
         if (method !== 'GET') invalidateReadCache();
         return payload;
       });
@@ -313,47 +310,6 @@
     });
     if (coalesce) inflightGets.set(requestKey, promise);
     return promise;
-  }
-
-  function backgroundGet(path, options) {
-    options = options || {};
-    var query = options.query || {};
-    var key;
-    try { key = buildUrl(path, query); } catch (error) { return Promise.reject(error); }
-    var job = backgroundJobs.get(key) || { failures: 0, nextAt: 0, promise: null };
-    if (job.promise) return job.promise;
-    if (document.visibilityState && document.visibilityState !== 'visible') {
-      return Promise.reject(createError('BACKGROUND_PAUSED', '页面处于后台，已暂停自动刷新'));
-    }
-    var now = Date.now();
-    if (!options.force && job.nextAt > now) {
-      return Promise.reject(createError('BACKGROUND_BACKOFF', '自动刷新正在退避中', { retryAfterMs: job.nextAt - now }));
-    }
-    var requestOptions = Object.assign({}, options, { method: 'GET', coalesce: true });
-    delete requestOptions.force;
-    var promise = request(path, requestOptions).then(function (payload) {
-      job.failures = 0;
-      job.nextAt = 0;
-      return payload;
-    }).catch(function (error) {
-      job.failures = Math.min(BACKGROUND_DELAYS.length - 1, job.failures + 1);
-      var retry = error && error.detail && error.detail.retryAfterMs;
-      var base = retry || BACKGROUND_DELAYS[job.failures];
-      job.nextAt = Date.now() + Math.round(base * (0.8 + Math.random() * 0.4));
-      throw error;
-    }).finally(function () {
-      if (job.promise === promise) job.promise = null;
-      backgroundJobs.set(key, job);
-    });
-    job.promise = promise;
-    backgroundJobs.set(key, job);
-    return promise;
-  }
-
-  function clearBackground(path, query) {
-    var key;
-    try { key = buildUrl(path, query || {}); } catch (error) { return; }
-    backgroundJobs.delete(key);
   }
 
   function invalidateReadCache() {
@@ -370,17 +326,13 @@
     });
   }
 
-  function call(name, options) {
-    options = options || {};
-    var route = routeConfig(name);
-    var params = options.params || {};
-    var path = replaceParams(route.path, params);
-    var requestOptions = {};
-    Object.keys(options).forEach(function (key) {
-      if (key !== 'params') requestOptions[key] = options[key];
-    });
-    requestOptions.method = options.method || route.method || 'GET';
-    return request(path, requestOptions);
+  // 直接在手势事件内调用本地操作，保留移动浏览器的键盘焦点权限。
+  async function configured(name, options = {}) {
+    if (handlers[name]) return handlers[name](options);
+    const route = routes()[name];
+    if (!route || !route.path) throw createError('API_NOT_CONFIGURED', '接口尚未配置：' + name);
+    const path = replaceParams(route.path, options.params);
+    return window.ScrcpyGateApi.request(path, { ...options, method: route.method });
   }
 
   function payloadList(payload) {
@@ -402,11 +354,6 @@
     if (error.code === 'WAF_BLOCKED') return '请求被雷池网关拒绝，请稍后重试';
     if (error.code === 'NON_JSON_RESPONSE') return '网关返回了非数据响应，请稍后重试';
     if (error.code === 'INVALID_JSON') return '数据服务响应格式异常，请稍后重试';
-    if (error.code === 'BACKGROUND_PAUSED') return '页面处于后台，已暂停自动刷新';
-    if (error.code === 'BACKGROUND_BACKOFF') {
-      var wait = error.detail && error.detail.retryAfterMs;
-      return wait ? '服务暂时退避，请在 ' + Math.max(1, Math.ceil(wait / 1000)) + ' 秒后重试' : '服务暂时退避，请稍后重试';
-    }
     if (error.code === 'RATE_LIMITED') {
       var retry = error.detail && error.detail.retryAfterMs;
       return retry ? '请求过于频繁，请在 ' + Math.max(1, Math.ceil(retry / 1000)) + ' 秒后重试' : '请求过于频繁，请稍后重试';
@@ -444,40 +391,14 @@
     return '请求失败，请稍后重试';
   }
 
-  function callConfigured(name, options) {
-    if (!routes()[name]) {
-      return Promise.reject(createError('API_NOT_CONFIGURED', '接口尚未配置：' + name));
-    }
-    options = options || {};
-    if (options.background === true) {
-      var route = routeConfig(name);
-      var params = options.params || {};
-      var path = replaceParams(route.path, params);
-      var requestOptions = {};
-      Object.keys(options).forEach(function (key) {
-        if (key !== 'params' && key !== 'background') requestOptions[key] = options[key];
-      });
-      requestOptions.method = 'GET';
-      return backgroundGet(path, requestOptions);
-    }
-    return call(name, options);
-  }
-
   window.ScrcpyGateApi = {
-    request: request,
-    backgroundGet: backgroundGet,
-    clearBackground: clearBackground,
-    call: call,
-    get: function (name, options) { return call(name, Object.assign({}, options, { method: 'GET' })); },
-    post: function (name, options) { return call(name, Object.assign({}, options, { method: 'POST' })); },
-    put: function (name, options) { return call(name, Object.assign({}, options, { method: 'PUT' })); },
-    patch: function (name, options) { return call(name, Object.assign({}, options, { method: 'PATCH' })); },
-    del: function (name, options) { return call(name, Object.assign({}, options, { method: 'DELETE' })); },
-    isConfigured: function (name) { return !!routes()[name]; },
+    request,
+    browserDeviceId,
+    configured,
+    register: function (actions) { Object.assign(handlers, actions); },
+    isConfigured: function (name) { return !!handlers[name] || !!routes()[name]?.path; },
     list: payloadList,
     errorMessage: errorMessage,
-    safeDownloadUrl: safeDownloadUrl,
-    configuration: config
-    ,configured: callConfigured
+    safeDownloadUrl: safeDownloadUrl
   };
 })(window, document);

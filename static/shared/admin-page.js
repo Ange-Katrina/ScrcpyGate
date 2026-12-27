@@ -820,7 +820,7 @@
       }).then(function (ok) {
         if (!ok) return false;
         return dashRunRowAction('stop-cast', function () {
-          return window.ScrcpyGateApi.configured('sessions.stop', { params: { deviceId: device.id }, method: 'POST' });
+          return window.ScrcpyGateApi.configured('devices.stop', { params: { deviceId: device.id }, method: 'POST' });
         }, dashLocal('已关闭投屏', 'Casting stopped'));
       });
     }
