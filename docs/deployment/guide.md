@@ -95,6 +95,8 @@ Choose an assigned profile in the workbench. Stop the task before editing a fiel
 
 Administrators can open **ALAS management → Native WebUI** to access every instance and its logs. This page carries full ALAS privileges. The gateway serves it in an isolated browser context and revokes access on logout. Use local WebUI assets (`CDN: false`). The gateway has no separate live log feed.
 
+Under **ALAS management → Hide menus**, select a profile to load its menu. Search by name or ID, check the items to hide and save. Rules apply across profiles by menu ID. The **Standard user** column blocks reading and editing the selected tasks in the workbench. A dash marks entries already unavailable to standard users. The **Native WebUI** column hides links on the administrator’s proxied page after a reload. It leaves admin privileges unchanged. To clear the rules, choose **Restore defaults** and save.
+
 The gateway opens native PyWebIO at `/?app=index&session=NEW`. The browser only connects to ScrcpyGate. Check the WebUI listener, network, `ALAS_ALLOWED_HOSTS` and `ALAS_ALLOWED_CIDRS` if it fails. If the page loads but discovery fails, check WebSocket upgrades, password and ALAS version. Upstream protocol changes may require a gateway update.
 
 ### Upgrade from earlier versions

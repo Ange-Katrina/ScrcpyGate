@@ -67,11 +67,12 @@ func TestWebUI(t *testing.T) {
 	if retry.Code != 200 || !strings.Contains(retry.Body.String(), `http-equiv="refresh"`) || strings.Contains(retry.Body.String(), "sg-alas") {
 		t.Fatal("unsafe navigation", retry.Code)
 	}
-	if err := db.Save(map[string]string{"alas_hidden_webui_menus": "Main Update"}); err != nil {
+	if err := db.Save(map[string]string{"alas_hidden_webui_menus": "Main Update AddAlas"}); err != nil {
 		t.Fatal(err)
 	}
 	rendered := call(s, "GET", path, "", admin, "").Body.String()
-	if !strings.Contains(rendered, "--menu-Main--") || !strings.Contains(rendered, "--menu-Update--") || strings.Contains(rendered, "--menu-Main2--") {
+	if !strings.Contains(rendered, "--menu-Main--") || strings.Contains(rendered, "--menu-Main2--") ||
+		!strings.Contains(rendered, `--menu-Update--"]>button{display:none!important}`) || !strings.Contains(rendered, "--aside-AddAlas--") {
 		t.Fatal("missing or imprecise WebUI menu selectors")
 	}
 	server := httptest.NewServer(s)

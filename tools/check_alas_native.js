@@ -14,6 +14,9 @@ test('ALAS uses the WebUI password only when entered, including an explicit rese
   assert.deepEqual(Object.keys(await save({baseUrl:'http://alas:22267'})), ['base_url']);
   assert.equal((await save({password:' x '})).password, ' x ');
   assert.equal((await save({password:''})).password, '');
+  const menus = await save({hiddenTasks:[], hiddenWebUIMenus:['Update']});
+  assert.deepEqual(menus.hidden_tasks, []);
+  assert.deepEqual(menus.hidden_webui_menus, ['Update']);
 });
 
 test('both ALAS entry points use the same local controls without embedding upstream HTML', () => {
@@ -73,7 +76,7 @@ test('one ALAS request covers assigned and unassigned configurations', async () 
     dashboardAlasEntry:s=>({code:s.status}), settingBoolean:Boolean,
     apiRequest: async path => {
       requests.push(path);
-      return {settings:{enabled:true}, users:[{username:'guest',device_ids:['A']}], devices:[{device_id:'A',adb_state:'device'}],
+      return {settings:{enabled:true,hidden_tasks:['Main'],hidden_webui_menus:['Remote']}, users:[{username:'guest',device_ids:['A']}], devices:[{device_id:'A',adb_state:'device'}],
         assignments:[{username:'guest',config_name:'Demo',device_id:'A',can_run:true}],
         status:{config_statuses:[{config:'Other',status:'idle'}],remote_configs:['Other','Demo']}};
     }
@@ -87,6 +90,8 @@ test('one ALAS request covers assigned and unassigned configurations', async () 
   assert.equal(result.configs.length,2);
   assert.equal(result.configs[1].state,'idle');
   assert.equal(result.relations[0].run,true);
+  assert.deepEqual(result.hiddenTasks,['Main']);
+  assert.deepEqual(result.hiddenWebUIMenus,['Remote']);
 });
 
 // API modules must be installed before the adapter on every page that calls them.

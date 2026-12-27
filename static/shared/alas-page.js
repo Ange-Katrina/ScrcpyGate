@@ -16,6 +16,7 @@
       var lastCheckText = '—';
       var passwordSet = false;
       var workbenchAlasVisible = true;
+      var savedMenus, menuDraft;
       var syncState = 'loading'; /* loading / empty / error / ready */
       var syncTimeText = '—';
       var dataState = 'loading';
@@ -182,6 +183,8 @@
          connState = d.connection.state;
          passwordSet = d.passwordSet;
          workbenchAlasVisible = d.workbenchAlasVisible !== false;
+         savedMenus = {hiddenTasks:d.hiddenTasks, hiddenWebUIMenus:d.hiddenWebUIMenus};
+         $('alasMenuBtn').disabled = false;
          $('alasClearRow').hidden = !passwordSet;
          $('alasKeyWarning').hidden = !d.passwordKey || d.passwordKey.valid !== false;
          lastCheckText = d.syncedAt;
@@ -832,6 +835,105 @@
       document.querySelectorAll('.alas-tab').forEach(function (tab) {
         tab.addEventListener('click', function () { switchView(tab.getAttribute('data-view')); });
       });
+      // Filter the loaded labels locally, preserving changes outside the search results.
+      function filterMenu() {
+        const query = $('alasMenuSearch').value.trim().toLowerCase();
+        const rows = $('alasMenuRows');
+        for (const row of rows.rows) row.hidden = !row.textContent.toLowerCase().includes(query);
+        if (rows.rows.length) $('alasMenuEmpty').hidden = !!rows.querySelector('tr:not([hidden])');
+        rows.closest('.alas-menu-list').scrollTop = 0;
+      }
+
+      // Keep rules for other ALAS versions or offline profiles available for removal.
+      async function loadMenu() {
+        const draft = menuDraft, config = $('alasMenuConfig').value;
+        const status = $('alasMenuStatus');
+        $('alasMenuRows').replaceChildren();
+        $('alasMenuEmpty').hidden = true;
+        status.textContent = tr('加载中…');
+        let data = {}, message = '';
+        if (config) {
+          try {
+            data = await window.ScrcpyGateApi.request('/api/admin/alas/menu', {query:{config}, cache:false});
+          } catch (error) {
+            message = apiError(error);
+          }
+        } else message = tr('请先连接 ALAS');
+        if (draft !== menuDraft || config !== $('alasMenuConfig').value) return;
+        status.textContent = message;
+        const names = new Map((data.items || []).map(t => [t.id, t.label]));
+        const tasks = new Set((data.user_tasks || []).map(t => t.id));
+        const ids = new Set([...names.keys(), ...draft.hiddenTasks, ...draft.hiddenWebUIMenus]);
+        for (const id of ids) {
+          const row = $('alasMenuRows').insertRow();
+          const label = names.get(id) || id;
+          const heading = document.createElement('th');
+          heading.scope = 'row';
+          heading.textContent = label;
+          if (label !== id) heading.append(Object.assign(document.createElement('small'), {textContent:id}));
+          row.append(heading);
+          for (const key of ['hiddenTasks', 'hiddenWebUIMenus']) {
+            const cell = row.insertCell();
+            const user = key === 'hiddenTasks';
+            if (user && !tasks.has(id) && !draft[key].has(id)) {
+              cell.textContent = '—';
+              continue;
+            }
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            box.name = key;
+            box.value = id;
+            box.checked = draft[key].has(id);
+            box.setAttribute('aria-label', tr(user ? '普通用户' : '原生 WebUI') + ' · ' + label);
+            const control = document.createElement('label');
+            control.append(box);
+            cell.append(control);
+          }
+        }
+        filterMenu();
+      }
+
+      // A draft spans all profiles. Closing the dialog discards unsaved changes.
+      $('alasMenuBtn').onclick = function () {
+        menuDraft = {hiddenTasks:new Set(savedMenus.hiddenTasks), hiddenWebUIMenus:new Set(savedMenus.hiddenWebUIMenus)};
+        const select = $('alasMenuConfig');
+        select.replaceChildren(...CONFIGS.filter(c => c.available).map(c => new Option(c.name, c.id)));
+        if (cfgById(selectedCfgId)?.available) select.value = selectedCfgId;
+        select.hidden = !select.length;
+        $('alasMenuSearch').value = '';
+        $('alasMenuSave').disabled = true;
+        $('alasMenu').showModal();
+        loadMenu();
+      };
+      $('alasMenuConfig').onchange = loadMenu;
+      $('alasMenuSearch').oninput = filterMenu;
+      // Update the draft without clearing selections from a different profile.
+      $('alasMenuRows').onchange = function ({target}) {
+        const entries = menuDraft[target.name];
+        if (target.checked) entries.add(target.value);
+        else entries.delete(target.value);
+        $('alasMenuSave').disabled = false;
+      };
+      // Reset the draft only. Saving is still required.
+      $('alasMenuReset').onclick = function () {
+        menuDraft.hiddenTasks.clear();
+        menuDraft.hiddenWebUIMenus.clear();
+        for (const box of $('alasMenuRows').querySelectorAll('input')) box.checked = false;
+        $('alasMenuSave').disabled = false;
+      };
+      // Save only the menu rules, independently from the connection and its credentials.
+      $('alasMenuSave').onclick = async function () {
+        const body = {hiddenTasks:[...menuDraft.hiddenTasks], hiddenWebUIMenus:[...menuDraft.hiddenWebUIMenus]};
+        setLoading(this, true, '保存中…');
+        try {
+          await window.ScrcpyGateApi.configured('alas.settings.update', {method:'PUT', body});
+          savedMenus = body;
+          $('alasMenu').close();
+          toast('菜单设置已保存', 'success');
+        } catch (error) { $('alasMenuStatus').textContent = apiError(error); }
+        finally { setLoading(this, false); }
+      };
+
       $('alasConnBtn').addEventListener('click', function () { openDrawer('alasConnDrawer'); });
       document.querySelectorAll('[data-close-drawer]').forEach(function (btn) {
         btn.addEventListener('click', function () { closeDrawer(btn.getAttribute('data-close-drawer')); });
@@ -845,7 +947,7 @@
       $('alasModalMask').addEventListener('click', closeModal);
       $('alasModalClose').addEventListener('click', closeModal);
       document.addEventListener('keydown', function (e) {
-        if ($('alasTasks').open) return;
+        if ($('alasTasks').open || $('alasMenu').open) return;
         if (e.key === 'Escape') {
           if (!$('alasConfirmModal').hidden) closeModal();
           else if ($('alasLinkDrawer').classList.contains('open')) closeDrawer('alasLinkDrawer');

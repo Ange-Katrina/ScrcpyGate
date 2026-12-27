@@ -52,6 +52,7 @@ window.ScrcpyGateAlasApi = function createAlasApi({
     return {
       users, devices, configs, relations, serviceEnabled:settings.enabled,
       workbenchAlasVisible:settings.workbench_alas_visible, baseUrl:settings.base_url,
+      hiddenTasks:settings.hidden_tasks, hiddenWebUIMenus:settings.hidden_webui_menus,
       connection:{state:status.connection_state || alasConnState(status.status)},
       passwordSet:settings.password_set, passwordKey:settings.password_key,
       syncedAt:status.checked_at ? fmtTs(status.checked_at) : '—'
@@ -70,6 +71,8 @@ window.ScrcpyGateAlasApi = function createAlasApi({
     var workbenchVisible = body.workbenchAlasVisible;
     if (workbenchVisible === undefined) workbenchVisible = body.workbench_alas_visible;
     if (workbenchVisible !== undefined) req.workbench_alas_visible = settingBoolean(workbenchVisible, true);
+    if (body.hiddenTasks !== undefined) req.hidden_tasks = body.hiddenTasks;
+    if (body.hiddenWebUIMenus !== undefined) req.hidden_webui_menus = body.hiddenWebUIMenus;
     if (body.password !== undefined) req.password = body.password;
     return apiPut('/api/admin/alas', req).then(function (r) {
       return r || { ok: true };

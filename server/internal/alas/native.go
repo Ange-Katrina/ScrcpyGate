@@ -108,6 +108,9 @@ func (s *session) observe(w widget) error {
 				s.names = append(s.names, b.Label)
 			}
 		case w.Scope == "#pywebio-scope-aside" && strings.Contains(w.Style, "--aside-AddAlas--"):
+			if !s.ready {
+				s.home = append(s.home, Task{"AddAlas", b.Label})
+			}
 			s.ready = true
 		case w.Scope == "#pywebio-scope-menu":
 			if parts := taskStyle.FindStringSubmatch(w.Style); parts != nil && parts[1] != "Overview" && parts[1] != "HomePage" {

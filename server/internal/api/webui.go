@@ -68,8 +68,12 @@ func (s *Server) webUI(w http.ResponseWriter, r *http.Request) {
 	if app == "index" && len(v.hiddenWebUI) > 0 {
 		var css strings.Builder
 		for _, id := range v.hiddenWebUI {
-			if menuID.MatchString(id) {
-				css.WriteString(`#pywebio-scope-menu div[style*="--menu-` + id + `--"]{display:none!important}`)
+			if id == "AddAlas" {
+				// The management icon shares a row with the button. Never hide the instance list.
+				css.WriteString(`#pywebio-scope-aside>div:not([id]):has([style*="--aside-AddAlas--"]){display:none!important}`)
+			} else if menuID.MatchString(id) {
+				// PyWebIO rewrites a hidden wrapper's style and drops its menu ID during rendering.
+				css.WriteString(`#pywebio-scope-menu div[style*="--menu-` + id + `--"]>button{display:none!important}`)
 			}
 		}
 		shim += "<style>" + css.String() + "</style>"

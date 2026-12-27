@@ -92,6 +92,8 @@ docker compose exec scrcpygate adb devices -l
 
 管理员从「ALAS 管理 → 原生 WebUI」打开完整 ALAS，可访问全部实例和原生日志。该页面在隔离的浏览器环境内加载，退出登录后连接会被撤销。请让 ALAS 使用本地静态资源（`CDN: false`）。网关已移除单独的实时日志订阅。
 
+在「ALAS 管理 → 隐藏菜单」选择一个配置读取菜单，按名称或标识搜索，勾选要隐藏的项目并保存。规则按菜单标识对所有配置生效。「普通用户」列同时限制工作台的任务读取和编辑。「—」表示该项本就不向普通用户开放。「原生 WebUI」列只隐藏管理员通过网关打开的页面入口，刷新页面后生效，管理员权限保持不变。要撤销自定义隐藏规则，点击「恢复默认」再保存。
+
 网关通过 `/?app=index&session=NEW` 连接原生 PyWebIO。浏览器只连接 ScrcpyGate。连接失败时检查 WebUI 监听地址、网络、`ALAS_ALLOWED_HOSTS` 和 `ALAS_ALLOWED_CIDRS`。网页可达但目录加载失败时，检查 WebSocket 升级、密码和 ALAS 版本。上游界面协议变更可能需要更新网关。
 
 ### 从旧版升级

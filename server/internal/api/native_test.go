@@ -193,7 +193,7 @@ func TestALASMenuVisibility(t *testing.T) {
 	}
 	check("GET", menu, "", viewer, csrf, 403, "")
 	items := check("GET", menu, "", admin, key, 200, `"id":"Update"`)
-	if !strings.Contains(items, `"id":"Main"`) || strings.Contains(items, "callback_id") || strings.Contains(items, "private-field") {
+	if !strings.Contains(items, `"id":"Main"`) || !strings.Contains(items, `"id":"AddAlas"`) || strings.Contains(items, "callback_id") || strings.Contains(items, "private-field") {
 		t.Fatal(items)
 	}
 	check("PUT", settings, `{"hidden_tasks":["Main"]}`, viewer, csrf, 403, "")
