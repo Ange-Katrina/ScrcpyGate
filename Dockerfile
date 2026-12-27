@@ -43,8 +43,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     WEB_SCRCPY_INTERNAL_BIND=0.0.0.0 \
     WEB_SCRCPY_DATA_DIR=/app/data \
     HOME=/app/data
-RUN apk add --no-cache android-tools libstdc++ curl && \
-    addgroup -S app && adduser -S -G app app && mkdir /app/data && chown app:app /app/data
+RUN addgroup -S app && adduser -S -G app app && mkdir /app/data && chown app:app /app/data
 COPY workers/onepush/requirements.txt workers/onepush/
 RUN python -m pip install --no-cache-dir -r workers/onepush/requirements.txt
 COPY --from=go-build /src/scrcpygate /app/bin/scrcpygate
@@ -53,7 +52,6 @@ COPY --from=rtc-build /src/build/rtc/ /app/bin/
 COPY --from=rtc-build /licenses/ /app/licenses/rtc/
 COPY app/version.py app/__init__.py app/alas_network.py app/alas_response.py app/
 COPY app/codec/codec-probe.jar app/codec/
-COPY server/cmd/scrcpygate/cli.py app/cli.py
 COPY workers/onepush/ workers/onepush/
 COPY static/ static/
 COPY LICENSE THIRD_PARTY.md VERSION scrcpy-server scrcpy-server-auto-5.1 ./

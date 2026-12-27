@@ -38,9 +38,9 @@ PUBLIC_BASE_URL=https://gate.example.com
 
 自动网络档按设备共享编码器。`SG_AUTO_UPLINK_MBPS` 默认 10 Mbps，预留 20% 后由所有观看者共享。`SG_AUTO_RATE_POLICY` 默认 `shared`，持续高延迟或丢包会降低共享目标。`controller_first` 优先采用唯一匹配的控制者反馈，无可用反馈时按共享策略处理。两者均受网关队列和实际输出限制。修改后在该设备下次起流时生效，切回 `shared` 可恢复默认策略。
 
-## 旧配置和密钥
+## 旧版运行 YAML 和密钥
 
-旧站点可手动只读挂载运行参数 YAML，用 `SCRCPYGATE_CONFIG_FILE` 指向容器内路径。文件上限为 64 KiB，支持 `encoder`、`adb`、`transport`、`logs`、`sessions` 和 `login`，键名见 [运行参数表](../../server/internal/config/runtime.json)。默认不挂载 YAML。请将密钥和部署端口保留在运行参数之外。
+部署参数放在 `.env`，后台运行设置保存在 SQLite。升级旧站点时，可只读挂载原运行参数 YAML，并用 `SCRCPYGATE_CONFIG_FILE` 指向容器内路径作为兼容读取来源。文件上限为 64 KiB，支持 `encoder`、`adb`、`transport`、`logs`、`sessions` 和 `login`，键名见 [运行参数表](../../server/internal/config/runtime.json)。新部署无需 YAML。请将密钥和部署端口保留在运行参数之外。
 
 先在登录页为 `admin` 设置密码，再对外开放。自动化部署可显式指定 `INITIAL_ADMIN_PASSWORD_FILE` 读取预置密码，仅对空库生效。网关不会生成密码或写入明文密码文件。
 

@@ -7,7 +7,8 @@ For installation and a local development server, follow the
 ## Development environment
 
 - Go 1.27 for the gateway and RTC helpers.
-- Python 3.12 and the dependencies in `requirements-dev.txt`.
+- Python 3.12 for the OnePush notification worker and the dependencies in
+  `requirements-dev.txt`.
 - Node.js 24 for JavaScript syntax checks; the shipped frontend needs no bundler.
 - A POSIX shell for verification helpers. On Windows, use Git Bash or WSL for
   the shell commands below.
@@ -41,7 +42,7 @@ Run from the repository root after installing `requirements-dev.txt`:
 
 ```sh
 python tools/ci.py check-files
-python -m ruff check --no-cache app adb_manager.py scrcpy.py tools
+python -m ruff check --no-cache app/version.py app/alas_network.py app/alas_response.py tools workers/onepush rtc/check_lab.py
 git diff --check
 go -C server test ./...
 go -C server vet ./...

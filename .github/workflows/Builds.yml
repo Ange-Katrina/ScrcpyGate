@@ -52,7 +52,7 @@ jobs:
       - name: Check source syntax and repository boundaries
         run: |
           python tools/ci.py check-files
-          python -m ruff check --no-cache app adb_manager.py scrcpy.py tools rtc/check_lab.py
+          python -m ruff check --no-cache app/version.py app/alas_network.py app/alas_response.py tools workers/onepush rtc/check_lab.py
           while IFS= read -r -d '' file; do node --check "$file"; done < <(git ls-files -z 'static/*.js' 'static/**/*.js')
           for file in tools/*.sh rtc/*.sh; do sh -n "$file"; done
           git diff --check
@@ -60,16 +60,11 @@ jobs:
         run: |
           docker compose config --quiet
           docker compose -f compose.full.yaml config --quiet
-      - name: Test Go, Python and the existing browser contracts
+      - name: Test Go, OnePush and the browser contracts
         env:
-          SG_PYTHON_INTEROP: '1'
           SG_RTC_INTEROP: '1'
-          WEB_SCRCPY_DATA_DIR: ${{ runner.temp }}/sg-go-tests
         run: |
-          mkdir -p "$WEB_SCRCPY_DATA_DIR"
-          python -m tools.export_runtime --check
           python -m unittest discover -s tools -p 'check_*.py'
-          python -m tools.ci_native
           node --test tools/check_*.js
           for module in server rtc; do
             go -C "$module" mod download
@@ -170,7 +165,7 @@ jobs:
           compose exec -T scrcpygate test ! -e /app/data/initial_admin_password.txt
           python3 -m tools.smoke_go --container-port 15000
           compose exec -T scrcpygate /app/bin/scrcpygate healthcheck
-          compose exec -T scrcpygate python -m app.cli credential-status --check | python3 -c 'import json,sys; assert json.load(sys.stdin)["current_key_valid"]'
+          compose exec -T scrcpygate /app/bin/scrcpygate credential-status --check | python3 -c 'import json,sys; assert json.load(sys.stdin)["current_key_valid"]'
           compose exec -T scrcpygate python -c 'import os, onepush, workers.onepush.sender; assert os.geteuid() != 0'
           compose exec -T scrcpygate test -s /app/app/codec/codec-probe.jar
           compose exec -T scrcpygate test -x /app/bin/sg-bridge

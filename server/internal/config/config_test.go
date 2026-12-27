@@ -27,21 +27,19 @@ func TestPrecedence(t *testing.T) {
 	}
 }
 
-// TestComposeOverrides checks explicit deployment values, resets and the browser's source label.
-func TestComposeOverrides(t *testing.T) {
-	t.Setenv("SG_RTC_TARGET", "stale")
-	t.Setenv("SCRCPYGATE_COMPOSE_SG_RTC_TARGET", "set:")
-	t.Setenv("SCRCPYGATE_COMPOSE_SG_RTC_ENABLED", "set:false")
-	t.Setenv("SCRCPYGATE_COMPOSE_AUTO_UPLINK_MBPS", "set:3.5")
-	t.Setenv("SCRCPYGATE_COMPOSE_SG_RTC_PUBLIC_PORT", "set:16500")
-	t.Setenv("SCRCPYGATE_COMPOSE_SESSION_IDLE_HOURS", "set:10")
+// TestDeploymentEnvironment checks direct Compose values and the browser source label.
+func TestDeploymentEnvironment(t *testing.T) {
+	t.Setenv("SG_RTC_TARGET", "")
+	t.Setenv("SG_RTC_ENABLED", "false")
+	t.Setenv("SG_AUTO_UPLINK_MBPS", "3.5")
+	t.Setenv("SG_RTC_PUBLIC_PORT", "16500")
 	t.Setenv("SESSION_IDLE_HOURS", "7")
 	c, e := Load()
 	if e != nil {
 		t.Fatal(e)
 	}
-	if c.String("SG_RTC_TARGET", "") != "" || c.Bool("SG_RTC_ENABLED", true) || c.Rate("SG_AUTO_UPLINK_MBPS", 0) != 3500000 || c.Int("SESSION_IDLE_HOURS", 0) != 7 {
-		t.Fatal("tagged overrides ignored or unapproved setting applied")
+	if c.String("SG_RTC_TARGET", "fallback") != "fallback" || c.Bool("SG_RTC_ENABLED", true) || c.Rate("SG_AUTO_UPLINK_MBPS", 0) != 3500000 || c.Int("SESSION_IDLE_HOURS", 0) != 7 {
+		t.Fatal("deployment environment ignored")
 	}
 	for _, f := range c.Fields("quality", false) {
 		if f.Name == "SG_RTC_PUBLIC_PORT" && (f.Default != float64(16500) || f.Source != "env") {

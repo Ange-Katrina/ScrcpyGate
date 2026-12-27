@@ -72,33 +72,10 @@ license and this attribution when updating or redistributing the sprite.
 
 ## OnePush
 
-- Package: `onepush==1.10.0` (`requirements.txt`)
+- Package: `onepush==1.10.0` (`workers/onepush/requirements.txt`)
 - Upstream: https://github.com/y1ndan/onepush
 - Purpose: Provider formatting for optional account-scoped external notifications.
 - License: MIT; installed from PyPI during image build, not vendored in this repository.
-
-## PyYAML
-
-- Package: `PyYAML==6.0.3` (`requirements.txt`)
-- Upstream: https://github.com/yaml/pyyaml
-- Purpose: Safely update the recipient field in ALAS's native OnePush YAML configuration.
-- License: MIT; installed from PyPI during image build.
-
-## maxminddb
-
-- Package: `maxminddb==3.2.0` (`requirements.txt`)
-- Upstream: https://github.com/maxmind/MaxMind-DB-Reader-python
-- Purpose: Read local MaxMind DB (MMDB) files for the optional region restriction
-  feature. The reader never performs network lookups; it opens a local file.
-- License: Apache License 2.0
-
-## HTTPX
-
-- Package: `httpx==0.28.1` (`requirements.txt`)
-- Upstream: https://github.com/encode/httpx
-- Purpose: GeoIP downloads through explicitly configured HTTP/HTTPS forward proxies,
-  with TLS certificate verification and bounded official-host redirects.
-- License: BSD 3-Clause; the installed distribution includes its license notice.
 
 ## GeoLite2 City and Country data (not bundled)
 

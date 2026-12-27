@@ -38,9 +38,9 @@ A proxy on the same Docker network can target `http://scrcpygate:5000` directly.
 
 The Auto preset shares one encoder per device. `SG_AUTO_UPLINK_MBPS` defaults to 10 Mbps with 20% reserved. All viewers count toward the budget. The default `SG_AUTO_RATE_POLICY=shared` lets sustained high delay or loss reduce the shared target. `controller_first` prioritizes a uniquely matched controller's feedback and falls back to shared behavior when unavailable. Both policies respect queue congestion and measured output. Changes apply when the device starts its next stream. Set `shared` to restore default behavior.
 
-## Existing configuration and secrets
+## Legacy runtime YAML and secrets
 
-To reuse runtime YAML, mount it read-only and point `SCRCPYGATE_CONFIG_FILE` to its container path. The limit is 64 KiB. Supported groups are `encoder`, `adb`, `transport`, `logs`, `sessions` and `login`. See the [runtime catalog](../../server/internal/config/runtime.json) for keys. No YAML is mounted by default. Keep secrets and deployment ports outside runtime settings.
+Gateway deployment values belong in `.env`. Browser-managed runtime settings are stored in SQLite. Existing runtime YAML can be mounted read-only and imported as a compatibility source by setting `SCRCPYGATE_CONFIG_FILE` to its container path. The limit is 64 KiB. Supported groups are `encoder`, `adb`, `transport`, `logs`, `sessions` and `login`. See the [runtime catalog](../../server/internal/config/runtime.json) for keys. New deployments do not need YAML. Keep secrets and deployment ports outside runtime settings.
 
 Set the `admin` password on the login page before publishing the gateway. For unattended deployments, an explicitly supplied `INITIAL_ADMIN_PASSWORD_FILE` still works on an empty database. The gateway never writes a plaintext password file.
 
