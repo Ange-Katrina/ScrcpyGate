@@ -1020,7 +1020,10 @@
         $('alasTasks').showModal();
         window.ScrcpyGateAlas.open(selectedCfgId);
       });
-      $('alasTasks').addEventListener('close', window.ScrcpyGateAlas.close);
+      // A queued close can arrive after the next instance has opened.
+      $('alasTasks').addEventListener('close', function () {
+        if (!this.open) window.ScrcpyGateAlas.close();
+      });
 
       function filterConflictUsers() {
         if (currentView !== 'users') { switchView('users'); }

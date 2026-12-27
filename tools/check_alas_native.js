@@ -41,3 +41,17 @@ test('ALAS distinguishes unexpected forms and disconnections from login failures
   assert.equal(message('unreachable'), '服务不可达');
   assert.equal(message('password'), '');
 });
+
+// The browser queues the close event, so a new instance may already own the dialog.
+test('a delayed close event cannot tear down a reopened ALAS instance', () => {
+  const src = read('static/shared/alas-page.js');
+  let closed = 0;
+  const dialog = {open:true, addEventListener(type, fn) { this[type] = fn; }};
+  const window = {ScrcpyGateAlas:{close() { closed++; }}};
+  vm.runInNewContext(src.slice(src.indexOf("$('alasTasks').addEventListener('close'"), src.indexOf('function filterConflictUsers')), {$:() => dialog, window});
+  dialog.close();
+  assert.equal(closed, 0);
+  dialog.open = false;
+  dialog.close();
+  assert.equal(closed, 1);
+});
