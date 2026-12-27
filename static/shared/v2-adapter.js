@@ -1727,27 +1727,6 @@
     });
   }
 
-  function auditCsvCell(value) {
-    if (value && typeof value === 'object') {
-      try { value = JSON.stringify(value); } catch (e) { value = String(value); }
-    }
-    var text = String(value == null ? '' : value);
-    if (/^[=+\-@]/.test(text)) text = "'" + text;
-    return text;
-  }
-  function auditCsvEscape(text) {
-    if (/[",\r\n]/.test(text)) return '"' + text.replace(/"/g, '""') + '"';
-    return text;
-  }
-  function auditToCsv(events) {
-    var cols = ['ts', 'event_id', 'username', 'actor_role', 'action', 'target_type', 'target_id', 'outcome', 'reason', 'severity', 'request_id', 'source_ip', 'detail', 'metadata'];
-    var rows = [cols.join(',')];
-    (events || []).forEach(function (e) {
-      rows.push(cols.map(function (c) { return auditCsvEscape(auditCsvCell(e[c])); }).join(','));
-    });
-    return '\ufeff' + rows.join('\r\n');
-  }
-
   function handlerLogsExport(opts) {
     var body = (opts && opts.body) || {};
     var filters = body.filters || {};
@@ -1763,7 +1742,7 @@
         if (payload && payload.truncated) throw unsupportedError('结果过多，请缩小时间范围后导出');
         if (events.length !== body.count) throw unsupportedError('审计记录已变化，请刷新后重新导出');
         if (body.format === 'csv') {
-          return { content: auditToCsv(events), filename: 'scrcpygate-audit.csv' };
+          return { content: Api.toCsv(['ts', 'event_id', 'username', 'actor_role', 'action', 'target_type', 'target_id', 'outcome', 'reason', 'severity', 'request_id', 'source_ip', 'detail', 'metadata'], events), filename: 'scrcpygate-audit.csv' };
         }
         if (body.format === 'text') {
           var lines = events.map(function (e) {
@@ -1780,10 +1759,7 @@
     if (body.format === 'json') { ext = 'json'; content = JSON.stringify(rows, null, 2); }
     if (body.format === 'csv') {
       ext = 'csv';
-      var cols = ['time', 'level', 'source', 'user', 'device', 'summary', 'raw'];
-      content = '\ufeff' + [cols.join(',')].concat(rows.map(function (row) {
-        return cols.map(function (key) { return auditCsvEscape(auditCsvCell(row[key])); }).join(',');
-      })).join('\r\n');
+      content = Api.toCsv(['time', 'level', 'source', 'user', 'device', 'summary', 'raw'], rows);
     }
     return Promise.resolve({ content: content, filename: 'scrcpygate-runtime.' + ext });
   }

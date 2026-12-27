@@ -133,7 +133,11 @@
   <section aria-labelledby="vis-title" class="panel sec-card vis-card" data-card="access-log">
    <div class="panel-header">
     <h2 class="panel-title" id="vis-title">访问明细</h2>
-    <button class="guard-preset" id="vis-refresh" type="button">刷新</button>
+    <div class="vis-actions">
+     <button class="guard-preset" id="vis-refresh" type="button">刷新</button>
+     <button class="guard-preset" id="vis-csv" type="button">导出 CSV</button>
+     <button class="guard-preset" id="vis-json" type="button">导出 JSON</button>
+    </div>
    </div>
    <div class="guard-body">
     <span aria-live="polite" class="guard-status vis-status" id="vis-status" role="status"></span>

@@ -65,6 +65,7 @@ test('quality uses one request per read or save, including administrator session
 test('security actions are available without the workbench adapter', async () => {
   const api = client();
   assert.deepEqual(await api.configured('access.records'), ['/api/admin/access/records','GET']);
+  assert.deepEqual(await api.configured('access.export'), ['/api/admin/access/export','POST']);
   assert.deepEqual(await api.configured('access.settings.update'), ['/api/admin/settings','PUT']);
   const params = {ip:'2001:db8::1'};
   assert.deepEqual(await api.configured('ban.lift',{params}), ['/api/admin/ip-bans/2001%3Adb8%3A%3A1','DELETE']);
@@ -78,4 +79,10 @@ test('dashboard and security panels point to live section labels', () => {
       for (const id of names.split(/\s+/)) assert.ok(html.includes('id="'+id+'"'), page+' '+id);
     }
   }
+});
+
+// Log exports must preserve CSV quoting and treat user-controlled formulas as text.
+test('access, runtime and audit CSV share escaping without the V2 adapter', () => {
+  const csv = client().toCsv(['account','path'], [{account:'  =1+1',path:'/a,"b"'}]);
+  assert.equal(csv, '\ufeffaccount,path\r\n\'  =1+1,"/a,""b"""');
 });

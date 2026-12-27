@@ -21,6 +21,7 @@ func (s *Server) accessRoutes(r chi.Router) {
 	r.Delete("/api/admin/ip-bans/{ip}", s.bans)
 	r.Get("/api/admin/ip-bans/{ip}/events", s.bans)
 	r.Get("/api/admin/access/records", s.access)
+	r.Post("/api/admin/access/export", s.access)
 }
 
 // pageBounds rejects invalid or unbounded offset pagination.
@@ -239,9 +240,18 @@ func accessWhere(q url.Values, start, end int64) (string, []any) {
 	return where, args
 }
 
-// access returns paginated request rows for an administrator-selected time range.
+// access uses the same filters for paging and bounded exports.
 func (s *Server) access(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	export := r.Method == http.MethodPost
+	if export {
+		var payload M
+		if !body(w, r, &payload) {
+			return
+		}
+		q = exportFilters(payload)
+		current(r).action = "access_export"
+	}
 	limit, offset, ok := pageBounds(q)
 	if !ok {
 		fail(w, 422, "invalid page")
@@ -257,11 +267,10 @@ func (s *Server) access(w http.ResponseWriter, r *http.Request) {
 		start, end = end, start
 	}
 	start = max(0, start, end-31*86400)
-	window := M{"from_ts": start, "to_ts": end}
-	enabled := s.db.Setting("access_log_enabled", "false") != "false"
-	retention, _ := strconv.Atoi(s.db.Setting("access_retention_days", "7"))
 	where, args := accessWhere(q, start, end)
-	if v := q.Get("before_id"); v != "" {
+	if export {
+		limit, offset = 10000, 0
+	} else if v := q.Get("before_id"); v != "" {
 		n, e := strconv.ParseInt(v, 10, 64)
 		if e != nil || n < 0 {
 			fail(w, 422, "invalid cursor")
@@ -279,6 +288,13 @@ func (s *Server) access(w http.ResponseWriter, r *http.Request) {
 	if more {
 		rows = rows[:limit]
 	}
+	if export {
+		reply(w, 200, M{"records": rows, "exported_count": len(rows), "truncated": more})
+		return
+	}
+	window := M{"from_ts": start, "to_ts": end}
+	enabled := s.db.Setting("access_log_enabled", "false") != "false"
+	retention, _ := strconv.Atoi(s.db.Setting("access_retention_days", "7"))
 	var next any
 	if more {
 		next = rows[len(rows)-1]["id"]

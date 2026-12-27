@@ -36,10 +36,10 @@
     if (statusSelect.value) params.status_class = statusSelect.value;
     if (codeInput.value) params.status = codeInput.value;
     if (pollInput.checked) params.include_admin_poll = 1;
-    if (state.beforeId) params.before_id = state.beforeId;
     return params;
   }
 
+  // Display only the redacted fields returned for this filter.
   function render(items) {
     rows.innerHTML = items.length ? items.map(function (item) {
       return '<tr><td>' + esc(timeLabel(item.ts)) + '</td>'
@@ -61,7 +61,9 @@
     }
     state.loading = true;
     var sequence = ++state.sequence;
-    window.ScrcpyGateApi.configured('access.records', { query: filters(), force: true }).then(function (data) {
+    var params = filters();
+    if (state.beforeId) params.before_id = state.beforeId;
+    window.ScrcpyGateApi.configured('access.records', { query: params, force: true }).then(function (data) {
       if (sequence !== state.sequence) return;
       state.records = reset ? data.items : state.records.concat(data.items);
       render(state.records);
@@ -89,6 +91,30 @@
     });
   }
 
+  // Export all matches within the server's limit, independent of the page cursor.
+  function exportRecords(format) {
+    var api = window.ScrcpyGateApi;
+    var button = document.getElementById('vis-' + format);
+    button.disabled = true;
+    status.textContent = '正在导出…';
+    api.configured('access.export', { body: filters() }).then(function (data) {
+      if (!data.records.length) {
+        status.textContent = '导出内容为空，没有可下载的记录。';
+        return;
+      }
+      var csv = format === 'csv';
+      var columns = ['ts', 'source_ip', 'ip_version', 'identity', 'account', 'method', 'kind',
+        'route_template', 'path_sample', 'status', 'duration_ms', 'decision', 'request_id', 'user_agent'];
+      var content = csv ? api.toCsv(columns, data.records) : JSON.stringify(data, null, 2);
+      api.saveBlob(new Blob([content], { type: csv ? 'text/csv' : 'application/json' }), 'scrcpygate-access.' + format);
+      status.textContent = data.truncated ? '导出的记录达到上限，只包含最新的部分；缩小时间范围可导出全部。' : '已导出当前筛选范围内的访问记录。';
+    }).catch(function (error) {
+      status.textContent = '导出失败：' + api.errorMessage(error);
+    }).finally(function () { button.disabled = false; });
+  }
+
+  document.getElementById('vis-csv').addEventListener('click', function () { exportRecords('csv'); });
+  document.getElementById('vis-json').addEventListener('click', function () { exportRecords('json'); });
   enabled.addEventListener('click', function () {
     var next = enabled.getAttribute('aria-checked') !== 'true';
     enabled.setAttribute('aria-checked', String(next));

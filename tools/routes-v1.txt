@@ -79,6 +79,7 @@ GET /api/admin/permissions
 PUT /api/admin/permissions
 PUT /api/admin/users/{username}/permissions
 GET /api/admin/access/records
+POST /api/admin/access/export
 GET /api/admin/ip-bans
 POST /api/admin/ip-bans
 DELETE /api/admin/ip-bans/{ip}

@@ -860,14 +860,7 @@
     var content = typeof d.content === 'string' ? d.content : (typeof d.data === 'string' ? d.data : '');
     if (!content && !(d.blob instanceof Blob)) return false;
     var blob = d.blob instanceof Blob ? d.blob : new Blob([content], { type: format === 'json' ? 'application/json' : 'text/plain' });
-    var blobUrl = URL.createObjectURL(blob);
-    var link = document.createElement('a');
-    link.href = blobUrl;
-    link.download = d.filename || ('scrcpygate-logs.' + (format === 'text' ? 'txt' : format));
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    window.setTimeout(function () { URL.revokeObjectURL(blobUrl); }, 60000);
+    window.ScrcpyGateApi.saveBlob(blob, d.filename || ('scrcpygate-logs.' + (format === 'text' ? 'txt' : format)));
     return true;
   }
   function doExport(format) {

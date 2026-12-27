@@ -96,6 +96,10 @@
       "path": "/api/admin/access/records",
       "method": "GET"
     },
+    "access.export": {
+      "path": "/api/admin/access/export",
+      "method": "POST"
+    },
     "access.settings.update": {
       "path": "/api/admin/settings",
       "method": "PUT"

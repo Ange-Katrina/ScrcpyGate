@@ -101,6 +101,17 @@ func writeCSV(w http.ResponseWriter, cols []string, rows []M) {
 	}
 }
 
+// exportFilters reuses the list filters without applying a page cursor.
+func exportFilters(payload M) url.Values {
+	q := url.Values{}
+	for k, v := range payload {
+		if v != nil && k != "before" && k != "before_id" {
+			q.Set(k, fmt.Sprint(v))
+		}
+	}
+	return q
+}
+
 // auditPage pins the count, cursor and selected events to one database revision.
 func (s *Server) auditPage(w http.ResponseWriter, r *http.Request, limit int) {
 	q := r.URL.Query()
@@ -118,12 +129,7 @@ func (s *Server) auditPage(w http.ResponseWriter, r *http.Request, limit int) {
 			fail(w, 400, "invalid export format")
 			return
 		}
-		q = url.Values{}
-		for k, v := range payload {
-			if v != nil && k != "before" {
-				q.Set(k, fmt.Sprint(v))
-			}
-		}
+		q = exportFilters(payload)
 		const span = 31 * 86400
 		end := time.Now().Unix()
 		var e error

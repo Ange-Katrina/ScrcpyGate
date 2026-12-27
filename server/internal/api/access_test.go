@@ -59,6 +59,14 @@ func TestAccessAdministration(t *testing.T) {
 	if records["items"].([]any)[0].(M)["status"] != float64(403) || records["stats"] != nil || records["hints"] != nil {
 		t.Fatal("decision")
 	}
+	export := op("POST", "access/export", `{"source_ip":"192.0.2.23","status_class":"4xx"}`, 200)
+	rows := export["records"].([]any)
+	if len(rows) != 1 || rows[0].(M)["status"] != float64(403) || export["exported_count"] != float64(1) || export["truncated"] != false {
+		t.Fatalf("unexpected export: %v", export)
+	}
+	if w := call(s, "POST", "/api/admin/access/export", "{}", sid, ""); w.Code != 400 {
+		t.Fatalf("export without CSRF token: %d", w.Code)
+	}
 }
 
 // TestAccessRecordCursorPagesDistinctRows checks direct detail lookup continues from its last row.

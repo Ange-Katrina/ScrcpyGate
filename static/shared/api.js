@@ -387,7 +387,40 @@
     return '请求失败，请稍后重试';
   }
 
+  // Keep untrusted log values as text when opened in a spreadsheet.
+  function csvCell(value) {
+    if (value && typeof value === 'object') {
+      try { value = JSON.stringify(value); } catch (e) { value = String(value); }
+    }
+    var text = String(value == null ? '' : value);
+    if (/^(?:\s*[=+\-@]|[\t\r\n])/.test(text)) text = "'" + text;
+    return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+  }
+
+  // Use a stable column order and a UTF-8 BOM across all log exports.
+  function toCsv(columns, records) {
+    var rows = [columns.join(',')];
+    records.forEach(function (row) {
+      rows.push(columns.map(function (key) { return csvCell(row[key]); }).join(','));
+    });
+    return '\ufeff' + rows.join('\r\n');
+  }
+
+  // Delay revocation until the browser has started reading the file.
+  function saveBlob(blob, filename) {
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+  }
+
   window.ScrcpyGateApi = {
+    toCsv,
+    saveBlob,
     request,
     browserDeviceId,
     configured,
