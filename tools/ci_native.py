@@ -80,7 +80,6 @@ class NativeSmoke(unittest.TestCase):
                 "GEO_UPDATE_ENABLED": "false",
                 "GEO_MODE": "off",
                 "SESSION_COOKIE_SECURE": "false",
-                "INITIAL_ADMIN_PASSWORD": password,
                 "PYTHONDONTWRITEBYTECODE": "1",
                 "NO_PROXY": "127.0.0.1,localhost",
             }
@@ -95,8 +94,16 @@ class NativeSmoke(unittest.TestCase):
                                    env=health_env, check=True, timeout=8)
                     with httpx.Client(base_url=base, headers={"Origin": base}, trust_env=False,
                                       timeout=5) as client:
-                        login = client.post("/api/auth/login", json={"username": "admin", "password": password})
+                        status = "/api/auth/challenge?status=1"
+                        self.assertTrue(client.get(status).json()["setup_required"])
+                        credentials = {"username": "admin", "password": password, "confirm_password": password}
+                        self.assertEqual(client.post("/api/auth/login", json={**credentials, "confirm_password": "wrong"}).status_code, 400)
+                        login = client.post("/api/auth/login", json=credentials)
                         login.raise_for_status()
+                        self.assertFalse(client.get(status).json()["setup_required"])
+                        self.assertFalse(login.json()["user"]["must_change_password"])
+                        self.assertEqual(client.post("/api/auth/login", json=credentials).status_code, 409)
+                        self.assertFalse((folder / "data" / "initial_admin_password.txt").exists())
                         user = client.get("/api/me")
                         user.raise_for_status()
                         self.assertEqual(user.json()["user"]["username"], "admin")

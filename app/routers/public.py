@@ -93,15 +93,12 @@ async def api_auth_challenge(request: Request):
             },
             headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
         )
-    if not security.login_captcha_enabled():
+    enabled = security.login_captcha_enabled()
+    if not enabled or request.query_params.get("status") == "1":
         return JSONResponse(
-            status_code=200,
-            content={"challenge": None, "captcha_required": False, "captcha_enabled": False},
-            headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
-        )
-    if request.query_params.get("status") == "1":
-        return JSONResponse(
-            content={"challenge": None, "captcha_required": status["captcha_required"], "captcha_enabled": True},
+            content={"challenge": None, "captcha_required": enabled and status["captcha_required"],
+                     "captcha_enabled": enabled, "setup_required": await asyncio.to_thread(storage.setup_required),
+                     "min_password_length": storage.MIN_PASSWORD_LENGTH},
             headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
         )
     username = (request.query_params.get("user") or "").strip()[:64]
@@ -143,6 +140,14 @@ async def api_auth_login(request: Request):
             headers={"Cache-Control": "no-store"},
         )
     username = username.strip()
+    setup = "confirm_password" in data
+    if setup:
+        if not request.headers.get("origin"):
+            return JSONResponse(status_code=403, content={"message": "origin required"})
+        if username != "admin" or data["confirm_password"] != password or storage.validate_password(password, username):
+            return JSONResponse(status_code=400, content={"code": "SETUP_INVALID", "message": "请检查管理员密码和确认密码"})
+    if setup != await asyncio.to_thread(storage.setup_required):
+        return JSONResponse(status_code=409, content={"code": "SETUP_CHANGED", "message": "初始化状态已变化，请刷新页面"})
     client_ip = security.client_ip(request)
     status = security.login_rate_limit_status(request, username)
     if status["limited"]:
@@ -227,6 +232,8 @@ async def api_auth_login(request: Request):
             headers={"Retry-After": str(reservation["retry_after"]), "Cache-Control": "no-store", "Pragma": "no-cache"},
         )
     # PBKDF2 属 CPU 密集同步调用：移入线程池避免阻塞事件循环；失败额度已由预占记账。
+    if setup and not await asyncio.to_thread(storage.create_first_admin, password):
+        return JSONResponse(status_code=409, content={"code": "SETUP_CHANGED", "message": "初始化状态已变化，请刷新页面"})
     user = await asyncio.to_thread(storage.authenticate, username, password)
     if not user:
         failed = security.login_failure_from_reservation(request, username, reservation)

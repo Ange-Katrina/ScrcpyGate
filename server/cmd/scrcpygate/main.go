@@ -2,13 +2,14 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
-	"fmt"
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/api"
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/audit"
+	"github.com/Ange-Katrina/ScrcpyGate/server/internal/auth"
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/config"
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/notification"
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/storage"
@@ -34,15 +35,38 @@ func main() {
 	}
 }
 
+// resetAdmin also recovers imported users without an administrator, only from the host CLI.
+func resetAdmin(s *storage.Store, password string) error {
+	hash := storage.HashPassword(password)
+	tx, err := s.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec(`INSERT INTO users(username,password_hash,role,created_at)
+        SELECT 'admin',?,'admin',datetime('now') WHERE EXISTS(SELECT 1 FROM users)
+        AND (NOT EXISTS(SELECT 1 FROM users WHERE role='admin')
+             OR EXISTS(SELECT 1 FROM users WHERE username='admin' AND role='admin'))
+        ON CONFLICT(username) DO UPDATE SET password_hash=excluded.password_hash,
+            role='admin',must_change_password=0,password_reminder_pending=0`, hash)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return errors.New("administrator not found")
+	}
+	if _, err = tx.Exec("DELETE FROM sessions WHERE username='admin'"); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // run validates CLI intent before provisioning any state.
 func run(args []string) error {
 	// Compose run passes the legacy command after the Go image entrypoint.
 	if len(args) >= 3 && args[0] == "python" && args[1] == "-m" && args[2] == "app.cli" {
 		args = args[3:]
-		if len(args) == 0 {
-			args = []string{"initial-password"}
-		}
-		if args[0] == "serve" {
+		if len(args) == 0 || args[0] == "serve" {
 			return errors.New("unknown legacy command")
 		}
 	}
@@ -54,11 +78,7 @@ func run(args []string) error {
 		return errors.New("unexpected arguments")
 	}
 	switch cmd {
-	case "bootstrap-admin", "initial-password", "reset-admin":
-		if !strings.EqualFold(os.Getenv("SCRCPYGATE_SHOW_GENERATED_PASSWORD"), "true") {
-			return errors.New("generated password output requires explicit authorization")
-		}
-	case "healthcheck", "serve", "ban", "ban-list", "unban", "geo-status", "geo-off", "generate-alas-key", "credential-status", "rotate-credentials", "clear-alas-password":
+	case "reset-admin", "healthcheck", "serve", "ban", "ban-list", "unban", "geo-status", "geo-off", "generate-alas-key", "credential-status", "rotate-credentials", "clear-alas-password":
 	default:
 		return errors.New("unknown command")
 	}
@@ -82,24 +102,29 @@ func run(args []string) error {
 	}
 	defer s.Close()
 	switch cmd {
-	case "serve", "bootstrap-admin", "initial-password":
-		pass, e := config.Secret("INITIAL_ADMIN_PASSWORD")
-		if e != nil {
-			return e
-		}
+	case "serve":
 		if e = s.Provision(); e != nil {
 			slog.Warn("ALAS and notification key unavailable", "error", e)
 		}
-		created, e := s.InitAdmin(pass, c.Bool("SCRCPYGATE_ADMIN_PASSWORD_FILE", true))
-		if e != nil {
-			return e
-		}
-		if cmd != "serve" {
-			if created == "" && cmd == "initial-password" {
-				return errors.New("no new initial password")
+		if empty, err := s.SetupRequired(); err != nil {
+			return err
+		} else if empty {
+			pass, err := config.Secret("INITIAL_ADMIN_PASSWORD")
+			if err != nil {
+				return err
 			}
-			fmt.Println(created)
-			return nil
+			if pass != "" {
+				if !auth.ValidPassword("admin", pass, c.Int("MIN_PASSWORD_LENGTH", 12)) {
+					return errors.New("invalid administrator password")
+				}
+				if _, err = s.InitAdmin(pass); err != nil {
+					return err
+				}
+			}
+		}
+		// Earlier releases left a short-lived plaintext recovery file in the data volume.
+		if err := os.Remove(filepath.Join(dir, "initial_admin_password.txt")); err != nil && !os.IsNotExist(err) {
+			slog.Warn("could not remove legacy password file", "error", err)
 		}
 		if e = c.Apply([]byte(s.Setting("runtime_options_v1", "{}"))); e != nil {
 			return e
@@ -109,28 +134,11 @@ func run(args []string) error {
 		}
 		return serve(s, c)
 	case "reset-admin":
-		password := storage.Token(24)
-		tx, e := s.Begin()
-		if e != nil {
-			return e
+		input := bufio.NewScanner(os.Stdin)
+		if !input.Scan() || !auth.ValidPassword("admin", input.Text(), c.Int("MIN_PASSWORD_LENGTH", 12)) {
+			return errors.New("supply a valid administrator password on stdin")
 		}
-		defer tx.Rollback()
-		res, e := tx.Exec("UPDATE users SET password_hash=?,must_change_password=1 WHERE username='admin' AND role='admin'", storage.HashPassword(password))
-		if e != nil {
-			return e
-		}
-		if n, _ := res.RowsAffected(); n != 1 {
-			return errors.New("administrator not found")
-		}
-		if _, e = tx.Exec("DELETE FROM sessions WHERE username='admin'"); e != nil {
-			return e
-		}
-		if e = tx.Commit(); e != nil {
-			return e
-		}
-		os.Remove(filepath.Join(dir, "initial_admin_password.txt"))
-		fmt.Println(password)
-		return nil
+		return resetAdmin(s, input.Text())
 	case "ban", "unban":
 		if len(args) < 1 || cmd == "unban" && len(args) != 1 {
 			return errors.New("expected IP address")
@@ -265,7 +273,6 @@ func serve(s *storage.Store, c *config.Config) error {
 		case e := <-result:
 			return e
 		case <-ticker.C:
-			s.PruneInitialPassword(time.Now())
 			mux.PruneLogs(time.Now())
 			if e := audit.Maintain(s, time.Now()); e != nil {
 				slog.Error("maintenance", "error", e)

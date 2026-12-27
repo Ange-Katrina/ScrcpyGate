@@ -20,7 +20,6 @@ from .config_defaults import DEFAULTS
 
 DATA_DIR = Path(env_str("WEB_SCRCPY_DATA_DIR", DEFAULTS["WEB_SCRCPY_DATA_DIR"]) or DEFAULTS["WEB_SCRCPY_DATA_DIR"])
 DB_PATH = DATA_DIR / "webscrcpy.db"
-INITIAL_ADMIN_PASSWORD_FILE = DATA_DIR / "initial_admin_password.txt"
 LEGACY_USERS_FILE = DATA_DIR / "users.json"
 LEGACY_ENV_FILE = DATA_DIR / ".env"
 
@@ -246,7 +245,6 @@ def parse_env_file(path: Path) -> dict:
 __all__ = [
     "DATA_DIR",
     "DB_PATH",
-    "INITIAL_ADMIN_PASSWORD_FILE",
     "session_token_hash",
     "LEGACY_USERS_FILE",
     "LEGACY_ENV_FILE",

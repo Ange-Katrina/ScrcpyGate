@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -148,9 +146,6 @@ func (s *Server) users(w http.ResponseWriter, r *http.Request) {
 		u.action = "user_upsert"
 		if remove || hash != "" || before.role != after.role || before.enabled != after.enabled || before.expires != after.expires || after.must {
 			s.live.revoke(name, "")
-		}
-		if name == "admin" && (remove || hash != "" || after.role != "admin") {
-			os.Remove(filepath.Join(s.db.Dir, "initial_admin_password.txt"))
 		}
 		if remove {
 			u.action = "user_delete"

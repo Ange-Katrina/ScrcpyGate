@@ -49,12 +49,34 @@
     var submitButton = document.getElementById('login-submit');
     var warning = document.getElementById('login-context-warning');
     var canVerify = !!(window.isSecureContext && window.crypto && window.crypto.subtle);
+    var confirmPassword = document.getElementById('confirm-password');
+    var setup = false, minimum = 12;
+
+    // Recheck enrollment after a cached page or a competing first login.
+    function setLoginMode(payload) {
+        var required = !!payload.setup_required;
+        if (required === setup) return;
+        setup = required;
+        minimum = payload.min_password_length || 12;
+        var user = document.getElementById('username');
+        user.readOnly = setup;
+        user.value = setup ? 'admin' : '';
+        pwd.value = confirmPassword.value = '';
+        pwd.autocomplete = setup ? 'new-password' : 'current-password';
+        pwd.placeholder = setup ? t('至少 ' + minimum + ' 个字符') : t('请输入密码');
+        document.getElementById('login-subtitle').textContent = t(setup ? '首次登录，请设置管理员密码' : '远程投屏控制台');
+        document.querySelector('label[for="password"]').textContent = t(setup ? '新密码' : '密码');
+        document.getElementById('setup-confirm').hidden = confirmPassword.disabled = !setup;
+        confirmPassword.required = setup;
+        updateSubmit();
+    }
+
     function updateSubmit() {
         var locked = lockUntilMs > Date.now();
         var working = verifyButton.dataset.state === 'working';
         submitButton.disabled = locked || working || captcha.busy;
         submitButton.setAttribute('aria-busy', String(working || captcha.busy));
-        submitButton.textContent = t(locked ? '已封禁' : captcha.busy ? '登录中…' : working ? '正在验证…' : '登录');
+        submitButton.textContent = t(locked ? '已封禁' : captcha.busy ? '登录中…' : working ? '正在验证…' : setup ? '设置密码并登录' : '登录');
     }
     function t(text) { return window.ScrcpyGateI18n ? window.ScrcpyGateI18n.t(text) : text; }
     function fmtCountdown(ms) {
@@ -126,6 +148,7 @@
             var payload = await response.json();
             if (revision !== statusRevision || captcha.busy) return;
             if (payload.locked) return applyLock(payload.locked.retry_after_ms);
+            setLoginMode(payload);
             warning.hidden = canVerify || !payload.captcha_enabled;
             if (!warning.hidden) warning.textContent = t('人机验证需要 HTTPS；本地测试请使用 localhost 或 SSH 隧道。');
             if (payload.captcha_required) armCaptcha();
@@ -254,6 +277,13 @@
                 if (username && !name) { username.focus(); }
                 return;
             }
+            var short = setup && Array.from(secret).length < minimum;
+            if (short || (setup && secret !== confirmPassword.value)) {
+                error.textContent = short ? t('至少 ' + minimum + ' 个字符') : t('两次输入的新密码不一致');
+                error.style.display = '';
+                (short ? pwd : confirmPassword).focus();
+                return;
+            }
             if (!window.ScrcpyGateApi) {
                 if (error) { error.textContent = '认证服务不可用'; error.style.display = ''; }
                 return;
@@ -274,7 +304,9 @@
             updateSubmit();
 
             function attempt(proofPayload) {
-                return window.ScrcpyGateApi.post('auth.login', { body: { username: name, password: secret, remember: keepLogin, proof: proofPayload } });
+                var body = { username: name, password: secret, remember: keepLogin, proof: proofPayload };
+                if (setup) body.confirm_password = confirmPassword.value;
+                return window.ScrcpyGateApi.post('auth.login', { body: body });
             }
 
             statusRevision += 1;
@@ -307,7 +339,11 @@
                     var status = Number(err && err.detail && err.detail.status) || 0;
                     var code = codeOf(err);
                     var payload = err && err.detail && err.detail.payload;
-                    if (code === 'RATE_LIMITED' || status === 429) {
+                    if (code === 'SETUP_CHANGED') {
+                        error.textContent = t('初始化状态已变化，请重新输入登录信息');
+                        error.style.display = '';
+                        syncStatus();
+                    } else if (code === 'RATE_LIMITED' || status === 429) {
                         var retry = err && err.detail && err.detail.retryAfterMs;
                         if (retry) applyLock(retry);
                         else {

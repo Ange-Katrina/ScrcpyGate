@@ -14,7 +14,7 @@ from urllib.error import URLError
 from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
 
 
-def check(port, password):
+def check(port):
     """Exercise the installed pages, authenticated dashboard and configuration assignments."""
     base = f"http://127.0.0.1:{port}"
     client = build_opener(ProxyHandler({}), HTTPCookieProcessor(http.cookiejar.CookieJar()))
@@ -36,13 +36,13 @@ def check(port, password):
     else:
         raise RuntimeError("Go preview did not start")
     assert b"pow-solver.js" in request("/login")
-    auth = json.loads(request("/api/auth/login", {"username": "admin", "password": password()}))
+    assert json.loads(request("/api/auth/challenge?status=1"))["setup_required"]
+    password = secrets.token_urlsafe(24)
+    auth = json.loads(request("/api/auth/login", {"username": "admin", "password": password,
+                                                "confirm_password": password}))
+    assert not auth["user"]["must_change_password"]
+    assert not json.loads(request("/api/auth/challenge?status=1"))["setup_required"]
     headers["X-CSRF-Token"] = auth["csrf_token"]
-    if auth["user"]["must_change_password"]:
-        new = secrets.token_urlsafe(24)
-        request("/api/account/password", {"current_password": password(), "new_password": new,
-                                          "confirm_password": new}, "PUT")
-        headers["X-CSRF-Token"] = json.loads(request("/api/me"))["csrf_token"]
     assert headers["X-CSRF-Token"].encode() in request("/admin")
     assert json.loads(request("/api/admin/dashboard/snapshot"))["user"]["is_admin"]
     assert json.loads(request("/api/admin/login-guard"))["pow_provider"] == "builtin"
@@ -63,7 +63,7 @@ def main():
     source.add_argument("--container-port", type=int)
     args = parser.parse_args()
     if args.container_port:
-        check(args.container_port, lambda: os.environ["PREVIEW_TEST_PASSWORD"])
+        check(args.container_port)
         return
     exe = args.binary.resolve()
     with tempfile.TemporaryDirectory() as tmp, socket.socket() as sock:
@@ -75,7 +75,7 @@ def main():
         password_path = Path(tmp, "initial_admin_password.txt")
         proc = subprocess.Popen([str(exe), "serve"], env=env, cwd=exe.parent)
         try:
-            check(port, lambda: password_path.read_text(encoding="utf-8").strip())
+            check(port)
             assert not password_path.exists()
         finally:
             proc.terminate()

@@ -114,7 +114,6 @@ DEFAULTS: Final = MappingProxyType(
         "MAX_SESSIONS_PER_USER": 5,
         "SESSION_LIST_LIMIT": 200,
         "INITIAL_ADMIN_PASSWORD": "",
-        "SCRCPYGATE_ADMIN_PASSWORD_FILE": "true",
         # Container-local defaults. Compose overrides the data path with /app/data.
         "WEB_SCRCPY_DATA_DIR": "data",
         "WEB_SCRCPY_INTERNAL_BIND": "0.0.0.0",

@@ -248,62 +248,36 @@ func CheckPassword(password, stored string) bool {
 	return e == nil && subtle.ConstantTimeCompare(want, got) == 1
 }
 
-// PruneInitialPassword expires the bootstrap file without extending its lifetime on restart.
-func (s *Store) PruneInitialPassword(now time.Time) {
-	path := filepath.Join(s.Dir, "initial_admin_password.txt")
-	if info, err := os.Lstat(path); err == nil && (info.Mode()&os.ModeSymlink != 0 || info.Mode().IsRegular() && now.Sub(info.ModTime()) >= 24*time.Hour) {
-		os.Remove(path)
-	}
+// SetupRequired closes enrollment as soon as any account exists.
+func (s *Store) SetupRequired() (bool, error) {
+	var empty bool
+	err := s.QueryRow("SELECT NOT EXISTS(SELECT 1 FROM users)").Scan(&empty)
+	return empty, err
 }
 
-// InitAdmin returns a generated password only to the invocation that actually created the account.
-func (s *Store) InitAdmin(password string, writeFile bool) (string, error) {
-	tx, e := s.Begin()
-	if e != nil {
-		return "", e
+// InitAdmin commits the first account and any bundled bindings as a single write.
+func (s *Store) InitAdmin(password string) (bool, error) {
+	if password == "" {
+		return false, errors.New("administrator password required")
+	}
+	hash := HashPassword(password)
+	tx, err := s.Begin()
+	if err != nil {
+		return false, err
 	}
 	defer tx.Rollback()
-	s.PruneInitialPassword(time.Now())
-	var count int
-	if e = tx.QueryRow("SELECT count(*) FROM users WHERE role='admin'").Scan(&count); e != nil || count > 0 {
-		return "", e
+	result, err := tx.Exec("INSERT INTO users(username,password_hash,role,created_at) SELECT 'admin',?,'admin',? WHERE NOT EXISTS(SELECT 1 FROM users)", hash, time.Now().Format(time.DateTime))
+	if err != nil {
+		return false, err
 	}
-	generated := password == ""
-	if generated {
-		password = Token(24)
-	} else if len([]rune(password)) < 12 {
-		return "", errors.New("administrator password must have at least 12 characters")
-	}
-	if _, e = tx.Exec("INSERT INTO users(username,password_hash,role,created_at,must_change_password) VALUES('admin',?,'admin',?,?)", HashPassword(password), time.Now().Format(time.DateTime), generated); e != nil {
-		return "", e
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return false, err
 	}
 	if os.Getenv("SCRCPYGATE_FULL") == "true" {
-		if e = initBundle(tx); e != nil {
-			return "", e
+		if err = initBundle(tx); err != nil {
+			return false, err
 		}
 	}
-	if !generated {
-		return "", tx.Commit()
-	}
-	path := filepath.Join(s.Dir, "initial_admin_password.txt")
-	if writeFile {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err != nil {
-			return "", err
-		}
-		_, e = f.WriteString(password + "\n")
-		if err = f.Close(); e == nil {
-			e = err
-		}
-	}
-	if e == nil {
-		e = tx.Commit()
-	}
-	if e != nil {
-		if writeFile {
-			os.Remove(path)
-		}
-		return "", e
-	}
-	return password, nil
+	err = tx.Commit()
+	return err == nil, err
 }

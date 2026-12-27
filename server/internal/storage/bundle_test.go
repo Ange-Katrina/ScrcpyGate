@@ -4,7 +4,7 @@ import (
 	"testing"
 )
 
-// TestBundleFirstBoot exercises the same transaction for generated and supplied passwords.
+// TestBundleFirstBoot exercises the first-login transaction and preserves later operator changes.
 func TestBundleFirstBoot(t *testing.T) {
 	dir := t.TempDir()
 	s, err := Open(dir)
@@ -13,7 +13,7 @@ func TestBundleFirstBoot(t *testing.T) {
 	}
 	defer s.Close()
 	t.Setenv("SCRCPYGATE_FULL", "true")
-	if _, err = s.InitAdmin("", true); err != nil {
+	if _, err = s.InitAdmin("bundle-password"); err != nil {
 		t.Fatal(err)
 	}
 	if s.Setting("alas_password", "") != "" {
@@ -32,7 +32,7 @@ func TestBundleFirstBoot(t *testing.T) {
 	if _, err = s.Exec("DELETE FROM devices; UPDATE settings SET value='false' WHERE key='alas_enabled'"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.InitAdmin("", true); err != nil {
+	if _, err = s.InitAdmin("bundle-password"); err != nil {
 		t.Fatal(err)
 	}
 	if err = s.QueryRow("SELECT count(*) FROM devices").Scan(&n); err != nil || n != 0 || s.Setting("alas_enabled", "") != "false" {
@@ -48,11 +48,60 @@ func TestExistingAdminSkipsBundle(t *testing.T) {
 	}
 	defer s.Close()
 	t.Setenv("SCRCPYGATE_FULL", "")
-	if _, err = s.InitAdmin("standalone-password", false); err != nil {
+	if _, err = s.InitAdmin("standalone-password"); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SCRCPYGATE_FULL", "true")
-	if _, err = s.InitAdmin("", true); err != nil || s.Setting("alas_enabled", "") != "false" || s.Setting("alas_password", "") != "" {
+	if _, err = s.InitAdmin("bundle-password"); err != nil || s.Setting("alas_enabled", "") != "false" || s.Setting("alas_password", "") != "" {
 		t.Fatal("existing settings changed", err)
+	}
+}
+
+// TestSetupRace uses two database handles, as when two processes submit together.
+func TestSetupRace(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SCRCPYGATE_FULL", "true")
+	results := make(chan bool, 2)
+	for _, pwd := range []string{"first-password", "second-password"} {
+		db, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		go func() {
+			ok, err := db.InitAdmin(pwd)
+			if err != nil {
+				t.Error(err)
+			}
+			results <- ok
+		}()
+	}
+	if <-results == <-results {
+		t.Fatal("expected one administrator")
+	}
+}
+
+// TestSetupRollback keeps a failed bundle from consuming the first login.
+func TestSetupRollback(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	t.Setenv("SCRCPYGATE_FULL", "true")
+	if _, err = s.Exec("DROP TABLE user_alas_configs"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.InitAdmin("bundle-password"); ok || err == nil {
+		t.Fatal("bundle failure ignored")
+	}
+	if empty, err := s.SetupRequired(); err != nil || !empty {
+		t.Fatal("partially initialized administrator", err)
+	}
+	if _, err = s.Exec("INSERT INTO users(username,password_hash,role,created_at) VALUES('existing','unused','user','today')"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.InitAdmin("another-password"); ok || err != nil {
+		t.Fatal("existing non-admin account allowed setup", err)
 	}
 }

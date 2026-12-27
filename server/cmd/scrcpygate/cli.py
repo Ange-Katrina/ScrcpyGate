@@ -7,7 +7,9 @@ from pathlib import Path
 def main():
     """Replace this compatibility process with the sibling Go CLI."""
     binary = Path(__file__).resolve().parents[1] / "bin" / ("scrcpygate.exe" if os.name == "nt" else "scrcpygate")
-    os.execv(binary, [str(binary), *(sys.argv[1:] or ["initial-password"])])
+    if len(sys.argv) < 2:
+        raise SystemExit("command required")
+    os.execv(binary, [str(binary), *sys.argv[1:]])
 
 
 if __name__ == "__main__":

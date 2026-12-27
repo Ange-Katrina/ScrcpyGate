@@ -12,7 +12,6 @@ import ipaddress
 import uuid
 
 from .logging_config import prune_rotated_log_files, sanitize_log_text, sanitize_log_value
-from .config import env_str as _read_env_str
 from .config import env_int as _read_env_int
 from . import runtime_settings as rt
 from . import viewer_policy
@@ -47,7 +46,6 @@ def _bounded_env_int(name: str, default: int, minimum: int, maximum: int) -> int
 # surface while the actual connection/path owner lives in ``storage_core``.
 DATA_DIR = storage_core.DATA_DIR
 DB_PATH = storage_core.DB_PATH
-INITIAL_ADMIN_PASSWORD_FILE = storage_core.INITIAL_ADMIN_PASSWORD_FILE
 LEGACY_USERS_FILE = storage_core.LEGACY_USERS_FILE
 LEGACY_ENV_FILE = storage_core.LEGACY_ENV_FILE
 now_ts = storage_core.now_ts
@@ -618,13 +616,13 @@ def _migrate_audit_log(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_request_id ON audit_log(request_id, id DESC)")
 
 
-def init_db(*, generated_admin: bool = False) -> bool:
+def init_db() -> bool:
     storage_core.DATA_DIR.mkdir(parents=True, exist_ok=True)
     # The web process and every `app.cli` command call init_db(); the lock keeps
     # two migration sequences from interleaving (SQLite only serialises single
     # statements).  Timeout/stale handling lives in storage_core.StartupLock.
     with storage_core.StartupLock():
-        return _init_db_locked(generated_admin=generated_admin)
+        return _init_db_locked()
 
 
 def _migrate_viewer_delays(conn: sqlite3.Connection) -> None:
@@ -643,7 +641,7 @@ def _migrate_viewer_delays(conn: sqlite3.Connection) -> None:
             conn.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (key, str(value)))
 
 
-def _init_db_locked(*, generated_admin: bool = False) -> bool:
+def _init_db_locked() -> bool:
     with db_connect() as conn:
         storage_schema.create_base_schema(conn)
         _migrate_user_alas_configs(conn)
@@ -666,7 +664,11 @@ def _init_db_locked(*, generated_admin: bool = False) -> bool:
     # Close those rows before accepting new connections so the admin history
     # never reports a permanently active session.
     finalize_open_viewer_watch_sessions()
-    admin_created = migrate_legacy_data(generated_admin=generated_admin)
+    admin_created = migrate_legacy_data()
+    try:
+        (storage_core.DATA_DIR / "initial_admin_password.txt").unlink(missing_ok=True)
+    except OSError:
+        AUDIT_LOGGER.warning("Cannot remove legacy password file")
     with db_connect() as conn:
         _migrate_video_quality_presets(conn)
         conn.commit()
@@ -1018,102 +1020,33 @@ def _migrate_video_quality_presets(conn: sqlite3.Connection) -> None:
     )
 
 
-def _remove_initial_password_file() -> None:
-    try:
-        storage_core.INITIAL_ADMIN_PASSWORD_FILE.unlink(missing_ok=True)
-    except OSError:
-        AUDIT_LOGGER.warning("INITIAL_ADMIN_PASSWORD_CLEANUP_FAILED")
-
-
-def cleanup_initial_password_file() -> None:
-    """Bound plaintext retention across restarts without changing the account."""
-    path = storage_core.INITIAL_ADMIN_PASSWORD_FILE
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        return
-    except OSError:
-        AUDIT_LOGGER.warning("INITIAL_ADMIN_PASSWORD_STAT_FAILED")
-        return
-    if (
-        path.is_symlink()
-        or time.time() - info.st_mtime >= 24 * 3600
-        or not _initial_password_file_enabled()
-    ):
-        _remove_initial_password_file()
-
-
-def _initial_password_file_enabled() -> bool:
-    return _read_env_str(
-        "SCRCPYGATE_ADMIN_PASSWORD_FILE", DEFAULTS["SCRCPYGATE_ADMIN_PASSWORD_FILE"]
-    ).lower() not in ("0", "false", "no", "off")
-
-
-def generate_random_password() -> str:
-    return secrets.token_urlsafe(24)
-
-
-def _write_initial_password_file(password: str) -> bool:
-    """把自动生成的初始管理员密码落盘（0600），避免"生成了却无处可取"把人锁在外面。
-
-    Only write during bootstrap. Never refresh its lifetime on restart.
-    """
-    if not _initial_password_file_enabled():
-        return False
-    path = storage_core.INITIAL_ADMIN_PASSWORD_FILE
-    try:
-        descriptor = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except OSError:
-        return False
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(password + "\n")
-    except OSError:
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        return False
-    return True
-
-
-def _generate_initial_password() -> str:
-    _remove_initial_password_file()
-    configured = secret_value("INITIAL_ADMIN_PASSWORD")
-    if configured:
-        error = validate_password(configured, "admin")
-        if error:
-            raise ValueError(error)
-        return configured
-    generated = generate_random_password()
-    if _write_initial_password_file(generated):
-        AUDIT_LOGGER.warning(
-            "INITIAL_ADMIN_PASSWORD_GENERATED file=%s note=%s",
-            storage_core.INITIAL_ADMIN_PASSWORD_FILE,
-            "read it and change the password; removed after password change/reset or at cleanup after 24h",
-        )
-    else:
-        AUDIT_LOGGER.warning(
-            "INITIAL_ADMIN_PASSWORD_GENERATED file=<none> note=%s",
-            "use reset-admin with SCRCPYGATE_SHOW_GENERATED_PASSWORD=true to recover access",
-        )
-    return generated
-
-
-def get_initial_admin_password_for_display(admin_created: bool = False) -> str:
-    if not admin_created:
-        return ""
-    password = _read_env_str("INITIAL_ADMIN_PASSWORD", DEFAULTS["INITIAL_ADMIN_PASSWORD"])
-    if not password:
-        return ""
+def setup_required() -> bool:
+    """Only an empty user table allows first sign-in enrollment."""
     with db_connect() as conn:
-        row = conn.execute("SELECT password_hash FROM users WHERE username='admin'").fetchone()
-    if not row or not verify_password(password, row["password_hash"]):
-        return ""
-    return password
+        return conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is None
 
 
-def migrate_legacy_data(*, generated_admin: bool = False) -> bool:
+def _insert_first_admin(conn: sqlite3.Connection, password: str, *, migration: bool = False) -> bool:
+    """A competing request can only win before this conditional insert."""
+    if error := validate_password(password, "admin"):
+        raise ValueError(error)
+    return conn.execute(
+        "INSERT INTO users(username,password_hash,role,created_at) "
+        "SELECT 'admin',?,'admin',? WHERE NOT EXISTS (SELECT 1 FROM users WHERE NOT ? OR role='admin') "
+        "ON CONFLICT(username) DO UPDATE SET role='admin',password_hash=excluded.password_hash,must_change_password=0",
+        (hash_password(password), time.strftime("%Y-%m-%d %H:%M:%S"), migration),
+    ).rowcount == 1
+
+
+def create_first_admin(password: str) -> bool:
+    """Persist only the hash of the password chosen on the login page."""
+    with db_connect() as conn:
+        created = _insert_first_admin(conn, password)
+        conn.commit()
+        return created
+
+
+def migrate_legacy_data() -> bool:
     admin_created = False
     try:
         env = storage_core.parse_env_file(storage_core.LEGACY_ENV_FILE)
@@ -1145,22 +1078,12 @@ def migrate_legacy_data(*, generated_admin: bool = False) -> bool:
                             1 if info.get("must_change_password") else 0,
                         ),
                     )
-        if conn.execute("SELECT COUNT(*) FROM users WHERE role='admin'").fetchone()[0] == 0:
-            must_change = generated_admin or not secret_value("INITIAL_ADMIN_PASSWORD")
-            password = _generate_initial_password()
-            existing_admin = conn.execute("SELECT username FROM users WHERE username='admin'").fetchone()
-            if existing_admin:
-                conn.execute(
-                    "UPDATE users SET password_hash=?, role='admin', must_change_password=? WHERE username='admin'",
-                    (hash_password(password), int(must_change)),
-                )
-                conn.execute("DELETE FROM sessions WHERE username='admin'")
-            else:
-                conn.execute(
-                    "INSERT INTO users(username,password_hash,role,created_at,must_change_password) VALUES(?,?,?,?,?)",
-                    ("admin", hash_password(password), "admin", time.strftime("%Y-%m-%d %H:%M:%S"), int(must_change)),
-                )
-            admin_created = True
+        if not admin_count(conn):
+            password = secret_value("INITIAL_ADMIN_PASSWORD")
+            if password:
+                admin_created = _insert_first_admin(conn, password, migration=True)
+                if admin_created:
+                    conn.execute("DELETE FROM sessions WHERE username='admin'")
         if env:
             marker = conn.execute(
                 "SELECT value FROM settings WHERE key=?",
@@ -1599,7 +1522,6 @@ def run_storage_maintenance() -> dict:
     The alert projection is pruned from the audit-log prune path instead: it
     only needs attention when the log itself is trimmed.
     """
-    cleanup_initial_password_file()
     result = {
         "sessions": prune_expired_sessions(),
         "watch_sessions": prune_viewer_watch_history(),
@@ -2579,8 +2501,6 @@ def upsert_user(
                 ),
             )
         conn.commit()
-    if username == "admin" and (password or role != "admin"):
-        _remove_initial_password_file()
 
 
 def revoke_expired_access(now: int | None = None) -> set[str]:
@@ -2640,8 +2560,6 @@ def change_user_password(
         if not updated:
             raise ValueError("session_expired")
         conn.commit()
-    if username == "admin":
-        _remove_initial_password_file()
     return removed
 
 
@@ -2668,8 +2586,6 @@ def delete_user(username: str) -> None:
         conn.execute("DELETE FROM sessions WHERE username=?", (username,))
         conn.execute("DELETE FROM control_locks WHERE username=?", (username,))
         conn.commit()
-    if username == "admin":
-        _remove_initial_password_file()
 
 
 def list_devices_for_user(username: str, is_admin: bool = False) -> list[dict]:

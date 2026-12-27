@@ -1,31 +1,7 @@
 import json
-import os
 import sys
 
 from . import storage
-
-
-def _show_generated_password() -> bool:
-    """Require an explicit, process-scoped opt-in before emitting a password."""
-    return os.environ.get("SCRCPYGATE_SHOW_GENERATED_PASSWORD", "").strip().lower() == "true"
-
-
-def _print_generated_password(password: str) -> None:
-    print(password if _show_generated_password() else "")
-
-
-def _require_generated_password_display_authorization() -> int:
-    if _show_generated_password():
-        return 0
-    print("generated password output requires explicit authorization", file=sys.stderr)
-    return 2
-
-
-def _reject_password_arguments(arguments: list[str]) -> int:
-    if not arguments:
-        return 0
-    print("password arguments are not accepted; use INITIAL_ADMIN_PASSWORD", file=sys.stderr)
-    return 2
 
 
 def _provision_alas_key() -> int:
@@ -48,58 +24,36 @@ def _provision_alas_key() -> int:
 
 
 def main() -> int:
-    command = sys.argv[1] if len(sys.argv) > 1 else "initial-password"
+    command = sys.argv[1] if len(sys.argv) > 1 else ""
     if command == "generate-alas-key":
         if sys.argv[2:]:
             print("unknown option for ALAS key provisioning", file=sys.stderr)
             return 2
         return _provision_alas_key()
 
-    if command == "bootstrap-admin":
-        if _reject_password_arguments(sys.argv[2:]):
-            return 2
-        if _require_generated_password_display_authorization():
-            return 2
-        if os.getenv("INITIAL_ADMIN_PASSWORD_FILE", "").strip():
-            storage.init_db()
-            return 0
-        password = os.environ.get("INITIAL_ADMIN_PASSWORD", "").strip()
-        generated = not password
-        if generated:
-            password = storage.generate_random_password()
-        os.environ["INITIAL_ADMIN_PASSWORD"] = password
-        try:
-            admin_created = storage.init_db(generated_admin=generated)
-            _print_generated_password(storage.get_initial_admin_password_for_display(admin_created))
-        finally:
-            os.environ.pop("INITIAL_ADMIN_PASSWORD", None)
-        return 0
-
     if command == "reset-admin":
-        if _reject_password_arguments(sys.argv[2:]):
+        if sys.argv[2:]:
             return 2
-        if _require_generated_password_display_authorization():
+        password = sys.stdin.readline().rstrip("\r\n")
+        if error := storage.validate_password(password, "admin"):
+            print(error, file=sys.stderr)
             return 2
         storage.init_db()
-        password = storage.generate_random_password()
-        storage.upsert_user("admin", password, "admin", must_change_password=True)
-        _print_generated_password(password)
+        with storage.db_connect() as conn:
+            changed = conn.execute(
+                "INSERT INTO users(username,password_hash,role,created_at) "
+                "SELECT 'admin',?,'admin',datetime('now') WHERE EXISTS(SELECT 1 FROM users) "
+                "AND (NOT EXISTS(SELECT 1 FROM users WHERE role='admin') "
+                "OR EXISTS(SELECT 1 FROM users WHERE username='admin' AND role='admin')) "
+                "ON CONFLICT(username) DO UPDATE SET password_hash=excluded.password_hash,"
+                "role='admin',must_change_password=0,password_reminder_pending=0", (storage.hash_password(password),)
+            ).rowcount
+            if not changed:
+                print("administrator not found", file=sys.stderr)
+                return 1
+            conn.execute("DELETE FROM sessions WHERE username='admin'")
+            conn.commit()
         return 0
-
-    if command == "initial-password":
-        if _reject_password_arguments(sys.argv[2:]):
-            return 2
-        if _require_generated_password_display_authorization():
-            return 2
-        admin_created = storage.init_db()
-        password = storage.get_initial_admin_password_for_display(admin_created)
-        if password:
-            print(password)
-            return 0
-        print("")
-        return 1
-
-    # ---- 服务器侧恢复入口（BAN）----
     # 容器/服务器上没有后台可用时（例如管理员把自己封了），这三条命令是唯一的出口。
     # 它们直接改数据库：运行中的进程按内存快照判定，跨进程改动最多 5 秒（SNAPSHOT_TTL）后生效。
     if command == "ban-list":

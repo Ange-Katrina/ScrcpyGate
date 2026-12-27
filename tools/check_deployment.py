@@ -69,6 +69,11 @@ import secrets
 from app import deployment, runtime_settings as rt, storage
 deployment.prepare()
 storage.init_db()
+assert not (storage.DATA_DIR / "initial_admin_password.txt").exists()
+assert storage.setup_required()
+assert storage.create_first_admin(secrets.token_urlsafe(22))
+assert not storage.create_first_admin(secrets.token_urlsafe(22))
+assert not storage.setup_required()
 storage.upsert_user('viewer', secrets.token_urlsafe(22), 'user')
 rt.install({})
 first = storage.create_session('admin', remember=True)
@@ -86,3 +91,19 @@ assert short['expires_at'] - short['created_at'] == 86400
 assert storage.renew_session(short['sid'])['expires_at'] == short['absolute_expires_at']
 """], check=True, env={**CHILD_ENV, "WEB_SCRCPY_DATA_DIR": directory, "REMEMBER_ADMIN_DAYS": "2",
                        "REMEMBER_USER_DAYS": "9", "SESSION_IDLE_HOURS": "3"})
+
+    def test_migrated_users_cannot_enroll(self):
+        """Only a trusted preset may seed an admin beside imported users."""
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "users.json").write_text('{"viewer":{"role":"user"}}')
+            subprocess.run([sys.executable, "-c", """
+import os
+from app import storage
+storage.init_db()
+assert not storage.setup_required()
+assert not storage.create_first_admin("untrusted-password")
+os.environ["INITIAL_ADMIN_PASSWORD"] = "operator-password"
+storage.init_db()
+assert storage.authenticate("admin", "operator-password")
+assert storage.get_user("viewer")["role"] == "user"
+"""], check=True, env={**CHILD_ENV, "WEB_SCRCPY_DATA_DIR": directory})

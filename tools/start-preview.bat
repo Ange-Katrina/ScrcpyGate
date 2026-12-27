@@ -18,7 +18,7 @@ set "SESSION_COOKIE_SECURE=false"
 set "PUBLIC_BASE_URL="
 set "SCRCPYGATE_CONFIG_FILE="
 echo Open http://127.0.0.1:15000/login
-echo First login: admin  -  see preview-data\initial_admin_password.txt
+echo Choose the admin password on first sign-in.
 echo Press Ctrl+C to stop.
 "%CD%\scrcpygate.exe" serve
 if errorlevel 1 pause

@@ -16,6 +16,7 @@ class GuardTests(unittest.IsolatedAsyncioTestCase):
         self.config['lockout_seconds'] = 90
         self.enterContext(patch.object(security, 'login_guard_config', return_value=self.config))
         self.enterContext(patch.object(public, 'audit_request'))
+        self.enterContext(patch.object(public.storage, 'setup_required', return_value=False))
         self.request = Request({'type': 'http', 'client': ('127.0.0.1', 1000),
                                 'headers': [], 'query_string': b'status=1'})
 
@@ -54,7 +55,8 @@ class GuardTests(unittest.IsolatedAsyncioTestCase):
                 self.config['captcha_enabled'] = enabled
                 result = await public.api_auth_challenge(self.request)
                 self.assertEqual(json.loads(result.body), dict(challenge=None, captcha_enabled=enabled,
-                                                              captcha_required=enabled))
+                                                              captcha_required=enabled, setup_required=False,
+                                                              min_password_length=public.storage.MIN_PASSWORD_LENGTH))
 
     async def test_duration_and_required(self):
         body = {'username': 'fixture', 'password': 'fixture'}

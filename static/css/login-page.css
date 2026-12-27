@@ -518,6 +518,7 @@
 body:has(.login-card) { background: var(--carbon-mid); }
 .login-card #login-title { font-size:30px; letter-spacing:0; }
 .login-field-group { display:grid; gap:6px; }
+.login-field-group[hidden] { display:none; }
 .login-field-label { color:var(--c-text-sub); font-size:13px; font-weight:600; line-height:1.4; }
 #login-form .login-field { border-radius:10px; min-height:46px; }
 #login-form input { font-size:16px; }

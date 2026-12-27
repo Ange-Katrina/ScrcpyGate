@@ -7334,6 +7334,7 @@
     return apiPost('/api/auth/login', {
       username: body.username,
       password: body.password,
+      confirm_password: body.confirm_password,
       remember: body.remember === true,
       proof: body.proof || undefined
     }).then(function (payload) {

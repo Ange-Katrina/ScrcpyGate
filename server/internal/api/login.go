@@ -3,8 +3,6 @@ package api
 import (
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/auth"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -23,7 +21,19 @@ func (s *Server) challenge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !st.Enabled || !st.Captcha || r.URL.Query().Get("status") == "1" {
-		reply(w, 200, M{"challenge": nil, "captcha_enabled": st.Enabled && st.Captcha, "captcha_required": st.Required})
+		setup, err := s.db.SetupRequired()
+		if err != nil {
+			fail(w, 503, "login unavailable")
+			return
+		}
+		minimum := s.cfg.Int("MIN_PASSWORD_LENGTH", 12)
+		if minimum < 1 || minimum > 256 {
+			minimum = 12
+		}
+		reply(w, 200, M{
+			"challenge": nil, "captcha_enabled": st.Enabled && st.Captcha, "captcha_required": st.Required,
+			"setup_required": setup, "min_password_length": minimum,
+		})
 		return
 	}
 	c, retry, e := s.guard.Issue(u.ip, auth.Normalize(r.URL.Query().Get("user")), st.Failures)
@@ -56,10 +66,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	u := current(r)
 	u.action = "login_failed"
 	var data struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-		Proof    string `json:"proof"`
-		Remember bool   `json:"remember"`
+		Username string  `json:"username"`
+		Password string  `json:"password"`
+		Confirm  *string `json:"confirm_password"`
+		Proof    string  `json:"proof"`
+		Remember bool    `json:"remember"`
 	}
 	if !body(w, r, &data) {
 		return
@@ -68,6 +79,26 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	u.Name = clip(name, 64)
 	if name == "" || len([]rune(name)) > 64 || data.Password == "" {
 		reply(w, 400, M{"code": "AUTH_INPUT_INVALID", "message": "请输入用户名和密码"})
+		return
+	}
+	if data.Confirm != nil {
+		// The request boundary validates Origin when present. Setup must supply it.
+		if r.Header.Get("Origin") == "" {
+			fail(w, 403, "origin required")
+			return
+		}
+		if name != "admin" || *data.Confirm != data.Password || !auth.ValidPassword(name, data.Password, s.cfg.Int("MIN_PASSWORD_LENGTH", 12)) {
+			reply(w, 400, M{"code": "SETUP_INVALID", "message": "请检查管理员密码和确认密码"})
+			return
+		}
+	}
+	setup, err := s.db.SetupRequired()
+	if err != nil {
+		fail(w, 503, "login unavailable")
+		return
+	}
+	if setup != (data.Confirm != nil) {
+		reply(w, 409, M{"code": "SETUP_CHANGED", "message": "初始化状态已变化，请刷新页面"})
 		return
 	}
 	st := s.guard.Status(u.ip, name)
@@ -98,6 +129,17 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if reserved.Required && !st.Required {
 		reply(w, 400, M{"code": "CAPTCHA_REQUIRED", "failures": reserved.Failures})
 		return
+	}
+	if setup {
+		created, err := s.db.InitAdmin(data.Password)
+		if err != nil {
+			fail(w, 503, "setup unavailable")
+			return
+		}
+		if !created {
+			reply(w, 409, M{"code": "SETUP_CHANGED", "message": "初始化状态已变化，请刷新页面"})
+			return
+		}
 	}
 	sid, age, e := s.guard.Login(s.cfg, name, data.Password, u.ip, clip(r.UserAgent(), 256), clip(r.Header.Get("X-Device-ID"), 64), u.sid, data.Remember)
 	if e != nil {
@@ -181,7 +223,7 @@ func (s *Server) policy(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, s.guard.Snapshot())
 }
 
-// password rotates the caller's session and removes the bootstrap file after a successful change.
+// password rotates the caller's session after a successful change.
 func (s *Server) password(w http.ResponseWriter, r *http.Request) {
 	var m map[string]string
 	if !body(w, r, &m) {
@@ -196,9 +238,6 @@ func (s *Server) password(w http.ResponseWriter, r *http.Request) {
 	if e != nil {
 		fail(w, 400, "password change failed")
 		return
-	}
-	if u.Name == "admin" {
-		os.Remove(filepath.Join(s.db.Dir, "initial_admin_password.txt"))
 	}
 	s.live.revoke(u.Name, "")
 	s.cookieValue(w, sid, 0)

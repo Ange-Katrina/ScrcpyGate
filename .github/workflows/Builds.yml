@@ -167,8 +167,7 @@ jobs:
           trap 'compose down --volumes' EXIT
           # Validate the bundled gateway without starting a privileged emulator on the runner.
           compose up --no-build --pull never -d --wait --wait-timeout 120 --no-deps scrcpygate
-          PREVIEW_TEST_PASSWORD=$(compose exec -T scrcpygate cat /app/data/initial_admin_password.txt)
-          export PREVIEW_TEST_PASSWORD
+          compose exec -T scrcpygate test ! -e /app/data/initial_admin_password.txt
           python3 -m tools.smoke_go --container-port 15000
           compose exec -T scrcpygate /app/bin/scrcpygate healthcheck
           compose exec -T scrcpygate python -m app.cli credential-status --check | python3 -c 'import json,sys; assert json.load(sys.stdin)["current_key_valid"]'
