@@ -1037,6 +1037,7 @@
     "无法使用加密密钥，请检查数据卷或密钥配置。": "Check the data volume or encryption key settings.",
     "需要 WebUI 密码": "WebUI password required",
     "WebUI 密码错误": "Incorrect WebUI password",
+    "ALAS 协议异常": "Unexpected ALAS protocol response",
     "配置与日志": "Settings and logs",
     "实时日志": "Live logs",
     "日志连接已断开，正在重连…": "Log stream disconnected. Reconnecting…",

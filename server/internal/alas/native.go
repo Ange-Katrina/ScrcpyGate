@@ -2,8 +2,10 @@ package alas
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"html"
+	"io"
 	"net/http"
 	"regexp"
 	"slices"
@@ -20,7 +22,7 @@ var (
 	ErrConflict = errors.New("ALAS configuration changed or running")
 	ErrDenied   = errors.New("ALAS permission revoked")
 	ErrInvalid  = errors.New("invalid ALAS selection")
-	errProtocol = errors.New("unexpected ALAS response")
+	ErrProtocol = errors.New("unexpected ALAS response")
 	taskStyle   = regexp.MustCompile(`--menu-([A-Za-z0-9_]+)--`)
 	logTags     = regexp.MustCompile(`</?[^>]+>`)
 )
@@ -42,6 +44,7 @@ type widget struct {
 	Contents                                           []widget
 	Data                                               struct{ Contents []widget }
 	Input                                              *Field
+	Inputs                                             []struct{ Type string }
 }
 type frame struct {
 	Command string
@@ -52,6 +55,7 @@ type session struct {
 	conn                                     *websocket.Conn
 	cancel                                   context.CancelFunc
 	frames                                   chan frame
+	readErr                                  error // Published by closing frames after the reader exits.
 	names                                    []string
 	instances, menu, pins                    map[string]string
 	tasks                                    []Task
@@ -67,12 +71,19 @@ func (s *session) pump(ctx context.Context) {
 	defer close(s.frames)
 	for {
 		var f frame
-		if wsjson.Read(ctx, s.conn, &f) != nil {
+		if err := wsjson.Read(ctx, s.conn, &f); err != nil {
+			s.readErr = err
+			var syntax *json.SyntaxError
+			var typ *json.UnmarshalTypeError
+			if errors.As(err, &syntax) || errors.As(err, &typ) {
+				s.readErr = ErrProtocol
+			}
 			return
 		}
 		select {
 		case s.frames <- f:
 		case <-ctx.Done():
+			s.readErr = ctx.Err()
 			return
 		}
 	}
@@ -94,7 +105,7 @@ func (s *session) observe(w widget) error {
 		case !s.ready && strings.HasPrefix(w.Scope, "#pywebio-scope-alas-instance-") && b.Color == "aside":
 			if Name(b.Label) == b.Label && b.Label != "" {
 				if _, ok := s.instances[b.Label]; ok {
-					return errProtocol
+					return ErrProtocol
 				}
 				s.instances[b.Label] = w.Callback
 				s.names = append(s.names, b.Label)
@@ -115,7 +126,7 @@ func (s *session) observe(w widget) error {
 					s.state = "idle"
 				}
 			default:
-				return errProtocol
+				return ErrProtocol
 			}
 			s.control = w.Callback
 		}
@@ -141,9 +152,16 @@ func (s *session) accept(ctx context.Context, f frame, password string) error {
 	w := f.Spec
 	switch f.Command {
 	case "input_group":
-		return ErrPassword
+		// ALAS only prompts for login after reading the cached password and before rendering its sidebar.
+		if s.ready {
+			return nil
+		}
+		if s.challenged && len(w.Inputs) == 1 && w.Inputs[0].Type == "password" {
+			return ErrPassword
+		}
+		return ErrProtocol
 	case "close_session":
-		return errProtocol
+		return io.EOF
 	case "run_script":
 		if w.Eval {
 			var value any
@@ -151,7 +169,7 @@ func (s *session) accept(ctx context.Context, f frame, password string) error {
 			case "localStorage.getItem(key)":
 				if w.Args.Key == "password" {
 					if s.challenged || s.ready {
-						return errProtocol
+						return ErrProtocol
 					}
 					s.challenged = true
 					value = password
@@ -171,7 +189,7 @@ func (s *session) accept(ctx context.Context, f frame, password string) error {
 			if w.Args.Value == s.name && s.name != "" {
 				s.selected = true
 			} else if s.selected {
-				return errProtocol
+				return ErrProtocol
 			}
 		}
 		if s.selected {
@@ -206,7 +224,7 @@ func (s *session) next(ctx context.Context, password string) (frame, error) {
 		return frame{}, ctx.Err()
 	case f, ok := <-s.frames:
 		if !ok {
-			return frame{}, errProtocol
+			return frame{}, s.readErr
 		}
 		return f, s.accept(ctx, f, password)
 	}

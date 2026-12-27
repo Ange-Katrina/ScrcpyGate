@@ -2,6 +2,7 @@ package alas
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"slices"
@@ -143,5 +144,37 @@ func TestScopeSwitch(t *testing.T) {
 	w.Args.Value = "beta"
 	if e := s.accept(t.Context(), frame{Command: "run_script", Spec: w}, ""); e == nil {
 		t.Fatal("selection changed")
+	}
+}
+
+// TestLoginForm identifies the native login exchange without treating later dialogs as authentication.
+func TestLoginForm(t *testing.T) {
+	const login = `{"label":"Please login below.","inputs":[{"label":"","type":"password","placeholder":"PASSWORD","name":"data","auto_focus":true}]}`
+	const rename = `{"label":"password","inputs":[{"type":"text","name":"password"}]}`
+	for _, tc := range []struct {
+		name, spec        string
+		challenged, ready bool
+		want              error
+	}{
+		{"webui", login, true, false, ErrPassword},
+		{"no challenge", login, false, false, ErrProtocol},
+		{"non-login prompt", rename, true, false, ErrProtocol},
+		{"empty form", `{}`, true, false, ErrProtocol},
+		{"multiple inputs", `{"inputs":[{"type":"password"},{"type":"text"}]}`, true, false, ErrProtocol},
+		{"instance text", rename, true, true, nil},
+		{"instance password", login, true, true, nil},
+		{"passwordless instance", rename, false, true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var w widget
+			if err := json.Unmarshal([]byte(tc.spec), &w); err != nil {
+				t.Fatal(err)
+			}
+			s := session{challenged: tc.challenged, ready: tc.ready, selected: tc.ready}
+			err := s.accept(t.Context(), frame{Command: "input_group", Spec: w}, "")
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+		})
 	}
 }

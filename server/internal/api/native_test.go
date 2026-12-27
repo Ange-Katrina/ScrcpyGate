@@ -13,6 +13,7 @@ import (
 )
 
 type testALAS struct {
+	prompt   M
 	password string
 	names    []string
 	state    func(string) bool
@@ -56,9 +57,13 @@ func serveALAS(t *testing.T, peer testALAS) *httptest.Server {
 		if peer.password != "" {
 			send("run_script", M{"code": "localStorage.getItem(key)", "eval": true, "args": M{"key": "password"}})
 			if _, v := recv(); v != peer.password {
-				send("input_group", M{})
+				send("input_group", M{"label": "Please login below.", "inputs": []M{{"type": "password", "name": "data", "placeholder": "PASSWORD"}}})
 				return
 			}
+		}
+		if peer.prompt != nil {
+			send("input_group", peer.prompt)
+			return
 		}
 		if peer.visit != nil {
 			peer.visit()

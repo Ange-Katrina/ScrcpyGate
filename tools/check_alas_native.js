@@ -29,3 +29,15 @@ test('both ALAS entry points use the same local controls without embedding upstr
   assert.match(src,/\/api\/alas\/logs/);
   assert.match(src,/\/api\/alas\/config-fields/);
 });
+
+// Verify the same messages are used for probes, saves and opening an instance.
+test('ALAS distinguishes unexpected forms and disconnections from login failures', () => {
+  const window = {ScrcpyGateI18n:{t:s => s}, addEventListener() {}};
+  vm.runInNewContext(read('static/shared/alas-native.js'), {window, document:{getElementById() {}}});
+  const message = window.ScrcpyGateAlas.connectionMessage;
+  assert.equal(message('password_required'), '需要 WebUI 密码');
+  assert.equal(message('password_invalid'), 'WebUI 密码错误');
+  assert.equal(message('protocol_error'), 'ALAS 协议异常');
+  assert.equal(message('unreachable'), '服务不可达');
+  assert.equal(message('password'), '');
+});

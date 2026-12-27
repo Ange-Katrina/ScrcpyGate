@@ -20,6 +20,10 @@ func TestNativeSetup(t *testing.T) {
 	defer other.Close()
 	anon := serveALAS(t, testALAS{names: []string{"Demo"}})
 	defer anon.Close()
+	form := serveALAS(t, testALAS{prompt: M{"inputs": []M{{"type": "text", "name": "password"}}}})
+	defer form.Close()
+	offline := serveALAS(t, testALAS{})
+	offline.Close()
 	for _, tc := range []struct {
 		method, path, data string
 		code               int
@@ -27,8 +31,12 @@ func TestNativeSetup(t *testing.T) {
 	}{
 		{"GET", "", "", 200, `"password_set":false`},
 		{"POST", "/check", fmt.Sprintf(`{"base_url":%q}`, up.URL), 200, "password_required"},
-		{"PUT", "", fmt.Sprintf(`{"enabled":true,"base_url":%q,"password":"wrong"}`, up.URL), 400, ""},
+		{"POST", "/check", fmt.Sprintf(`{"base_url":%q,"password":"wrong"}`, up.URL), 200, "password_invalid"},
+		{"POST", "/check", fmt.Sprintf(`{"base_url":%q}`, form.URL), 200, "protocol_error"},
+		{"POST", "/check", fmt.Sprintf(`{"base_url":%q}`, offline.URL), 200, "unreachable"},
+		{"PUT", "", fmt.Sprintf(`{"enabled":true,"base_url":%q,"password":"wrong"}`, up.URL), 400, "password_invalid"},
 		{"PUT", "", fmt.Sprintf(`{"enabled":true,"base_url":%q,"password":"private 中文"}`, up.URL), 200, `"password_set":true`},
+		{"GET", "", "", 200, `"connection_state":"connected"`},
 		{"GET", "/configs", "", 200, `"remote_configs":["Demo"]`},
 		{"POST", "/check", fmt.Sprintf(`{"base_url":%q}`, other.URL), 200, "password_required"},
 		{"PUT", "", fmt.Sprintf(`{"base_url":%q}`, other.URL), 400, ""},

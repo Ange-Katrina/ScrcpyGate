@@ -92,6 +92,17 @@
     return row;
   }
 
+  // Only display known gateway states, never the upstream response.
+  function connectionMessage(state) {
+    switch (state) {
+      case 'password_required': return tr('需要 WebUI 密码');
+      case 'password_invalid': return tr('WebUI 密码错误');
+      case 'protocol_error': return tr('ALAS 协议异常');
+      case 'unreachable': return tr('服务不可达');
+      default: return '';
+    }
+  }
+
   // A successful PUT already contains ALAS's independently read-back values.
   async function load(view, change) {
     view.fields.disabled = view.task.disabled = true;
@@ -120,7 +131,8 @@
         return;
       }
       view.task.disabled = false;
-      view.notice.textContent = tr(status === 409 ? '配置已变化或正在运行，请刷新' : '操作失败，请刷新后核对配置');
+      view.notice.textContent = connectionMessage(error.detail?.payload?.detail) ||
+        tr(status === 409 ? '配置已变化或正在运行，请刷新' : '操作失败，请刷新后核对配置');
     }
   }
 
@@ -148,5 +160,5 @@
   }
 
   window.addEventListener('pagehide', close);
-  window.ScrcpyGateAlas = {open, close, refresh:() => { if (current) load(current); }};
+  window.ScrcpyGateAlas = {open, close, connectionMessage, refresh:() => { if (current) load(current); }};
 })();

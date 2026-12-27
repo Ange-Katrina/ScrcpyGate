@@ -73,20 +73,27 @@ func (v alasSettingsSnapshot) public() M {
 	return M{"enabled": v.enabled, "base_url": v.base, "password_set": v.password != "" || v.keyFailed, "workbench_alas_visible": v.visible}
 }
 
-// probe checks one native WebSocket origin and never returns its credentials.
+// connectionState keeps upstream errors and credentials out of browser responses.
+func connectionState(client alas.Client, err error) string {
+	switch {
+	case err == nil:
+		return "connected"
+	case errors.Is(err, alas.ErrPassword):
+		if !client.HasPassword() {
+			return "password_required"
+		}
+		return "password_invalid"
+	case errors.Is(err, alas.ErrProtocol):
+		return "protocol_error"
+	default:
+		return "unreachable"
+	}
+}
+
+// probe checks one native WebSocket origin without returning its credentials.
 func probe(ctx context.Context, client alas.Client) M {
 	_, err := client.Discover(ctx)
-	state := "connected"
-	switch {
-	case errors.Is(err, alas.ErrPassword):
-		state = "password_invalid"
-		if !client.HasPassword() {
-			state = "password_required"
-		}
-	case err != nil:
-		state = "unreachable"
-	}
-	return M{"ok": err == nil, "state": state, "base_url": client.Base}
+	return M{"ok": err == nil, "state": connectionState(client, err), "base_url": client.Base}
 }
 
 // alasCheck only reuses a stored password on the identical normalized endpoint.
@@ -295,12 +302,15 @@ func (s *Server) alasSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "ALAS unavailable")
 		return
 	}
-	names, _ := v.activeClient().Discover(r.Context())
+	names, discoveryErr := v.activeClient().Discover(r.Context())
 	// Only the overview can choose a displayed instance when the default is absent.
 	if !r.URL.Query().Has("config") && len(names) > 0 && !slices.Contains(names, n) {
 		n = names[0]
 	}
 	status := v.alasStatus(r.Context(), n)
+	if v.enabled && !v.keyFailed {
+		status["connection_state"] = connectionState(v.client, discoveryErr)
+	}
 	status["configs"] = names
 	status["remote_configs"] = names
 	all, e := s.assignments(nil, "")

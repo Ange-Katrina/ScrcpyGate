@@ -132,7 +132,7 @@ func (s *session) page(ctx context.Context, task string, admin bool) (Page, erro
 			return p, nil
 		case f, ok := <-s.frames:
 			if !ok {
-				return p, errProtocol
+				return p, s.readErr
 			}
 			if e := s.accept(ctx, f, ""); e != nil {
 				return p, e

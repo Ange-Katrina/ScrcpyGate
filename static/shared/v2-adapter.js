@@ -1516,7 +1516,7 @@
         return { id: d.device_id, deviceId: d.device_id, name: d.name, ...deviceConnection(current) };
       });
       var remoteConfigs = status.remote_configs || [];
-      var connection = Array.isArray(status.remote_configs) ? 'connected' : alasConnState(status.status);
+      var connection = status.connection_state || (Array.isArray(status.remote_configs) ? 'connected' : alasConnState(status.status));
       // 逐配置状态:每行显示各自状态,而不是共享同一个总体状态。
       var statusByConfig = Object.create(null);
       (status.config_statuses || []).forEach(function (s) {
