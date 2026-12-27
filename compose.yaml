@@ -2,8 +2,7 @@ name: scrcpygate
 
 services:
   scrcpygate:
-    image: ${SCRCPYGATE_IMAGE:-}
-    build: .
+    image: ${SCRCPYGATE_IMAGE:-ghcr.io/neanc/scrcpygate:latest}
     restart: unless-stopped
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]

@@ -5,6 +5,12 @@ services:
     extends:
       file: compose.yaml
       service: scrcpygate
+    # Refresh the matching ALAS companion before the gateway becomes healthy.
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        unzip -oq /app/build/alas-runtime.zip 'overlay/*' -d /app/link
+        exec /app/bin/scrcpygate serve
     environment:
       SCRCPYGATE_BUNDLE_CONFIG: /app/link/config.json
     volumes:
@@ -22,11 +28,10 @@ services:
     environment:
       TZ: Asia/Shanghai
       SCRCPYGATE_ALAS_CONFIG: /link/config.json
-      PYTHONPATH: /opt/scrcpygate
+      PYTHONPATH: /link/overlay
     volumes:
       - alas:/AzurLaneAutoScript
       - link:/link:ro
-      - ./server/internal/alas/bundle/overlay:/opt/scrcpygate:ro
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |

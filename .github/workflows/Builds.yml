@@ -165,10 +165,14 @@ jobs:
           export SCRCPYGATE_IMAGE=scrcpygate-ci:${{ matrix.arch }}
           export WEB_SCRCPY_PORT=15000
           compose() {
-            docker compose -p sg-go-ci "$@"
+            docker compose -p sg-go-ci -f compose.full.yaml "$@"
           }
           trap 'compose down --volumes' EXIT
-          compose up --no-build --pull never -d --wait --wait-timeout 120
+          # Validate the bundled gateway without starting a privileged emulator on the runner.
+          compose up --no-build --pull never -d --wait --wait-timeout 120 --no-deps scrcpygate
+          compose exec -T scrcpygate test -s /app/link/config.json
+          compose exec -T scrcpygate test -s /app/link/overlay/sitecustomize.py
+          compose exec -T scrcpygate test -s /app/link/overlay/scrcpygate_runtime.py
           PREVIEW_TEST_PASSWORD=$(compose exec -T scrcpygate cat /app/data/initial_admin_password.txt)
           export PREVIEW_TEST_PASSWORD
           python3 -m tools.smoke_go --container-port 15000

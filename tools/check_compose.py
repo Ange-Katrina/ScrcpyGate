@@ -33,11 +33,18 @@ class ComposeTests(unittest.TestCase):
         self.assertEqual(set(base["services"]), {"scrcpygate"})
         gateway = base["services"]["scrcpygate"]
         self.assertNotIn("SCRCPYGATE_BUNDLE_CONFIG", gateway["environment"])
-        self.assertIn("build", gateway)
+        self.assertEqual(gateway["image"], "ghcr.io/neanc/scrcpygate:latest")
+        self.assertNotIn("build", gateway)
         port, = gateway["ports"]
         self.assertEqual((port["host_ip"], port["published"], port["target"]), ("127.0.0.1", "5000", 5000))
         self.assertFalse(gateway.get("privileged"))
         self.assertEqual(gateway["cap_drop"], ["ALL"])
+
+    def test_use_loaded_image(self):
+        """Both entry points can consume a locally imported gateway without a build context."""
+        for name in ("compose.yaml", "compose.full.yaml"):
+            model = self.render(name, SCRCPYGATE_IMAGE="scrcpygate-ci:amd64")
+            self.assertEqual(model["services"]["scrcpygate"]["image"], "scrcpygate-ci:amd64")
 
     def test_full(self):
         """The gateway owns the shared configuration and only ReDroid needs privilege."""
@@ -46,7 +53,11 @@ class ComposeTests(unittest.TestCase):
         services = model["services"]
         self.assertEqual(set(services), {"scrcpygate", "redroid", "alas"})
         gateway, alas, redroid = (services[key] for key in ("scrcpygate", "alas", "redroid"))
+        self.assertEqual(gateway["image"], "ghcr.io/neanc/scrcpygate:latest")
+        self.assertNotIn("build", gateway)
         self.assertEqual(gateway["ports"][0]["published"], "15400")
+        self.assertEqual(alas["environment"]["PYTHONPATH"], "/link/overlay")
+        self.assertFalse(any(v["type"] == "bind" for svc in services.values() for v in svc["volumes"]))
         self.assertEqual(gateway["environment"]["PUBLIC_BASE_URL"], url)
         self.assertEqual(gateway["environment"]["SCRCPYGATE_BUNDLE_CONFIG"], "/app/link/config.json")
         self.assertTrue(redroid["privileged"])
