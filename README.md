@@ -120,7 +120,3 @@ bitrate on the next stream. Go raw streams and Python WebRTC keep keyframe reque
 Search [Issues](https://github.com/Ange-Katrina/ScrcpyGate/issues) or open a report with steps to reproduce the problem. Remove device addresses, account details and secrets first. Report vulnerabilities privately through the [security policy](SECURITY.md).
 
 Built with [scrcpy](https://github.com/Genymobile/scrcpy), [FastAPI](https://github.com/fastapi/fastapi) and [Lucide](https://lucide.dev/). ScrcpyGate is licensed under [Apache 2.0](LICENSE). See [third-party notices](THIRD_PARTY.md) for bundled components.
-
-## Contributors
-
-- [NEANC](https://github.com/Ange-Katrina/ScrcpyGate/pulls?q=is%3Apr+state%3Aopen+author%3ANEANC) — Go backend migration ([PR #44](https://github.com/Ange-Katrina/ScrcpyGate/pull/44)).
