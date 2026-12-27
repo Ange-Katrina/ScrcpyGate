@@ -210,7 +210,7 @@ func (s *Server) deniedAccess(r *http.Request, ip string, status int, decision s
 func accessWhere(q url.Values, start, end int64) (string, []any) {
 	where := " WHERE ts BETWEEN ? AND ?"
 	args := []any{start, end}
-	for _, key := range strings.Fields("source_ip country identity status decision kind account request_id") {
+	for _, key := range strings.Fields("source_ip identity status decision kind account request_id") {
 		if v := q.Get(key); v != "" {
 			where += " AND " + key + "=?"
 			args = append(args, v)

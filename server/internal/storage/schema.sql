@@ -1,4 +1,4 @@
--- ScrcpyGate schema v3, exported from a fresh 2f9cbad database without account data.
+-- ScrcpyGate schema v4.
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS codec_cache (
     id TEXT PRIMARY KEY,
@@ -36,17 +36,6 @@ CREATE TABLE IF NOT EXISTS alas_instance_guards (
             updated_at INTEGER NOT NULL,
             FOREIGN KEY(owner) REFERENCES users(username) ON DELETE CASCADE
         );
-CREATE TABLE IF NOT EXISTS login_challenges (
-            challenge_id TEXT PRIMARY KEY,
-            salt TEXT NOT NULL,
-            bits INTEGER NOT NULL,
-            max_number INTEGER NOT NULL,
-            expires REAL NOT NULL,
-            ip TEXT NOT NULL,
-            username TEXT NOT NULL,
-            used INTEGER NOT NULL DEFAULT 0 CHECK(used IN (0, 1)),
-            issued_at REAL NOT NULL
-        );
 CREATE TABLE IF NOT EXISTS login_guard_state (
             singleton TEXT PRIMARY KEY,
             failures_json TEXT NOT NULL,
@@ -79,8 +68,6 @@ CREATE TABLE IF NOT EXISTS access_records (
             ts INTEGER NOT NULL,
             source_ip TEXT NOT NULL DEFAULT '',
             ip_version INTEGER NOT NULL DEFAULT 4,
-            country TEXT NOT NULL DEFAULT '',
-            geo_db_epoch INTEGER,
             identity TEXT NOT NULL DEFAULT 'anonymous',
             account TEXT NOT NULL DEFAULT '',
             method TEXT NOT NULL DEFAULT '',
@@ -208,13 +195,11 @@ CREATE INDEX IF NOT EXISTS idx_users_enabled ON users(enabled);
 CREATE INDEX IF NOT EXISTS idx_users_expires_at ON users(expires_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_username ON sessions(username);
 CREATE INDEX IF NOT EXISTS idx_user_devices_device ON user_devices(device_id);
-CREATE INDEX IF NOT EXISTS idx_login_challenges_expires ON login_challenges(expires);
 CREATE INDEX IF NOT EXISTS idx_user_notifications_inbox ON user_notifications(username, id DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_user_notifications_dedupe ON user_notifications(username, dedupe_key) WHERE dedupe_key != '';
 CREATE INDEX IF NOT EXISTS idx_access_records_ts_id ON access_records(ts DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_access_records_ip_ts ON access_records(source_ip, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_access_records_status ON access_records(status, ts DESC);
-CREATE INDEX IF NOT EXISTS idx_access_records_country ON access_records(country, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_ip_bans_expires ON ip_bans(expires_ts) WHERE expires_ts IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_ip_ban_events_ip ON ip_ban_events(ip, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_ip_ban_events_ts ON ip_ban_events(ts DESC);
@@ -232,9 +217,6 @@ INSERT OR IGNORE INTO settings(key,value) VALUES('max_session_minutes','0');
 INSERT OR IGNORE INTO settings(key,value) VALUES('max_size','1280');
 INSERT OR IGNORE INTO settings(key,value) VALUES('scrcpy_enabled_stream_modes','raw');
 INSERT OR IGNORE INTO settings(key,value) VALUES('scrcpy_stream_mode','raw');
-INSERT OR IGNORE INTO settings(key,value) VALUES('ui_language','');
-INSERT OR IGNORE INTO settings(key,value) VALUES('ui_system_name','ScrcpyGate');
-INSERT OR IGNORE INTO settings(key,value) VALUES('ui_theme_mode','system');
 INSERT OR IGNORE INTO settings(key,value) VALUES('video_bandwidth_preset','');
 INSERT OR IGNORE INTO settings(key,value) VALUES('video_bandwidth_profile','');
 INSERT OR IGNORE INTO settings(key,value) VALUES('video_bit_rate','3000000');
@@ -272,4 +254,4 @@ INSERT OR IGNORE INTO settings(key,value) VALUES('viewer_warning_seconds','60');
 INSERT OR IGNORE INTO settings(key,value) VALUES('workbench_alas_visible','true');
 INSERT OR IGNORE INTO audit_integrity_state(singleton,updated_at)
     SELECT 1,unixepoch() WHERE NOT EXISTS (SELECT 1 FROM audit_log);
-PRAGMA user_version=3;
+PRAGMA user_version=4;

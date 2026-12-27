@@ -14,7 +14,7 @@ import (
 )
 
 type Event struct {
-	Kind, Decision, Country                                                 string
+	Kind, Decision                                                          string
 	flush                                                                   chan struct{}
 	User, Role, Action, Target, Reason, IP, Agent, Method, Route, RequestID string
 	Status                                                                  int
@@ -96,7 +96,7 @@ func (l *Log) append(e Event) error {
 		if strings.Contains(e.IP, ":") {
 			version = 6
 		}
-		if _, err = tx.Exec(`INSERT INTO access_records(ts,source_ip,ip_version,identity,account,method,route_template,status,duration_ms,request_id,user_agent,decision,kind,country,path_sample) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, now, e.IP, version, identity, e.User, e.Method, e.Route, e.Status, e.Duration, e.RequestID, e.Agent, e.Decision, e.Kind, e.Country, e.Route); err != nil {
+		if _, err = tx.Exec(`INSERT INTO access_records(ts,source_ip,ip_version,identity,account,method,route_template,status,duration_ms,request_id,user_agent,decision,kind,path_sample) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, now, e.IP, version, identity, e.User, e.Method, e.Route, e.Status, e.Duration, e.RequestID, e.Agent, e.Decision, e.Kind, e.Route); err != nil {
 			return err
 		}
 	}

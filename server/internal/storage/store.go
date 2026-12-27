@@ -1,4 +1,4 @@
-// Package storage owns the generation-three SQLite database and credential formats.
+// Package storage owns the SQLite database and credential formats.
 package storage
 
 import (
@@ -26,18 +26,21 @@ import (
 //go:embed schema.sql
 var schema string
 
+//go:embed upgrade_v3.sql
+var upgradeV3 string
+
 type Store struct {
 	*sql.DB
 	Dir        string
 	deviceSalt string
 }
 
-// openSQLite shares the file permissions and per-connection pragmas between both databases.
-func openSQLite(dir, name string) (*sql.DB, error) {
+// Open uses a single WAL database for settings, sessions, audit and the codec cache.
+func Open(dir string) (*Store, error) {
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return nil, e
 	}
-	path, e := filepath.Abs(filepath.Join(dir, name))
+	path, e := filepath.Abs(filepath.Join(dir, "webscrcpy.db"))
 	if e != nil {
 		return nil, e
 	}
@@ -56,15 +59,6 @@ func openSQLite(dir, name string) (*sql.DB, error) {
 		return nil, e
 	}
 	db.SetMaxOpenConns(8)
-	return db, nil
-}
-
-// Open uses SQLite writer serialization, a busy timeout on each connection and WAL readers.
-func Open(dir string) (*Store, error) {
-	db, e := openSQLite(dir, "webscrcpy.db")
-	if e != nil {
-		return nil, e
-	}
 	s := &Store{DB: db, Dir: dir}
 	if e = s.setup(); e != nil {
 		db.Close()
@@ -73,26 +67,33 @@ func Open(dir string) (*Store, error) {
 	return s, nil
 }
 
-// setup initializes an empty database or a copy of the supported Python schema atomically.
+// setup serializes schema upgrades with the same immediate transaction as initialization.
 func (s *Store) setup() error {
-	var version, count int
-	if e := s.QueryRow("PRAGMA user_version").Scan(&version); e != nil {
-		return e
-	}
-	if e := s.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table'").Scan(&count); e != nil {
-		return e
-	}
-	if (version != 0 || count > 0) && version != 3 {
-		return fmt.Errorf("unsupported schema %d, upgrade with ScrcpyGate 2f9cbad first", version)
-	}
-	if _, e := s.Exec("PRAGMA journal_mode=WAL"); e != nil {
-		return e
+	if _, err := s.Exec("PRAGMA journal_mode=WAL"); err != nil {
+		return err
 	}
 	tx, e := s.Begin()
 	if e != nil {
 		return e
 	}
 	defer tx.Rollback()
+	var version, count int
+	if e = tx.QueryRow("PRAGMA user_version").Scan(&version); e != nil {
+		return e
+	}
+	if version == 0 {
+		if e = tx.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table'").Scan(&count); e != nil {
+			return e
+		}
+	}
+	if (version != 0 || count > 0) && version != 3 && version != 4 {
+		return fmt.Errorf("unsupported database schema %d (expected 3 or 4)", version)
+	}
+	if version == 3 {
+		if _, e = tx.Exec(upgradeV3); e != nil {
+			return fmt.Errorf("upgrade database from version 3: %w", e)
+		}
+	}
 	if _, e = tx.Exec(schema); e != nil {
 		return e
 	}
