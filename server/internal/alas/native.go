@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"html"
 	"io"
 	"net/http"
 	"regexp"
@@ -24,7 +23,6 @@ var (
 	ErrInvalid  = errors.New("invalid ALAS selection")
 	ErrProtocol = errors.New("unexpected ALAS response")
 	taskStyle   = regexp.MustCompile(`--menu-([A-Za-z0-9_]+)--`)
-	logTags     = regexp.MustCompile(`</?[^>]+>`)
 )
 
 // A callback is valid only for one connection and one rendering of a button.
@@ -39,7 +37,7 @@ type widget struct {
 	Callback                                           string `json:"callback_id"`
 	SetScope                                           string `json:"set_scope"`
 	Eval                                               bool
-	Args                                               struct{ Key, Value, Text string }
+	Args                                               struct{ Key, Value string }
 	Buttons                                            []button
 	Contents                                           []widget
 	Data                                               struct{ Contents []widget }
@@ -59,11 +57,11 @@ type session struct {
 	names                                    []string
 	instances, menu, pins                    map[string]string
 	tasks                                    []Task
-	name, state, control, task, logs         string
+	name, state, control, task               string
 	selected, ready, challenged, initialized bool
 }
 
-// close also unblocks the reader when a request or a log subscriber goes away.
+// close also unblocks the reader when a request ends.
 func (s *session) close() { s.cancel(); s.conn.CloseNow() }
 
 // pump leaves the socket usable after a quiet period at the end of a task form.
@@ -190,17 +188,6 @@ func (s *session) accept(ctx context.Context, f frame, password string) error {
 				s.selected = true
 			} else if s.selected {
 				return ErrProtocol
-			}
-		}
-		if s.selected {
-			switch strings.TrimSpace(w.Code) {
-			case `$("#pywebio-scope-log>div").empty();`:
-				s.logs = ""
-			case `$("#pywebio-scope-log>div").append(text);`:
-				s.logs += html.UnescapeString(logTags.ReplaceAllString(w.Args.Text, ""))
-				if len(s.logs) > 256<<10 {
-					s.logs = s.logs[len(s.logs)-(256<<10):]
-				}
 			}
 		}
 	case "output":
@@ -355,24 +342,4 @@ func (c Client) Status(ctx context.Context, name string) (string, string, error)
 		}
 	}
 	return s.state, s.task, nil
-}
-
-// Logs streams plain text only. The caller checks the current grant before delivery.
-func (c Client) Logs(ctx context.Context, name string, emit func(string) error) error {
-	s, e := c.open(ctx, name)
-	if e != nil {
-		return e
-	}
-	defer s.close()
-	for {
-		if s.logs != "" {
-			if e = emit(s.logs); e != nil {
-				return e
-			}
-			s.logs = ""
-		}
-		if _, e = s.next(ctx, ""); e != nil {
-			return e
-		}
-	}
 }

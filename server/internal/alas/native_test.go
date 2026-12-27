@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 )
@@ -92,20 +91,10 @@ func TestLiveNative(t *testing.T) {
 	if peer.state == "running" {
 		t.Fatal("wrong process")
 	}
-	// A cold process reaches ADB after the first scheduler refresh.
-	second.logs = ""
-	for !strings.Contains(second.logs, "65532") {
-		if _, err := second.next(ctx, ""); err != nil {
-			t.Fatal("live logs", err)
-		}
-	}
 	if e = second.action(ctx, "stop", nil); e != nil || second.state == "running" {
 		t.Fatal("stop", e)
 	}
-	if !strings.Contains(second.logs, "65532") || strings.Contains(second.logs, "65533") || strings.Contains(second.logs, "<span") {
-		t.Fatal("expected only text logs for alpha", len(second.logs))
-	}
-	t.Log("password, catalog, readback, stale revision, reconnect, start, isolation, live logs, stop passed")
+	t.Log("password, catalog, readback, stale revision, reconnect, start, isolation, stop passed")
 }
 
 // TestPrivateFields keeps instance credentials and dangerous paths out of user forms.

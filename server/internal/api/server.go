@@ -146,7 +146,6 @@ func New(db *storage.Store, c *config.Config, events *audit.Log, root string) (*
 		r.Post("/api/admin/geo/preview", s.geoRequest)
 		r.Post("/api/admin/alas/auto-bind", s.alasMatches)
 		r.Get("/api/admin/alas/config-matches", s.alasMatches)
-		r.Get("/api/alas/logs", s.nativeView)
 		r.Get("/api/alas/config-fields", s.nativeView)
 		r.Put("/api/alas/config-fields", s.nativeView)
 		r.Get("/api/admin/video/runtime", s.runtimeEditor)

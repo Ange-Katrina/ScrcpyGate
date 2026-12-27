@@ -64,7 +64,6 @@ GET /api/alas/exit-guard
 PUT /api/alas/exit-guard
 PUT /api/alas/config-fields
 GET /api/alas/config-fields
-WS /api/alas/logs
 GET /api/admin/overview
 GET /api/admin/dashboard/snapshot
 GET /api/admin/overview/alas

@@ -57,7 +57,7 @@ func TestNativeMatchesAndFields(t *testing.T) {
 	if w := call(s, "GET", path+query+"&task=Alas", "", user, k); w.Code != 400 {
 		t.Fatal(w.Code, w.Body)
 	}
-	if w := call(s, "GET", "/api/alas/logs?device_id="+device+"&config=Loop", "", user, k); w.Code != 403 {
+	if w := call(s, "GET", path+"?device_id="+device+"&config=Loop", "", user, k); w.Code != 403 {
 		t.Fatal(w.Code)
 	}
 	if w := call(s, "PUT", path+query+"&task=Main", data, admin, key); w.Code != 409 {

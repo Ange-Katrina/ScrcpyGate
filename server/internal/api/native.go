@@ -1,18 +1,14 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/url"
-	"strings"
-	"time"
 
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/alas"
-	"github.com/coder/websocket"
 )
 
-// nativeView scopes both task fields and log subscriptions to one current grant.
+// nativeView scopes task fields and edits to one current grant.
 func (s *Server) nativeView(w http.ResponseWriter, r *http.Request) {
 	q, e := url.ParseQuery(r.URL.RawQuery)
 	u := current(r)
@@ -49,10 +45,6 @@ func (s *Server) nativeView(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok || !u.Active() || r.Method == "PUT" && !a.Edit || !allowed() {
 		fail(w, 403, "configuration denied")
-		return
-	}
-	if strings.HasSuffix(r.URL.Path, "/logs") {
-		s.alasLogs(w, r, v.client, id, a.Name, allowed)
 		return
 	}
 	var page alas.Page
@@ -92,57 +84,5 @@ func (s *Server) nativeView(w http.ResponseWriter, r *http.Request) {
 			alas.Page
 			CanEdit bool `json:"can_edit"`
 		}{page, a.Edit})
-	}
-}
-
-// alasLogs terminates both sockets on disconnect or revocation. Browser input cannot reach ALAS.
-func (s *Server) alasLogs(w http.ResponseWriter, r *http.Request, c alas.Client, id, name string, allowed func() bool) {
-	conn, err := acceptSocket(w, r)
-	if err != nil {
-		return
-	}
-	defer conn.CloseNow()
-	u := current(r)
-	p := &page{user: u.Name, hash: u.Hash, ip: u.ip, device: id, logStream: true, revoked: make(chan struct{})}
-	if !s.live.register(p) {
-		return
-	}
-	defer s.live.unregister(p)
-	ctx, cancel := context.WithCancelCause(conn.CloseRead(r.Context()))
-	defer cancel(nil)
-	go func() {
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-p.revoked:
-				cancel(alas.ErrDenied)
-				return
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if !allowed() {
-					cancel(alas.ErrDenied)
-					return
-				}
-			}
-		}
-	}()
-	err = c.Logs(ctx, name, func(text string) error {
-		if !allowed() {
-			return alas.ErrDenied
-		}
-		deadline, done := context.WithTimeout(ctx, 3*time.Second)
-		defer done()
-		if u.Role != "admin" {
-			text = logSensitive.ReplaceAllString(text, "[redacted]")
-		}
-		return conn.Write(deadline, websocket.MessageText, []byte(text))
-	})
-	if errors.Is(err, alas.ErrDenied) || errors.Is(context.Cause(ctx), alas.ErrDenied) {
-		_ = conn.Close(websocket.StatusPolicyViolation, "ALAS access changed")
-	} else if errors.Is(err, alas.ErrPassword) {
-		// A new connection would immediately retry the same rejected WebUI credential.
-		_ = conn.Close(4502, "ALAS unavailable")
 	}
 }

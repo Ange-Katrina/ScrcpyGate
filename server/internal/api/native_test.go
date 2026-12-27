@@ -130,8 +130,8 @@ func serveALAS(t *testing.T, peer testALAS) *httptest.Server {
 	}))
 }
 
-// TestALASLoginFailure distinguishes a rejected upstream credential from a revoked user or a network outage.
-func TestALASLoginFailure(t *testing.T) {
+// TestNativeFieldsLoginFailure keeps the password error on the editor, independent of streaming.
+func TestNativeFieldsLoginFailure(t *testing.T) {
 	s, db := fixture(t)
 	admin, _ := adminSession(t, s)
 	up := serveALAS(t, testALAS{names: []string{"password"}, password: "changed"})
@@ -139,73 +139,11 @@ func TestALASLoginFailure(t *testing.T) {
 	if err := db.Save(map[string]string{"alas_enabled": "true", "alas_base_url": up.URL}); err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(s)
-	defer server.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	opts := &websocket.DialOptions{HTTPHeader: http.Header{"Cookie": {"wsid=" + admin}, "Origin": {server.URL}}}
-	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/api/alas/logs?config=password", opts)
-	if err != nil {
-		t.Fatal(err)
+	if w := call(s, "GET", "/api/alas/config-fields?config=password", "", admin, ""); w.Code != 502 || !strings.Contains(w.Body.String(), "password_required") {
+		t.Fatal(w.Code, w.Body)
 	}
-	defer c.CloseNow()
-	_, _, err = c.Read(ctx)
-	if websocket.CloseStatus(err) != 4502 {
-		t.Fatal("expected a non-retryable ALAS login failure", err)
-	}
-}
-
-// TestLogRevocation checks live delivery, IP revocation, and removal of a device binding.
-func TestLogRevocation(t *testing.T) {
-	s, db := fixture(t)
-	admin, csrf := adminSession(t, s)
-	user, _ := addViewer(t, s)
-	up := serveALAS(t, testALAS{names: []string{"Demo", "Other"}})
-	defer up.Close()
-	if e := db.Save(map[string]string{"alas_enabled": "true", "alas_base_url": up.URL}); e != nil {
-		t.Fatal(e)
-	}
-	if _, e := db.Exec("INSERT INTO devices(id,name,address,created_at) VALUES ('desk','Desk tablet','10.0.0.9:5555','')"); e != nil {
-		t.Fatal(e)
-	}
-	const binding = `{"username":"viewer","config_name":"Demo","device_id":"desk","grant_view":true`
-	grant := func(fields string) {
-		t.Helper()
-		w := call(s, "PUT", "/api/admin/alas/permissions", binding+fields+"}", admin, csrf)
-		if w.Code != 200 {
-			t.Fatal(w.Code, w.Body)
-		}
-	}
-	grant("")
-	server := httptest.NewServer(s)
-	defer server.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 7*time.Second)
-	defer cancel()
-	path := "/api/alas/logs?config=Demo&device_id=" + db.PublicID("desk")
-	opts := &websocket.DialOptions{HTTPHeader: http.Header{"Cookie": {"wsid=" + user}, "Origin": {server.URL}}}
-	for _, byIP := range []bool{true, false} {
-		c, _, e := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+path, opts)
-		if e != nil {
-			t.Fatal(e)
-		}
-		defer c.CloseNow()
-		kind, msg, e := c.Read(ctx)
-		if e != nil || kind != websocket.MessageText || string(msg) != "Demo only" {
-			t.Fatal(kind, string(msg), e)
-		}
-		if byIP {
-			if s.live.revokeIP("127.0.0.1") != 1 {
-				t.Fatal("log subscription missed the IP ban")
-			}
-		} else {
-			grant(`,"enabled":false`)
-		}
-		if _, _, e = c.Read(ctx); websocket.CloseStatus(e) != websocket.StatusPolicyViolation {
-			t.Fatal("revocation", e)
-		}
-	}
-	if w := call(s, "GET", path, "", user, ""); w.Code != 403 {
-		t.Fatal("access after unbind", w.Code)
+	if w := call(s, "GET", "/api/alas/logs?config=password", "", admin, ""); w.Code != 404 {
+		t.Fatal("retired log endpoint", w.Code)
 	}
 }
 

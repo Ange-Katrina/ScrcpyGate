@@ -101,7 +101,7 @@ func (s *Server) refreshMedia(user string) {
 	devices := map[string]bool{}
 	for p, active := range h.pages {
 		if active && p.user == user && p.device != "" {
-			if p.logStream {
+			if p.webUI {
 				h.pages[p] = false
 				close(p.revoked)
 			} else {
