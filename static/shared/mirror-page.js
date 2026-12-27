@@ -5667,6 +5667,7 @@ document.addEventListener('DOMContentLoaded',function(){
           apConfigChip.textContent=tr(apStateText(s.state));
           apConfigChip.className='ap-config-state '+alasStateClass(s.state);
         }
+        document.getElementById('ap-webui').hidden = !mirrorIsAdmin() || !workbenchAlasEnabled;
         apOpenLink.disabled = !cfg || !apDevice();
         apOpenLink.classList.toggle('disabled', apOpenLink.disabled);
         apSyncBottomToggle();

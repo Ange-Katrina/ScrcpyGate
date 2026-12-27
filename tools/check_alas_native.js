@@ -55,3 +55,12 @@ test('a delayed close event cannot tear down a reopened ALAS instance', () => {
   dialog.close();
   assert.equal(closed, 1);
 });
+
+// The isolated, full WebUI is a separate administrator action on both pages.
+test('only administrators get a link to the native ALAS WebUI', () => {
+  for (const page of ['alas', 'mirror']) {
+    const html = read('static/pages/'+page+'.html');
+    assert.match(html, /href="\/api\/admin\/alas\/webui\/" target="_blank" rel="noopener noreferrer" hidden/);
+  }
+  assert.match(read('static/shared/mirror-page.js'), /'ap-webui'\).hidden\s*=\s*!mirrorIsAdmin\(\)/);
+});

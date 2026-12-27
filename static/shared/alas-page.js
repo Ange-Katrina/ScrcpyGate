@@ -323,6 +323,7 @@
         /* 状态条 */
         var dot = $('alasStatusDot');
         dot.className = 'alas-status-dot ' + (c.cls === 'online' ? 'ok' : (c.cls === 'alas-none' ? '' : 'bad'));
+         $('alasWebUI').hidden = !serviceEnabled;
          $('alasStatusWebUI').textContent = dataState === 'error' ? statusText('unreachable', '不可用', 'Unavailable') : (dataState === 'loading' ? tr('加载中…') : c.text);
          $('alasStatusService').textContent = dataState === 'ready' ? (serviceKnown ? (serviceEnabled ? tr('已启用') : statusText('disabled')) : statusText('unknown')) : tr('未加载');
         $('alasStatusConfigs').textContent = CONFIGS.length + ' 个配置';

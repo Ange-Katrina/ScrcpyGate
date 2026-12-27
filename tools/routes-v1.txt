@@ -128,6 +128,8 @@ POST /api/admin/alas/toggle
 POST /api/admin/alas/auto-bind
 GET /api/admin/alas/config-matches
 GET /api/admin/alas/configs
+GET /api/admin/alas/webui/
+WS /api/admin/alas/webui/socket
 GET /api/admin/alas/permissions
 PUT /api/admin/alas/permissions
 GET /api/admin/settings

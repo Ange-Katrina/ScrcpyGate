@@ -54,6 +54,7 @@
     "未设置": 'Not set',
     "设备与配置": "Devices and configurations",
     "设备权限": "Device access",
+    "原生 WebUI": "Native WebUI",
     "ALAS 配置": "ALAS configs",
     "未授权设备": "No authorized devices",
     "未关联配置": "No linked configurations",

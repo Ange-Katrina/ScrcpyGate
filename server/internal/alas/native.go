@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -222,18 +221,12 @@ func (c Client) open(ctx context.Context, name string) (*session, error) {
 	if c.Base == "" || Name(name) != name {
 		return nil, ErrInvalid
 	}
-	tr, err := c.Transport(ctx)
-	if err != nil {
-		return nil, err
-	}
-	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	limit, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	conn, _, err := websocket.Dial(limit, "ws"+c.Base[4:]+"/?app=index&session=NEW", &websocket.DialOptions{HTTPClient: client, HTTPHeader: http.Header{"Origin": {c.Base}}})
+	conn, err := c.dial(limit, "index")
 	if err != nil {
 		return nil, err
 	}
-	conn.SetReadLimit(8 << 20)
 	life, stop := context.WithCancel(ctx)
 	s := &session{conn: conn, cancel: stop, frames: make(chan frame, 32), instances: map[string]string{}, menu: map[string]string{}, pins: map[string]string{}}
 	go s.pump(life)
