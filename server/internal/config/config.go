@@ -97,7 +97,7 @@ func (c *Config) Apply(raw []byte) error {
 	return nil
 }
 
-// environment preserves explicit Compose overrides including a reset to the inherited value.
+// environment returns a deployment value with surrounding whitespace removed.
 func environment(key string) string {
 	return strings.TrimSpace(os.Getenv(key))
 }

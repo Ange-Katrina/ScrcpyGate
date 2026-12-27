@@ -117,7 +117,7 @@ a uniquely bound, probe-capable controller's feedback takes precedence over
 spectators' network reports. All viewers still count toward the budget and
 server queue/drop checks. See [configuration and rollback](docs/deployment/configuration.md#automatic-bitrate-feedback).
 Select a fixed network preset or follow the quality target to disable automatic
-bitrate on the next stream. Go raw streams and Python WebRTC keep keyframe requests enabled.
+bitrate on the next stream. Go raw streams and Go WebRTC keep keyframe requests enabled.
 
 ## Docs
 
