@@ -141,5 +141,8 @@ func (s *Server) alasLogs(w http.ResponseWriter, r *http.Request, c alas.Client,
 	})
 	if errors.Is(err, alas.ErrDenied) || errors.Is(context.Cause(ctx), alas.ErrDenied) {
 		_ = conn.Close(websocket.StatusPolicyViolation, "ALAS access changed")
+	} else if errors.Is(err, alas.ErrPassword) {
+		// A new connection would immediately retry the same rejected WebUI credential.
+		_ = conn.Close(4502, "ALAS unavailable")
 	}
 }

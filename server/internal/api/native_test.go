@@ -130,6 +130,31 @@ func serveALAS(t *testing.T, peer testALAS) *httptest.Server {
 	}))
 }
 
+// TestALASLoginFailure distinguishes a rejected upstream credential from a revoked user or a network outage.
+func TestALASLoginFailure(t *testing.T) {
+	s, db := fixture(t)
+	admin, _ := adminSession(t, s)
+	up := serveALAS(t, testALAS{names: []string{"password"}, password: "changed"})
+	defer up.Close()
+	if err := db.Save(map[string]string{"alas_enabled": "true", "alas_base_url": up.URL}); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(s)
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	opts := &websocket.DialOptions{HTTPHeader: http.Header{"Cookie": {"wsid=" + admin}, "Origin": {server.URL}}}
+	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/api/alas/logs?config=password", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	_, _, err = c.Read(ctx)
+	if websocket.CloseStatus(err) != 4502 {
+		t.Fatal("expected a non-retryable ALAS login failure", err)
+	}
+}
+
 // TestLogRevocation checks live delivery, IP revocation, and removal of a device binding.
 func TestLogRevocation(t *testing.T) {
 	s, db := fixture(t)

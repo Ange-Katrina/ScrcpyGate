@@ -1040,6 +1040,8 @@
     "ALAS 协议异常": "Unexpected ALAS protocol response",
     "配置与日志": "Settings and logs",
     "实时日志": "Live logs",
+    "ALAS 连接失败，请联系管理员": "Cannot connect to ALAS. Contact your administrator.",
+    "日志已暂停，修正 ALAS 连接后请刷新": "Logs paused. Refresh after the ALAS connection is fixed.",
     "日志连接已断开，正在重连…": "Log stream disconnected. Reconnecting…",
     "选择任务": "Choose a task",
     "只读": "Read only",

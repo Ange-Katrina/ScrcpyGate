@@ -55,3 +55,20 @@ test('a delayed close event cannot tear down a reopened ALAS instance', () => {
   dialog.close();
   assert.equal(closed, 1);
 });
+
+// An upstream login failure needs an administrator, while a network outage should retry.
+test('ALAS retries transport failures but pauses logs on rejected WebUI credentials', () => {
+  const src = read('static/shared/alas-native.js');
+  const view = {query:{config:'password'}, stream:{}, delay:1500};
+  let retries = 0;
+  const ctx = {current:view, URL, URLSearchParams, location:new URL('https://gateway.test/alas'),
+    WebSocket:class {}, tr:text => text, setTimeout() { retries++; }};
+  vm.runInNewContext(src.slice(src.indexOf('function follow('), src.indexOf('function fieldRow(')), ctx);
+  ctx.follow(view);
+  view.socket.onclose({code:4502});
+  assert.equal(retries, 0);
+  assert.equal(view.socket, null);
+  ctx.follow(view);
+  view.socket.onclose({code:1006});
+  assert.equal(retries, 1);
+});
