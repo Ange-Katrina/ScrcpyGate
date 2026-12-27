@@ -8,9 +8,46 @@
     promise: null
   };
 
-  function unwrap(payload) {
-    if (!payload || typeof payload !== 'object') return null;
-    return payload.user || (payload.data && payload.data.user) || payload.data || payload;
+  // 会话与管理页统一使用浏览器本地时间。
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function timestampDate(value) {
+    if (value === null || value === undefined || value === '') return null;
+    var raw = String(value).trim();
+    if (/^[+-]?\d+(?:\.\d+)?$/.test(raw)) {
+      var numeric = Number(raw);
+      if (!isFinite(numeric)) return null;
+      // API timestamps are normally epoch seconds; accept epoch milliseconds
+      // as well so mixed proxy/database payloads never render year 58600.
+      return new Date(Math.abs(numeric) >= 1000000000000 ? numeric : numeric * 1000);
+    }
+    var date = new Date(raw.replace(' ', 'T'));
+    return isNaN(date.getTime()) ? null : date;
+  }
+  function fmtTs(ts) {
+    if (ts === null || ts === undefined || ts === '') return '—';
+    var d = timestampDate(ts);
+    if (!d) return String(ts);
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+  }
+  function dateStr(ts) {
+    if (ts === null || ts === undefined || ts === '') return '';
+    var d = timestampDate(ts);
+    if (!d) return '';
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  }
+
+  // /api/me 返回的用户字段沿用服务端命名，补齐界面所需的角色与时间。
+  function sessionUser(user) {
+    const isAdmin = user.is_admin === true || user.role === 'admin';
+    return {
+      ...user,
+      isAdmin,
+      roleKey: isAdmin ? 'admin' : 'user',
+      roleLabel: isAdmin ? '管理员' : '普通用户',
+      displayName: user.username,
+      expiresAt: dateStr(user.expires_at),
+      lastLoginAt: user.last_login_at ? fmtTs(user.last_login_at) : null
+    };
   }
 
   function value(user, keys, fallback) {
@@ -95,7 +132,7 @@
     options = options || {};
     if (state.promise && !options.force) return state.promise;
     function readSession(retries) {
-      return window.ScrcpyGateApi.get('session.current', { timeout: options.timeout }).catch(function (error) {
+      return window.ScrcpyGateApi.configured('session.current', { timeout: options.timeout }).catch(function (error) {
         var status = error && error.detail && error.detail.status;
         var transient = error && (error.code === 'NETWORK_ERROR' || error.code === 'TIMEOUT' || status >= 500);
         if (!transient || !retries) throw error;
@@ -105,7 +142,7 @@
       });
     }
     state.promise = readSession(2).then(function (payload) {
-      state.user = unwrap(payload);
+      state.user = sessionUser(payload.user);
       state.loaded = true;
       state.error = null;
       render(state.user);
@@ -128,7 +165,23 @@
     return load(options);
   }
 
+  document.addEventListener('click', function (event) {
+    // 退出登录只认账户菜单里的危险项：这里曾经是全局的 `.menu-item.danger`，
+    // 于是任何页面只要用这个类做「删除/停用」这类危险动作，点一下就把自己登出了。
+    // 账户菜单都是 `.menu-panel`（8 个后台页），/mirror 用 `.logout`/`data-logout`。
+    var target = event.target && event.target.closest ? event.target.closest('.menu-item.logout, .menu-panel .menu-item.danger, [data-logout], #up-logout') : null;
+    if (!target) return;
+    event.preventDefault();
+    event.stopPropagation();
+    window.ScrcpyGateApi.configured('auth.logout', { body: {} }).then(function () {
+      try { window.location.href = '/login'; } catch (e) {}
+    }).catch(function () {
+      try { document.dispatchEvent(new CustomEvent('scrcpygate:logout-failed')); } catch (e) {}
+    });
+  }, true);
+
   window.ScrcpyGateSession = {
+    pad2, timestampDate, fmtTs, dateStr,
     state: state,
     load: load,
     start: start,

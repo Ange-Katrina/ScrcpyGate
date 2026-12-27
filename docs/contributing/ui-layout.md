@@ -16,14 +16,14 @@ These rules cover all pages in `static/pages/`. They apply the hierarchy and int
 | --- | --- | --- | --- |
 | Login | Authenticate | None | Language, theme, and verification stay with the form |
 | Mirror | Prioritize the video viewport | Single/grid mode sits beside the workspace title | Sidebar navigation shows names only; quality, controls, recording, and account stay in their panels |
-| Dashboard | Scan devices and attention items | None | Device filters and alert views stay in their panels |
+| Dashboard | Scan devices and attention items | None | Device filters stay in the device panel |
 | Devices | Browse devices and details | None | Search and filters stay with the list |
 | Users | Browse and manage users | None | Filters stay inside the list; account policy is a separate disclosure |
 | Quality | Configure streaming and connections | Quality / transport / auto-stop / runtime settings | Transport links to global WebRTC settings. Runtime controls cover encoding, transport and ADB discovery |
 | Mirror administration | Configure by role | Admin/user | Button-level choices stay with their settings |
 | ALAS | Manage ownership and configuration | Users/configurations | Status is shared; list filters stay in the list |
 | Security | Manage access and login | Access records / IP bans / geo restrictions / login protection / login sessions | Session limits accompany the active session list |
-| Logs | Search and maintain logs | Audit / runtime logs / storage and maintenance | Logging, rotation and retention belong in maintenance |
+| Logs | Search and maintain logs | Audit / runtime logs / storage and maintenance | Logging and rotation belong in maintenance |
 | Site settings | Manage the public login page | None | Deployment diagnostics are read-only |
 | Notifications | Configure notifications | None | Delivery tests and history stay with channel settings |
 
@@ -62,9 +62,8 @@ Validation uses isolated synthetic APIs and frames with the real page/grid contr
 - Dashboard metric cards remain independent cards at desktop and narrow widths. The grid has no enclosing border or shared divider lines, so responsive reflow does not create a false table outline.
 - Device details keep ADB address and latest heartbeat in the facts area below the detail actions. The title and action groups wrap independently, preventing long metadata from colliding with controls.
 - The transport mode list uses an adaptive minimum column width, so protocol cards stay readable instead of being forced into a narrow column by the shared quality layout.
-- Geo restriction copy keeps the page-level guidance short. Detailed country-code semantics remain available from an accessible information button; errors, warnings, save results, and runtime status stay visible inline.
 - The admin language selector uses one outer capsule surface. The native select is transparent and borderless with a custom chevron, preserving keyboard and screen-reader behavior without a second square frame.
-- At medium device-detail widths, the device title and action group occupy separate rows; geo country fields and CIDR exceptions use the same compact desktop width and return to full width on phones.
+- At medium device-detail widths, the device title and action group occupy separate rows.
 
 ## Workbench video regression
 

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/mirror"
-	"github.com/Ange-Katrina/ScrcpyGate/server/internal/storage"
 	"maps"
 	"math"
 	"net/http"
@@ -75,7 +74,7 @@ func choices(raw string, available []string) []string {
 // loadQuality reads only video and viewer keys, never other server credentials.
 func (s *Server) loadQuality(user string) (qualitySettings, error) {
 	q := qualitySettings{settings: map[string]string{}, profiles: map[string]profile{}, labels: map[string]string{}, order: slices.Clone(builtin)}
-	rows, e := s.db.Query(`SELECT key,value FROM settings WHERE key GLOB 'video_*' OR key GLOB 'viewer_*' OR key IN ('max_size','max_fps','auto_stop_minutes','max_session_minutes','control_idle_minutes','disconnect_seconds','unwatched_seconds','scrcpy_stream_mode','scrcpy_enabled_stream_modes')`)
+	rows, e := s.db.Query(`SELECT key,value FROM settings WHERE key GLOB 'video_*' OR key GLOB 'viewer_*' OR key IN ('max_size','max_fps','max_session_minutes','control_idle_minutes','scrcpy_stream_mode','scrcpy_enabled_stream_modes')`)
 	if e != nil {
 		return q, e
 	}
@@ -268,7 +267,7 @@ func (s *Server) savePreference(user string, o mirror.Options) error {
 func (q qualitySettings) viewerPolicy() M {
 	out := M{}
 	for k, val := range q.settings {
-		if !strings.HasPrefix(k, "viewer_") && k != "auto_stop_minutes" && k != "max_session_minutes" && k != "control_idle_minutes" && k != "disconnect_seconds" && k != "unwatched_seconds" {
+		if !strings.HasPrefix(k, "viewer_") && k != "max_session_minutes" && k != "control_idle_minutes" {
 			continue
 		}
 		if n, e := strconv.Atoi(val); e == nil {
@@ -357,7 +356,6 @@ func (q qualitySettings) payload(admin bool) M {
 		out["bandwidth_profile"] = M{"id": id, "codec": "h264", "tier": q.tier, "legacy_key": q.tier}
 	}
 	if admin {
-		out["settings"] = q.settings
 		out["stored_profiles"] = q.profiles
 		out["custom_profiles"] = custom
 		out["presets"] = items
@@ -436,7 +434,7 @@ func videoUpdates(q qualitySettings, p M) (map[string]string, error) {
 			}
 			updates["video_bandwidth_profile"] = id
 		default:
-			if strings.HasPrefix(k, "viewer_") && q.settings[k] != "" || k == "max_session_minutes" || k == "auto_stop_minutes" || k == "control_idle_minutes" || k == "disconnect_seconds" || k == "unwatched_seconds" {
+			if strings.HasPrefix(k, "viewer_") && q.settings[k] != "" || k == "max_session_minutes" || k == "control_idle_minutes" {
 				if q.settings[k] == "true" || q.settings[k] == "false" {
 					if _, ok := v.(bool); !ok {
 						return nil, invalidVideo
@@ -501,21 +499,6 @@ func (s *Server) quality(w http.ResponseWriter, r *http.Request) {
 			fail(w, 503, "quality unavailable")
 			return
 		}
-	}
-	if admin && r.URL.Path == "/api/admin/video" {
-		// The legacy editor expects a settings snapshot. Keep protected values out of this response.
-		rows, err := storage.Rows(s.db, `SELECT key,value FROM settings WHERE key IN (
-			'auto_stop_time','alas_enabled','alas_base_url','alas_current_config','workbench_alas_visible',
-			'ui_system_name','ui_language','ui_theme_mode','expiry_reminder_days','log_retention_days',
-			'access_log_enabled','access_retention_days','_access_log_dropped_total','_access_log_last_drop_ts')`)
-		if err != nil {
-			fail(w, 503, "settings unavailable")
-			return
-		}
-		for _, row := range rows {
-			q.settings[row["key"].(string)] = row["value"].(string)
-		}
-		maps.Copy(q.settings, s.geoPolicy(nil))
 	}
 	reply(w, 200, q.payload(admin))
 }

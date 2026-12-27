@@ -27,7 +27,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -50,15 +49,7 @@ type Server struct {
 	alasStatusMu sync.Mutex
 	alasStatuses map[string]*alasStatusEntry
 	live         hub
-	records      recordBook
 	logs         logFiles
-	geoMu        sync.Mutex
-	geoCtx       context.Context
-	geoCancel    context.CancelFunc
-	geoRunning   atomic.Bool
-	geoBytes     atomic.Int64
-	geoSize      atomic.Int64
-	geoUpdated   atomic.Int64
 	rtcHub       rtc.Hub
 }
 type requestKey struct{}
@@ -81,14 +72,6 @@ func New(db *storage.Store, c *config.Config, events *audit.Log, root string) (*
 	if c.Bool("SESSION_COOKIE_SECURE", false) || strings.HasPrefix(c.String("PUBLIC_BASE_URL", ""), "https://") {
 		s.cookie = "__Host-wsid"
 	}
-	if e := s.repairWatches(); e != nil {
-		return nil, e
-	}
-	s.pruneWatches(time.Now())
-	if e := s.initRecords(); e != nil {
-		return nil, e
-	}
-	s.geoCtx, s.geoCancel = context.WithCancel(context.Background())
 	s.logs.server = s
 	s.live.init()
 	s.devices = device.New(db, c, root)
@@ -102,7 +85,6 @@ func New(db *storage.Store, c *config.Config, events *audit.Log, root string) (*
 		return "", ""
 	}
 	s.mirrors.OnStop = func(id string) {
-		s.records.streamStopped(id)
 		s.db.Exec("DELETE FROM control_locks WHERE device_id=?", id)
 	}
 	s.Use(s.boundary)
@@ -138,16 +120,6 @@ func New(db *storage.Store, c *config.Config, events *audit.Log, root string) (*
 		for _, op := range []string{"reset", "import", "maintenance", "restart"} {
 			r.Post("/api/admin/settings/"+op, s.siteSettings)
 		}
-		for _, op := range []string{"credentials", "schedule", "downloads"} {
-			r.Put("/api/admin/geo/"+op, s.geoManage)
-		}
-		r.Delete("/api/admin/geo/credentials", s.geoManage)
-		r.Post("/api/admin/geo/check", s.geoCheck)
-		r.Post("/api/admin/geo/upload", s.geoFiles)
-		r.Delete("/api/admin/geo/databases/{edition}", s.geoFiles)
-		r.Get("/api/admin/geo/status", s.geoRequest)
-		r.Get("/api/admin/geo/simulate", s.geoRequest)
-		r.Post("/api/admin/geo/preview", s.geoRequest)
 		r.Post("/api/admin/alas/auto-bind", s.alasMatches)
 		r.Get("/api/admin/alas/config-matches", s.alasMatches)
 		r.Get("/api/alas/config-fields", s.nativeView)
@@ -309,7 +281,7 @@ func (s *Server) source(r *http.Request) (netip.Addr, bool) {
 	return ip, true
 }
 
-// boundary applies the same host, origin, ban and geo checks to HTTP and WebSocket handshakes.
+// boundary applies the same host, origin and ban checks to HTTP and WebSocket handshakes.
 func (s *Server) boundary(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.live.begin() {
@@ -374,12 +346,6 @@ func (s *Server) boundary(next http.Handler) http.Handler {
 			fail(w, 403, "ip_banned")
 			return
 		}
-		status, country, decision := s.geoDecision(ip)
-		if status != 0 {
-			s.deniedAccess(r, ip.String(), status, map[bool]string{true: "db_unavailable", false: "deny_geo"}[status == 503])
-			fail(w, status, "geo_access_denied")
-			return
-		}
 		if strings.HasPrefix(r.URL.Path, "/static/") || strings.HasPrefix(r.URL.Path, "/shared/") || strings.HasPrefix(r.URL.Path, "/css/") || strings.HasPrefix(r.URL.Path, "/vendor/") {
 			next.ServeHTTP(w, r)
 			return
@@ -412,7 +378,7 @@ func (s *Server) boundary(next http.Handler) http.Handler {
 			if rw.Status() >= 400 && (u.action == "" || strings.HasPrefix(u.action, "/")) && auditHTTPFailure(r) {
 				u.action, u.reason, target = "http_operation", "http_"+strconv.Itoa(rw.Status()), route
 			}
-			s.events.Write(audit.Event{Target: target, Decision: decision, Country: country, Kind: accessKind(r.URL.Path, r), User: u.Name, Role: u.Role, Action: u.action, Reason: u.reason, IP: u.ip, Agent: clip(r.UserAgent(), 256), Route: route, Method: r.Method, Status: rw.Status(), Duration: time.Since(started).Milliseconds()})
+			s.events.Write(audit.Event{Target: target, Kind: accessKind(r.URL.Path, r), User: u.Name, Role: u.Role, Action: u.action, Reason: u.reason, IP: u.ip, Agent: clip(r.UserAgent(), 256), Route: route, Method: r.Method, Status: rw.Status(), Duration: time.Since(started).Milliseconds()})
 		}
 	})
 }

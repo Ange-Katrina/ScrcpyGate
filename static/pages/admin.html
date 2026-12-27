@@ -116,7 +116,7 @@
             <a class="stat-card" href="/logs" aria-label="待处理事项，跳转日志审计">
               <div class="stat-top"><span>待处理事项</span><span class="stat-icon orange"><i data-lucide="bell"></i></span></div>
               <div class="stat-main"><strong class="stat-value" id="dash-attention-value">—</strong><span class="stat-unit" id="dash-attention-unit">等待数据</span></div>
-              <p class="stat-note" id="dash-attention-note">告警接口返回后显示待处理事项</p>
+              <p class="stat-note" id="dash-attention-note">根据账户、设备和 ALAS 状态显示待处理事项</p>
             </a>
           </section>
 
@@ -178,17 +178,10 @@
                 <div class="panel-header">
                   <h2 class="panel-title" id="alerts-title">待处理事项<span class="panel-badge" id="dash-alert-badge">—</span></h2>
                 </div>
-                <div class="alert-seg" id="dash-alert-seg" role="tablist" aria-label="待处理事项视图切换">
-                  <button class="alert-seg-btn active" type="button" role="tab" id="dash-tab-attention" aria-selected="true" aria-controls="dash-attention-panel" data-alert-view="attention"><i data-lucide="circle-alert" aria-hidden="true"></i><span class="alert-seg-label">业务待处理</span><span class="alert-group-count" id="dash-attention-group-count">—</span></button>
-                  <button class="alert-seg-btn" type="button" role="tab" id="dash-tab-service" aria-selected="false" aria-controls="dash-alert-panel" data-alert-view="service" tabindex="-1"><i data-lucide="server-crash" aria-hidden="true"></i><span class="alert-seg-label">服务异常</span><span class="alert-group-count" id="dash-service-count">—</span></button>
-                </div>
-                <div class="alert-group" id="dash-attention-panel" role="tabpanel" aria-labelledby="dash-tab-attention">
+                <div class="alert-group" id="dash-attention-panel">
                   <ul class="alert-list" id="dash-attention-list" aria-label="业务待处理"><li class="table-empty"><i data-lucide="hourglass"></i><span>等待概览数据</span></li></ul>
                 </div>
-                <div class="alert-group" id="dash-alert-panel" role="tabpanel" aria-labelledby="dash-tab-service" hidden>
-                  <ul class="alert-list" id="dash-alert-list" aria-label="服务异常告警"><li class="table-empty"><i data-lucide="bell-off"></i><span>等待告警接口数据</span></li></ul>
-                </div>
-                <div class="panel-footer"><span id="dash-alert-count">等待数据</span><span class="panel-health" id="dash-logging-health" role="status" aria-live="off">日志队列等待数据</span><a class="text-link" href="/logs">查看全部异常</a></div>
+                <div class="panel-footer"><span class="panel-health" id="dash-logging-health" role="status" aria-live="off">日志队列等待数据</span></div>
               </section>
 
 
@@ -210,8 +203,8 @@
   <dialog class="dash-detail-mask" id="dash-detail-mask" closedby="any" aria-modal="true" aria-hidden="true" inert aria-labelledby="dash-detail-title" aria-describedby="dash-detail-description">
     <div class="dash-detail-card">
       <div class="dash-detail-head"><h2 id="dash-detail-title">事件详情</h2><button class="dash-detail-close" type="button" id="dash-detail-close" aria-label="关闭详情"><i data-lucide="x"></i></button></div>
-      <div class="dash-detail-body"><p class="sr-only" id="dash-detail-description">查看选中告警或活动的完整字段。</p><div class="dash-detail-grid" id="dash-detail-grid"></div></div>
-      <div class="dash-detail-foot"><a class="dash-log-btn" id="dash-detail-log" href="/logs" hidden><i data-lucide="scroll-text"></i><span>查看日志</span></a><button class="dash-resolve-btn" type="button" id="dash-detail-resolve" hidden><i data-lucide="check"></i><span>标记为已处理</span></button></div>
+      <div class="dash-detail-body"><p class="sr-only" id="dash-detail-description">查看选中活动的完整字段。</p><div class="dash-detail-grid" id="dash-detail-grid"></div></div>
+      <div class="dash-detail-foot"><a class="dash-log-btn" id="dash-detail-log" href="/logs" hidden><i data-lucide="scroll-text"></i><span>查看日志</span></a></div>
     </div>
   </dialog>
 

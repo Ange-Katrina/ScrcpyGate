@@ -997,9 +997,7 @@ document.addEventListener('DOMContentLoaded',function(){
         // 原始层：状态切换逐次留痕（「到底是哪一步卡住」靠它对齐）。
         if(watchState!==s) rawState('watch_state',{from:String(watchState||''),to:String(s||'')});
         watchState=s;
-        if(localRecord&&recordInProgress()) tlRenderFloat();
-        if(!watchingNow()&&serverDialog&&serverDialog.open&&serverDialog.querySelector('.rec-picker')) serverDialog.close();
-        if(tlModeDialog&&tlModeDialog.classList.contains('open')) renderRecordModeDialog();
+        if(localRecord&&localRecord.active) tlRenderFloat();
         if(s==='idle') renderIdleWatchState();
         var overlayState=(s==='websocket'||s==='hello')?'waiting':s;
         overlays.forEach(function(o){ o.classList.toggle('show',o.getAttribute('data-cstate')===overlayState); });
@@ -3721,7 +3719,7 @@ document.addEventListener('DOMContentLoaded',function(){
       var tlAuto=document.getElementById('tl-autoscroll');
       var tlUnsubscribe=null;
       var TL_KIND_LABEL={
-        record_start:'开始记录',record_response:'参与记录',video_health:'播放质量',
+        record_start:'开始记录',video_health:'播放质量',
         frame_gap:'呈现空档',stutter_mark:'手动标记',
         media_route:'媒体线路',rtc:'WebRTC',startup_ready:'首帧就绪',
         videoopen:'通道',videohello:'握手',videoplaying:'播放',videodrop:'中断',videofailed:'失败',
@@ -3850,49 +3848,28 @@ document.addEventListener('DOMContentLoaded',function(){
           tlOpen();
         });
       }
-      /* 记录中悬浮窗：条数 / 警告 / 错误 / 参与端，点一下回面板。 */
+      /* 本端诊断悬浮窗显示当前事件数和错误数。 */
       function tlRenderFloat(){
         renderRecordItemState();
         var box=document.getElementById('tl-float');
         if(!box) return;
-        if(!recordInProgress()&&!localRecord.active){ box.hidden=true; return; }
+        if(!localRecord.active){ box.hidden=true; return; }
         box.hidden=false;
-        var active=recordInProgress();
-        box.classList.toggle('is-stopped',!active);
         var api=timelineApi();
         var stats=(api&&typeof api.stats==='function')?api.stats():{total:0,warn:0,error:0};
-        var state=recordState();
-        var session=recordSession();
         var title=document.getElementById('tl-float-title');
-        if(title){
-          if(session&&recordIsInitiator()) title.textContent=session.stopped?'多端记录已停止':'多端记录中 · 主端';
-          else if(session) title.textContent=session.stopped?'多端记录已停止':'多端记录中 · 参与端';
-          else title.textContent=active?'本端记录中':'记录已停止';
-        }
+        if(title) title.textContent='本端记录中';
         var meta=document.getElementById('tl-float-meta');
         if(meta){
           var bits=[Number(stats.total||0)+' 条'];
           if(stats.warn) bits.push(Number(stats.warn)+' 警告');
-          // 错误数一直显示（0 错误也要看得见），否则「记录中到底有没有出错」没有依据。
           bits.push(Number(stats.error||0)+' 错误');
-          if(session){
-            var participants=session.participants||[];
-            var accepted=participants.filter(function(item){
-              return item.state==='accepted'||item.state==='uploaded';
-            }).length;
-            bits.push('参与 '+accepted+'/'+participants.length);
-            var bundles=(state&&state.bundles)||[];
-            if(bundles.length) bits.push('已收到 '+bundles.length+' 份');
-          }
           meta.textContent=bits.join(' · ');
         }
         var mark=document.getElementById('tl-float-mark');
-        if(mark) mark.hidden=!(active&&watchingNow()&&api&&api.markStutter&&(localRecord.active||(state&&state.armed)));
+        if(mark) mark.hidden=!(localRecord.active&&watchingNow()&&api&&api.markStutter);
         var stopBtn=document.getElementById('tl-float-stop');
-        if(stopBtn){
-          var stoppable=localRecord.active||!!(session&&!session.stopped&&recordIsInitiator());
-          stopBtn.hidden=!stoppable;
-        }
+        if(stopBtn) stopBtn.hidden=false;
       }
       function tlRow(entry){
         var row=document.createElement('li');
@@ -3987,9 +3964,6 @@ document.addEventListener('DOMContentLoaded',function(){
         entries.forEach(function(entry){ tlInsertEvent(tlList,entry); });
         tlScrollToEnd();
         tlRenderStats();
-      }
-      function recordApi(){
-        return (window.ScrcpyGateV2&&window.ScrcpyGateV2.mirrorRecord)||null;
       }
       /* ---------- 原始数据层（面板「原始数据」块） ----------
          只渲染适配器已经采集到的原始项；采集开关关闭时适配器完全不占内存。 */
@@ -4090,12 +4064,7 @@ document.addEventListener('DOMContentLoaded',function(){
         if(api&&typeof api.environment==='function') api.environment(extra||null);
       }
 
-      /* ---------- 旧记录（记录结束自动归档） ----------
-         用户要求：记录一结束就把这次记录收进「旧记录」卡片，同时自动清空实时缓冲，
-         下一次记录从干净状态开始。卡片放在面板「仅本端记录」下方：左侧信息
-         （名称/记录时间/设备/时长/条数），右下角复制、导出、查看、删除。
-         归档存 localStorage（关掉页面也还在），有单条原始数据预算与总容量上限，超了
-         丢最旧的；原始数据被裁剪时会写进卡片信息里，不假装完整。 */
+      // 限制本机归档条数和原始数据量，超出预算时先清理最老的归档。
       var TL_ARCHIVE_KEY='scrcpygate-record-archive';
       var TL_ARCHIVE_MAX=8;
       var TL_ARCHIVE_RAW_BUDGET=512*1024;
@@ -4103,17 +4072,17 @@ document.addEventListener('DOMContentLoaded',function(){
       var tlArchive=[];
       var tlArchiveViewId='';
       var tlArchiveViewMode='events';
-      var recordStartedAt=0;
       function tlArchiveBytes(value){ try{ return JSON.stringify(value).length; }catch(e){ return 0; } }
       function tlTimeText(ms){
         var date=new Date(Number(ms)||Date.now());
         return ('0'+date.getHours()).slice(-2)+':'+('0'+date.getMinutes()).slice(-2)+':'+('0'+date.getSeconds()).slice(-2);
       }
+      // 旧浏览器可能仍存有其他观看端的归档，只读取本机采集的内容。
       function tlArchiveLoad(){
         try{
           var raw=window.localStorage.getItem(TL_ARCHIVE_KEY);
           var list=raw?JSON.parse(raw):[];
-          return Array.isArray(list)?list:[];
+          return Array.isArray(list)?list.filter(function(item){ return item.mode==='local'; }):[];
         }catch(e){ return []; }
       }
       function tlArchivePersist(allowTrim){
@@ -4139,20 +4108,14 @@ document.addEventListener('DOMContentLoaded',function(){
         function p(n){ return (n<10?'0':'')+n; }
         return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds());
       }
-      function tlArchiveModeLabel(mode){
-        if(mode==='multi') return '多端 · 主端';
-        if(mode==='participant') return '多端 · 副端';
-        return '单端';
-      }
-      function tlArchiveModeClass(mode){ return mode==='local'?'local':'multi'; }
       function tlArchiveDurationText(ms){
         var total=Math.max(0,Math.round(Number(ms)/1000));
         var minutes=Math.floor(total/60);
         var seconds=total%60;
         return minutes?minutes+'分'+seconds+'秒':seconds+'秒';
       }
-      /* 把当前实时缓冲归档。mode: local / multi / participant。没有内容就不归档。 */
-      function tlArchiveCurrent(mode,reason,payload){
+      /* 把当前本端实时缓冲归档。没有内容就不归档。 */
+      function tlArchiveCurrent(payload){
         if(!payload) return null;
         var entries=payload.entries||[];
         var rawEntries=(payload.raw&&payload.raw.entries)||[];
@@ -4170,20 +4133,18 @@ document.addEventListener('DOMContentLoaded',function(){
         // The retained local archive must not share nested live buffer objects.
         try{ payload=JSON.parse(JSON.stringify(payload)); }catch(e){ return null; }
         var ended=Date.now();
-        var started=recordStartedAt||Number(payload.stats&&payload.stats.since)||ended;
+        var started=localRecord.startedAt||Number(payload.stats&&payload.stats.since)||ended;
         var duration=Number(payload.stats&&payload.stats.duration_ms)||(ended-started);
         var selectedId=selectedDevice&&String(selectedDevice.id||selectedDevice.device_id||'');
         var deviceName=(selectedId&&selectedId===payload.device_id&&selectedDevice.name)
           ||String(payload.device_id||'')||'未知设备';
-        var name=tlArchiveModeLabel(mode)+' · '+deviceName+' · '+tlArchiveStamp(new Date(ended));
+        var name='本端 · '+deviceName+' · '+tlArchiveStamp(new Date(ended));
         var item={
           id:'rec-'+ended+'-'+Math.random().toString(16).slice(2,6),
           name:name,
-          mode:String(mode||'local'),
-          reason:String(reason||'stopped'),
+          mode:'local',
           device:deviceName,
           device_id:String(payload.device_id||''),
-          record_session:String(payload.record_session||''),
           started_at:started,
           ended_at:ended,
           duration_ms:duration,
@@ -4198,17 +4159,16 @@ document.addEventListener('DOMContentLoaded',function(){
         return item;
       }
       /* 记录结束：先归档，再清空实时缓冲（这就是「自动清理旧记录」）。 */
-      function tlArchiveAndClearLive(mode,reason,scope){
+      function tlArchiveAndClearLive(){
         var api=timelineApi();
         var payload=(api&&typeof api.json==='function')?api.json():null;
-        if(!payload||(scope&&(payload.device_id!==scope.device_id||payload.record_session!==scope.session))) return null;
-        var item=tlArchiveCurrent(mode,reason,payload);
+        if(!payload) return null;
+        var item=tlArchiveCurrent(payload);
         if(api&&typeof api.clear==='function') api.clear();
         var rawApiRef=rawApi();
         if(rawApiRef&&typeof rawApiRef.clear==='function') rawApiRef.clear();
         tlRenderAll();
         tlRenderRaw();
-        recordStartedAt=0;
         return item;
       }
       function tlArchiveMetaText(item){
@@ -4253,8 +4213,8 @@ document.addEventListener('DOMContentLoaded',function(){
           var meta=document.createElement('span');
           meta.className='tl-arch-meta';
           var chip=document.createElement('span');
-          chip.className='tl-arch-chip '+tlArchiveModeClass(item.mode);
-          chip.textContent=tlArchiveModeLabel(item.mode);
+          chip.className='tl-arch-chip';
+          chip.textContent='本端';
           meta.appendChild(chip);
           meta.appendChild(document.createTextNode(tlArchiveMetaText(item)));
           var stats=document.createElement('span');
@@ -4265,9 +4225,7 @@ document.addEventListener('DOMContentLoaded',function(){
           info.appendChild(stats);
           var actions=document.createElement('div');
           actions.className='tl-arch-actions';
-          var buttons=[['copy','复制'],['export','导出'],['view','查看']];
-          if(tlArchiveBundleScope(item)) buttons.push(['bundle','导出本次汇总']);
-          buttons.push(['delete','删除']);
+          var buttons=[['copy','复制'],['export','导出'],['view','查看'],['delete','删除']];
           buttons.forEach(function(pair){
             var btn=document.createElement('button');
             btn.type='button';
@@ -4286,11 +4244,7 @@ document.addEventListener('DOMContentLoaded',function(){
         var clearBtn=document.getElementById('tl-archive-clear');
         if(count) count.textContent=tlArchive.length+' 条';
         if(clearBtn) clearBtn.hidden=!tlArchive.length;
-        var dialogCount=document.getElementById('tl-mode-history-count');
-        if(dialogCount) dialogCount.textContent=tlArchive.length+' 条';
-        // 两处列表（面板 + 记录方式弹窗的历史记录）保持同步。
         tlArchiveRenderInto(document.getElementById('tl-archive-list'));
-        tlArchiveRenderInto(document.getElementById('tl-mode-history-list'));
       }
       /* 两处列表共用的点击处理（复制/导出/查看/删除）。 */
       function tlArchiveHandleClick(event){
@@ -4303,10 +4257,6 @@ document.addEventListener('DOMContentLoaded',function(){
         if(act==='copy') tlArchiveCopyItem(id);
         else if(act==='export') tlArchiveExportItem(id);
         else if(act==='view') tlArchiveOpen(id);
-        else if(act==='bundle'){
-          var item=tlArchiveFind(id), scope=tlArchiveBundleScope(item);
-          if(scope) tlBundleExport(scope,item.payload);
-        }
         else if(act==='delete') tlArchiveDeleteItem(id);
       }
       function tlArchiveFind(id){
@@ -4314,18 +4264,12 @@ document.addEventListener('DOMContentLoaded',function(){
         for(var i=0;i<tlArchive.length;i++){ if(tlArchive[i].id===target) return tlArchive[i]; }
         return null;
       }
-      function tlArchiveBundleScope(item){
-        if(!item||item.mode!=='multi'||!item.device_id||!item.record_session||!item.payload
-            ||item.payload.device_id!==item.device_id||item.payload.record_session!==item.record_session) return null;
-        return {device_id:item.device_id,session:item.record_session};
-      }
       function tlArchiveText(item){
         var p=(item&&item.payload)||{};
         var lines=[];
         lines.push('ScrcpyGate 投屏记录（旧记录）');
         lines.push('名称: '+String(item.name||''));
-        lines.push('方式: '+tlArchiveModeLabel(item.mode)+'  设备: '+String(p.device_id||'')+'  通道: '+String(p.transport||''));
-        if(item.mode!=='local') lines.push('会话: '+(item.record_session||'旧记录未标注'));
+        lines.push('方式: 本端  设备: '+String(p.device_id||'')+'  通道: '+String(p.transport||''));
         lines.push('时间: '+tlArchiveStamp(new Date(Number(item.ended_at)||Date.now()))+'  时长: '+tlArchiveDurationText(item.duration_ms));
         var stats=p.stats||{};
         lines.push('事件: '+Number(stats.total||0)+'  警告: '+Number(stats.warn||0)+'  错误: '+Number(stats.error||0));
@@ -4449,98 +4393,46 @@ document.addEventListener('DOMContentLoaded',function(){
           fallback();
         }
       }
-      function recordState(){
-        var api=recordApi();
-        return api&&typeof api.state==='function'?api.state():null;
-      }
-      // 参与者（普通用户）在邀请/参与期间也能打开面板看自己那份记录。
-      function recordNoticeMatchesView(detail){
-        var s=recordState();
-        return !!(s&&detail&&s.device_id===detail.device_id&&s.scope_session===detail.session);
-      }
-      function recordParticipantActive(){
-        var s=recordState();
-        return !!(s&&(s.armed||s.invite));
-      }
-      /* ---------- 记录会话的三种形态 ----------
-         local  ：仅本端记录（纯前端的会话边界，不经服务端）；
-         multi  ：多端记录，本端是**主端**（发起，能停止、能汇总）；
-         participant：多端记录，本端是**副端**（被邀请参与，只能退出、不能停止）。 */
-      var recordMode=null;                 // null | 'local' | 'multi'
       var localRecord={active:false,startedAt:0};
-      // 宫格观看端：记录通知来自宫格自己的 WebSocket，适配器状态里没有会话／没有
-      // is_initiator，这里留一份只读影子，让面板与悬浮窗在宫格模式下也能显示「参与中」。
-      var gridRecord={session:null,clientId:''};
-      function recordSession(){
-        var s=recordState(), session=(s&&s.session)||gridRecord.session;
-        return localRecord.active&&session&&session.stopped?null:session;
-      }
-      function recordIsInitiator(){ var s=recordState(); return !!(s&&s.is_initiator); }
-      function recordIsParticipant(){
-        var s=recordState();
-        if(s&&s.session&&!s.is_initiator) return true;
-        return !!(gridRecord.session&&!gridRecord.session.stopped);
-      }
-      function recordInviteClientId(){
-        var s=recordState();
-        return String((s&&s.invite_client_id)||(s&&s.client_id)||gridRecord.clientId||'');
-      }
-      function recordInProgress(){
-        if(localRecord.active) return true;
-        if(recordParticipantActive()) return true;
-        if(gridRecord.session&&!gridRecord.session.stopped) return true;
-        var session=recordSession();
-        return !!(session&&!session.stopped);
-      }
-      /* 侧栏「投屏记录」高亮 + 红点：只反映「现在是否真的在记录」，
-         与面板有没有打开无关（用户反馈：打开过就一直蓝着）。 */
+      // renderRecordItemState 根据本机采集状态更新侧栏指示器。
       function renderRecordItemState(){
         var item=document.getElementById('record-item');
         if(!item) return;
-        var active=recordInProgress();
-        item.setAttribute('aria-controls',active?'tl-panel':'tl-mode-dialog');
-        item.classList.toggle('active',active);
-        if(active) item.setAttribute('aria-current','page'); else item.removeAttribute('aria-current');
+        item.setAttribute('aria-controls','tl-panel');
+        item.classList.toggle('active',localRecord.active);
+        if(localRecord.active) item.setAttribute('aria-current','page'); else item.removeAttribute('aria-current');
         var dot=document.getElementById('record-dot');
-        if(dot) dot.hidden=!active;
+        if(dot) dot.hidden=!localRecord.active;
       }
+      // startLocalRecord 开始采集所选设备的本机诊断数据。
       function startLocalRecord(){
-        if(!localRecord.active){
-          var api=timelineApi();
-          if(!api||typeof api.startLocal!=='function'||!api.startLocal()) return false;
-          localRecord.active=true;
-          localRecord.startedAt=Date.now();
-          recordStartedAt=localRecord.startedAt;
-          // 纯前端的会话边界，直接在时间线上留一条，便于事后对照。
-          if(api&&typeof api.push==='function'){
-            api.push('record_start','info','开始仅本端投屏记录',{scope:'local'});
-          }
-          // 原始层：环境快照 + 会话边界（单端记录不经服务端，这两条就是它的「会话头」）。
-          rawEnvironment({record_mode:'local'});
-          rawState('record_start',{mode:'local'});
-        }
-        recordMode='local';
+        if(localRecord.active) return true;
+        var api=timelineApi();
+        if(!api||typeof api.startLocal!=='function'||!api.startLocal()) return false;
+        localRecord.active=true;
+        localRecord.startedAt=Date.now();
+        api.push('record_start','info','开始本端投屏记录',{scope:'local'});
+        rawEnvironment({record_mode:'local'});
+        rawState('record_start',{mode:'local'});
         tlRenderSession();
         tlRenderFloat();
         return true;
       }
+      // stopLocalRecord 归档本机采集数据并清空实时缓冲。
       function stopLocalRecord(){
         if(!localRecord.active) return;
         localRecord.active=false;
         var api=timelineApi();
-        if(api&&typeof api.push==='function'){
-          api.push('record_stop','info','停止仅本端投屏记录',{scope:'local'});
-        }
+        if(api&&typeof api.push==='function') api.push('record_stop','info','停止本端投屏记录',{scope:'local'});
         rawState('record_stop',{mode:'local',duration_ms:Date.now()-(localRecord.startedAt||Date.now())});
         if(api&&typeof api.stopLocal==='function') api.stopLocal();
-        // 结束即归档：这次记录进「旧记录」卡片，实时缓冲清空（自动清理）。
-        tlArchiveAndClearLive('local','stopped');
+        tlArchiveAndClearLive();
         tlRenderSession();
         tlRenderFloat();
       }
+      // tlOpen 打开本机诊断面板并订阅新事件。
       function tlOpen(){
-        if(!mirrorIsAdmin()&&!recordParticipantActive()) return;
-        if(!tlPanel) return;
+        if(!mirrorIsAdmin()||!tlPanel) return;
         rememberPanelOpener(tlPanel);
         vpClose();
         apClose();
@@ -4555,12 +4447,11 @@ document.addEventListener('DOMContentLoaded',function(){
         tlPanel.removeAttribute('inert');
         tlBackdrop.setAttribute('aria-hidden','false');
         var api=timelineApi();
-        if(api&&typeof api.subscribe==='function'&&!tlUnsubscribe){
-          tlUnsubscribe=api.subscribe(function(entry){ tlAppend(entry); });
-        }
+        if(api&&typeof api.subscribe==='function'&&!tlUnsubscribe) tlUnsubscribe=api.subscribe(function(entry){ tlAppend(entry); });
         var closeBtn=document.getElementById('tl-close');
         if(closeBtn) closeBtn.focus();
       }
+      // tlClose 释放面板焦点并取消实时事件订阅。
       function tlClose(){
         if(!tlPanel) return;
         if(typeof tlUnsubscribe==='function'){ tlUnsubscribe(); tlUnsubscribe=null; }
@@ -4572,37 +4463,18 @@ document.addEventListener('DOMContentLoaded',function(){
         tlPanel.setAttribute('inert','');
         tlBackdrop.setAttribute('aria-hidden','true');
       }
+      // tlCopy 复制事件时间线和已启用的原始诊断数据。
       function tlCopy(){
         var api=timelineApi();
         if(!api){ showToast('记录不可用'); return; }
-        // 原始数据接在派生事件后面（同一份文本里都给到，排查不用来回切）。
-        var raw="";
+        var raw='';
         var rawApiRef=rawApi();
         if(rawApiRef&&typeof rawApiRef.text==='function'&&(!rawApiRef.isEnabled||rawApiRef.isEnabled())){
           try{ raw='\n\n'+rawApiRef.text(); }catch(e){ raw=''; }
         }
-        var text=api.text()+raw;
-        var done=function(){ showToast('已复制 '+api.stats().total+' 条记录'+((raw?' + 原始数据':''))); };
-        var fallback=function(){
-          try{
-            var area=document.createElement('textarea');
-            area.value=text;
-            area.setAttribute('readonly','');
-            area.style.position='fixed';
-            area.style.left='-9999px';
-            document.body.appendChild(area);
-            area.select();
-            var ok=document.execCommand&&document.execCommand('copy');
-            document.body.removeChild(area);
-            if(ok) done(); else showToast('复制失败，请改用「导出 JSON」');
-          }catch(err){ showToast('复制失败，请改用「导出 JSON」'); }
-        };
-        if(navigator.clipboard&&navigator.clipboard.writeText){
-          navigator.clipboard.writeText(text).then(done).catch(fallback);
-        }else{
-          fallback();
-        }
+        tlCopyText(api.text()+raw,'已复制 '+api.stats().total+' 条记录'+(raw?' + 原始数据':''));
       }
+      // tlExport 将当前本机事件时间线导出为 JSON。
       function tlExport(){
         var api=timelineApi();
         if(!api){ showToast('记录不可用'); return; }
@@ -4618,547 +4490,42 @@ document.addEventListener('DOMContentLoaded',function(){
           document.body.removeChild(link);
           window.setTimeout(function(){ URL.revokeObjectURL(url); },4000);
           showToast('已导出记录 JSON');
-        }catch(err){
-          showToast('导出失败：'+(err&&err.message?err.message:'未知错误'));
-        }
+        }catch(err){ showToast('导出失败：'+(err&&err.message?err.message:'未知错误')); }
       }
-      /* ---------- 多端记录：模式选择 / 参与邀请 / 参与端与汇总 ---------- */
-      var tlModeDialog=document.getElementById('tl-mode-dialog');
-      var tlModeBackdrop=document.getElementById('tl-mode-backdrop');
-      var tlInviteDialog=document.getElementById('tl-invite-dialog');
-      var tlInviteBackdrop=document.getElementById('tl-invite-backdrop');
-      var RECORD_STATE_LABEL={invited:'待确认',accepted:'参与中',declined:'已拒绝',uploaded:'已上传',left:'已离开',unavailable:'不可用'};
-      function dialogOpen(dialog,backdrop){
-        if(!dialog) return;
-        rememberPanelOpener(dialog);
-        dialog.classList.add('open');
-        if(backdrop) backdrop.classList.add('open');
-        dialog.setAttribute('aria-hidden','false');
-        dialog.removeAttribute('inert');
-        if(backdrop) backdrop.setAttribute('aria-hidden','false');
-      }
-      function dialogClose(dialog,backdrop){
-        if(!dialog) return;
-        dialog.classList.remove('open');
-        if(backdrop) backdrop.classList.remove('open');
-        releasePanelFocus(dialog);
-        dialog.setAttribute('aria-hidden','true');
-        dialog.setAttribute('inert','');
-        if(backdrop) backdrop.setAttribute('aria-hidden','true');
-      }
-      // The selector and server history share a modal, independent of the local archive.
-      var serverDialog=document.getElementById('tl-server');
-      var serverView=0;
-      function recNode(tag,content,cls){
-        var el=document.createElement(tag);
-        if(cls) el.className=cls;
-        if(content!=null) el.textContent=content;
-        return el;
-      }
-      function recButton(label,fn,primary){
-        var b=recNode('button',label,'tl-btn'+(primary?' tl-primary':''));
-        b.type='button'; b.addEventListener('click',fn);
-        return b;
-      }
-      function recDevice(){
-        return String(selectedDevice&&selectedDevice.id||'');
-      }
-      function recScreen(title,note){
-        var gen=++serverView;
-        var head=recNode('div',null,'rec-row'), body=recNode('div',null,'rec-body'), foot=recNode('div',null,'rec-row');
-        head.append(recNode('strong',title),recButton('关闭',function(){serverDialog.close();}));
-        var info=recNode('p',note);
-        serverDialog.replaceChildren(head,info,body,foot);
-        if(!serverDialog.open) serverDialog.showModal();
-        body.textContent='加载中…';
-        return {body:body,foot:foot,info:info,active:function(){return gen===serverView&&serverDialog.open;},
-          fail:function(e){
-            if(gen!==serverView||!serverDialog.open) return;
-            if(body.textContent==='加载中…') body.replaceChildren();
-            info.textContent=apiErrorText(e)||'请求失败，请重试';
-          }};
-      }
-      function recPicker(existing,checked){
-        if(!watchingNow()){showToast(recordWatchPrompt());return;}
-        var api=recordApi(), selectedDeviceId=recDevice(), boxes=[];
-        checked=checked||new Set();
-        var view=recScreen(existing?'继续邀请':'多端投屏记录','可同时选择同一账号的多个终端。每个终端需单独确认，未观看的终端会收到打开设备的提示。');
-        var list=view.body;
-        list.classList.add('rec-picker');
-        var refresh=recButton('刷新列表',function(){
-          recPicker(existing,new Set(boxes.filter(function(x){return x.box.checked;}).map(function(x){return x.type+':'+x.value;})));
-        });
-        view.foot.append(refresh);
-        if(!selectedDeviceId){list.textContent='请先选择设备';return;}
-        api.online(selectedDeviceId).then(function(result){
-          if(!view.active()) return;
-          if(selectedDeviceId!==recDevice()){serverDialog.close();return;}
-          var current=recordState()||{}, participants=(existing&&existing.participants)||[];
-          function terminal(c){
-            var kind={phone:'手机端',desktop:'电脑端',tablet:'平板端'}[c.kind]||'浏览器';
-            return c.username+' · '+kind;
-          }
-          list.replaceChildren();
-          function row(name,detail,type,value,reason){
-            var label=recNode('label',null,'rec-option'), box=recNode('input');
-            box.type='checkbox'; box.disabled=!!reason; box.checked=!reason&&checked.has(type+':'+value);
-            var text=recNode('span');
-            text.append(recNode('b',name),recNode('small',detail));
-            label.append(box,text,recNode('small',reason||'可邀请'));
-            list.append(label);
-            if(!reason) boxes.push({box:box,type:type,value:value});
-            box.addEventListener('change',update);
-          }
-          result.viewers.forEach(function(c){
-            if(c.id===current.client_id) return;
-            var member=participants.find(function(p){return p.client_id===c.id;});
-            row(terminal(c),'观看中 · '+c.ip+' · '+c.id.slice(-6),'targets',c.id,
-              member&&(member.away?'暂离':RECORD_STATE_LABEL[member.state]||'已邀请'));
-          });
-          if(Array.isArray(result.terminals)){
-            result.terminals.forEach(function(c){
-              row(terminal(c),'在线 · 尚未观看 · '+c.ip+' · '+c.id.slice(-6),'terminals',c.id,c.pending?'已邀请':'');
-            });
-          }else result.accounts.forEach(function(name){row(name,'在线 · 尚未观看','accounts',name);});
-          if(!list.children.length) list.textContent='暂无其他在线终端，可在记录开始后继续邀请。';
-          var all=recButton('全选',function(){
-            var check=boxes.filter(function(x){return x.box.checked;}).length<Math.min(boxes.length,result.limit);
-            boxes.forEach(function(x,i){x.box.checked=check&&i<result.limit;}); update();
-          });
-          var go=recButton('',async function(){
-            if(!view.active()) return;
-            if(!watchingNow()||selectedDeviceId!==recDevice()){serverDialog.close();return;}
-            var state=recordState();
-            if(!state||selectedDeviceId!==state.device_id||!state.client_id){
-              view.info.textContent=tr('投屏连接尚未就绪，请稍后刷新列表。');
-              return;
-            }
-            var selection={targets:[],accounts:[],terminals:[]};
-            boxes.forEach(function(x){if(x.box.checked) selection[x.type].push(x.value);});
-            go.disabled=refresh.disabled=all.disabled=true;
-            boxes.forEach(function(x){x.box.disabled=true;});
-            var session=existing;
-            try{
-              if(!session){
-                session=await api.start(true);
-                recordMode='multi';recordStartedAt=Date.now();
-                closeRecordModeDialog();tlOpen();
-              }
-              var count=selection.targets.length+selection.accounts.length+selection.terminals.length;
-              if(count){
-                selection.session=session.session;
-                var sent=await api.invite(selection);
-                showToast('已通知 '+(sent.delivered+sent.notified)+' / '+count+'，其余用户可能已离线或名额已满');
-              }else showToast('已开始多端记录，可随时邀请在线用户');
-              if(view.active()) serverDialog.close();
-              tlRenderSession();tlRenderFloat();
-            }catch(e){
-              if(session) {if(view.active()) serverDialog.close();showToast('记录仍在进行，邀请失败：'+apiErrorText(e));}
-              else {view.fail(e);refresh.disabled=false;}
-            }
-          },true);
-          function update(){
-            var n=boxes.filter(function(x){return x.box.checked;}).length;
-            go.textContent=(existing?'发送邀请':n?'开始并邀请':'先开始记录')+(n?' ('+n+')':'');
-            go.disabled=(!!existing&&!n)||n>result.limit;
-            all.textContent=n===Math.min(boxes.length,result.limit)?'取消全选':'全选';
-          }
-          view.foot.append(all,go);update();
-          all.hidden=!boxes.length;
-          view.info.textContent+=' 多端诊断事件和 IP 保存到服务器，最多 7 天。';
-        }).catch(view.fail);
-      }
-      function recDate(seconds){return new Date(seconds*1000).toLocaleString();}
-      function recSummary(s){
-        var ended=s.stopped?'已停止':s.expires*1000<Date.now()?'已到期':Date.now()-s.last*1000>30000?'同步中断':'最近同步';
-        return ended+' · '+tlArchiveDurationText(s.duration*1000)+' · '+s.seats.length+' 端 · '+
-          s.seats.reduce(function(n,p){return n+p.entries;},0)+' 条 · '+s.seats.reduce(function(n,p){return n+p.issues;},0)+' 条异常';
-      }
-      function recHistory(){
-        var v=recScreen('服务端历史','当前设备 · 最多 7 天或全站最近 100 场。仅保留诊断摘要，完整记录和原始数据请查看本机归档。');
-        v.foot.append(recButton('刷新',recHistory));
-        recordApi().history(null,0,recDevice()).then(function(data){
-          if(!v.active()) return;
-          v.body.replaceChildren();
-          data.sessions.forEach(function(s){
-            var item=recNode('div',null,'rec-card'), h=recNode('div',null,'rec-row');
-            h.append(recNode('b',recDate(s.started)+' · '+s.owner),recButton('查看',function(){recDetail(s.id,0);},true));
-            item.append(h,recNode('small',recSummary(s)),recNode('small',s.seats.map(function(p){return p.username+' · '+p.ip;}).join(' / ')));
-            v.body.append(item);
-          });
-          if(!data.sessions.length) v.body.textContent='暂无服务端记录';
-        }).catch(v.fail);
-      }
-      function recDetail(id,offset){
-        var v=recScreen('记录详情','读取中…'), api=recordApi();
-        v.foot.append(recButton('返回列表',recHistory));
-        var device=recDevice();
-        api.history(id,offset,device).then(function(data){
-          if(!v.active())return;
-          var s=data.sessions[0];
-          if(!s){recHistory();return;}
-          v.info.textContent=recDate(s.started)+' · '+recSummary(s);
-          var names=new Map(), list=recNode('div',null,'rec-events');
-          v.body.replaceChildren();
-          s.seats.forEach(function(p,i){
-            var name=p.username+' #'+(i+1);
-            names.set(p.seat,name);
-            var state=p.status==='left'?'已退出':p.status==='finished'?'已结束':s.stopped||s.expires*1000<Date.now()||Date.now()-p.updated*1000>30000?'最后同步':p.status==='paused'?'后台':'同步中';
-            var card=recNode('div',null,'rec-card');
-            card.append(recNode('b',name+' · '+p.ip),recNode('small',state+' '+recDate(p.updated)+' · '+
-              tlArchiveDurationText(Math.floor(Math.max(0,Math.min(p.updated,s.stopped||s.expires)-p.joined))*1000)+' · '+p.entries+' 条 / '+p.issues+' 条异常'));
-            v.body.append(card);
-          });
-          var filter=recNode('input');filter.type='checkbox';
-          var label=recNode('label',null,'rec-option');label.append(filter,recNode('span','只看本页异常 · 事件时间取自各端时钟'));
-          v.body.append(label,list);
-          function draw(){
-            list.replaceChildren();
-            data.events.forEach(function(e){
-              if(filter.checked&&e.level==='info'&&!tlGapEvent(e)) return;
-              var row=recNode('div',null,'rec-event '+e.level);
-              row.append(recNode('b',tlTimeText(e.t)+' · '+names.get(e.seat)+' · '+tlKindLabel(e.kind)));
-              if(tlGapEvent(e)) tlGapInfo(row,e);
-              else row.append(recNode('small',tlDataText(e.data)));
-              list.append(row);
-            });
-            if(!list.children.length) list.textContent='本页没有符合条件的事件';
-          }
-          filter.onchange=draw;draw();
-          if(offset) v.foot.append(recButton('上一页',function(){recDetail(id,offset-300);}));
-          if(data.more) v.foot.append(recButton('下一页',function(){recDetail(id,offset+300);}));
-          v.foot.append(recButton('导出 JSON',async function(){
-            this.disabled=true;
-            try{
-              var snapshot=await api.exportHistory(id,device);
-              if(!v.active()||device!==recDevice()) return;
-              if(!snapshot.session||snapshot.session.id!==id||!Array.isArray(snapshot.events)) throw new Error('记录导出失败，请刷新后重试');
-              var link=recNode('a'), url=URL.createObjectURL(new Blob([JSON.stringify(snapshot)],{type:'application/json'}));
-              link.href=url;link.download='mirror-'+Math.floor(snapshot.session.started)+'.json';link.click();
-              setTimeout(function(){URL.revokeObjectURL(url);},1000);
-            }catch(e){v.fail(e);}finally{this.disabled=false;}
-          }));
-          if(s.stopped||s.expires*1000<Date.now()) v.foot.append(recButton('删除',function(){
-            if(window.confirm('删除本场所有服务端记录？本机归档不受影响。')) api.removeHistory(id,device).then(recHistory).catch(v.fail);
-          }));
-        }).catch(v.fail);
-      }
-      function recordWatchPrompt(){
-        return tr(streamLive()?'正在等待画面':'请先开始投屏');
-      }
-      function renderRecordModeDialog(){
-        var ready=watchingNow(), actions=document.getElementById('tl-mode-actions');
-        var cancel=document.getElementById('tl-mode-cancel');
-        document.getElementById('tl-mode-title').textContent=ready?tr('投屏记录方式'):recordWatchPrompt();
-        document.getElementById('tl-mode-note').textContent=tr(ready
-          ?'可只记录本机，也可选择同一账号的手机、电脑等多个在线终端。每端确认后才会参与。'
-          :'画面出现后即可选择记录方式。你仍可查看历史记录。');
-        cancel.textContent=tr(ready?'取消':'关闭');
-        if(!ready&&actions.contains(document.activeElement)) cancel.focus();
-        actions.hidden=!ready;
-      }
-      function openRecordModeDialog(){
-        if(!mirrorIsAdmin()) return;
-        renderRecordModeDialog();
-        // 打开时刷新历史记录（和面板里的旧记录同一份数据）。
-        tlArchiveRender();
-        document.querySelectorAll('[data-record-history]').forEach(function(b){b.hidden=false;});
-        dialogOpen(tlModeDialog,tlModeBackdrop);
-        var first=document.getElementById(watchingNow()?'tl-mode-local':'tl-mode-cancel');
-        if(first) first.focus();
-      }
-      function closeRecordModeDialog(){ dialogClose(tlModeDialog,tlModeBackdrop); }
-      function showRecordInvite(invite){
-        if(!invite) return;
-        lastInviteDetail=invite;
-        var text=document.getElementById('tl-invite-text');
-        if(text){
-          text.textContent='管理员 '+String(invite.initiator||'')+' 发起了对这台设备的多端投屏记录。参与后本浏览器会记录画面管道事件，'
-            +(invite.selective?'每隔几秒向服务端同步诊断摘要和 IP，停止时向管理员发送完整记录（约 ':'并在管理员停止记录时把这份记录上传给他（约 ')+Math.round(Number(invite.ttl_seconds||900)/60)+' 分钟内有效）。';
-        }
-        dialogOpen(tlInviteDialog,tlInviteBackdrop);
-        var accept=document.getElementById('tl-invite-accept');
-        if(accept) accept.focus();
-      }
-      function closeRecordInvite(){ dialogClose(tlInviteDialog,tlInviteBackdrop); }
-      // 最近一次邀请的内容：宫格观看端的邀请不经过适配器状态，响应时要用它兜底。
-      var lastInviteDetail=null;
-      function archiveLocalForInvite(payload){
-        if(!localRecord.active||payload.record_scope!=='local') return false;
-        var item=tlArchiveCurrent('local','joined_multi',payload);
-        if(!item&&(payload.entries.length||payload.raw.entries.length)) return false;
-        localRecord.active=false;
-        localRecord.startedAt=0;
-        recordStartedAt=0;
-        recordMode=null;
-        return true;
-      }
-      function answerRecordInvite(accept){
-        var api=recordApi();
-        var stateInvite=recordState()&&recordState().invite;
-        var invite=stateInvite||lastInviteDetail;
-        var sessionId=(invite&&invite.session)||'';
-        // 宫格视图里一页可能有多个观看端，必须按「收到邀请的那个 client_id」响应。
-        var inviteClientId=String((invite&&invite.client_id)||'');
-        closeRecordInvite();
-        if(!api||typeof api.respond!=='function'||!sessionId) return;
-        api.respond(sessionId,accept,inviteClientId,archiveLocalForInvite).then(function(result){
-          if(result&&result.capture_superseded) return;
-          var closed=accept&&result&&result.capture_closed;
-          showToast(closed?'这次记录已停止，本端没有继续采集'
-            :accept?'已参与记录，管理员停止后会收到你这份记录':'已拒绝参与记录');
-          if(accept&&!closed){
-            recordMode='multi';
-            recordStartedAt=Date.now();
-            tlRenderAll();
-            tlRenderRaw();
-          }
-          tlRenderSession();
-          tlRenderFloat();
-        }).catch(function(error){
-          if(stateInvite&&recordState().invite===stateInvite) showRecordInvite(stateInvite);
-          showToast('响应失败：'+apiErrorText(error));
-        });
-      }
+      // tlRenderSession 更新本机采集状态和停止按钮。
       function tlRenderSession(){
-        var box=document.getElementById('tl-multi');
+        var box=document.getElementById('tl-record-status');
         if(!box) return;
-        var state=recordState();
-        var session=recordSession();
-        var mine=recordIsInitiator();
-        var participant=recordIsParticipant();
-        var localOnly=!!localRecord.active&&!session;
-        document.getElementById('tl-add-viewers').hidden=!(mine&&session&&session.selective&&!session.stopped);
-        var syncEl=document.getElementById('tl-sync');
-        syncEl.hidden=!(session&&session.selective&&!session.stopped);
-        if(syncEl.hidden) syncEl.textContent='';
-        document.querySelectorAll('[data-record-history]').forEach(function(b){b.hidden=!mirrorIsAdmin();});
-        // 停止之后仍然保留这条会话框（显示「已停止」+ 记录方式入口），
-        // 否则关掉面板就再也找不到「重新选择记录方式」了。
-        if(!session&&!localOnly&&recordMode===null){
-          box.hidden=true;
-          tlRenderFloat();
-          return;
-        }
-        box.hidden=false;
-        var title=document.getElementById('tl-multi-title');
-        if(title) title.textContent=session
-          ? (mine?'多端记录 · 由我发起':'多端记录 · 参与中')
-          : '仅本端记录';
-        // 单端 / 多端徽标：面板里一眼看出这次记录是哪一种（用户反馈两者看不出区别）。
-        var chip=document.getElementById('tl-mode-chip');
-        if(chip){
-          var chipText='未选择';
-          var chipClass='is-none';
-          if(session&&mine){ chipText='多端 · 主端'; chipClass='is-multi'; }
-          else if(session&&participant){ chipText='多端 · 副端'; chipClass='is-multi'; }
-          else if(session){ chipText='多端'; chipClass='is-multi'; }
-          else if(localRecord.active){ chipText='单端记录中'; chipClass='is-local'; }
-          else if(localRecord.startedAt){ chipText='单端（已停止）'; chipClass='is-local'; }
-          chip.textContent=chipText;
-          chip.className='tl-mode-chip '+chipClass;
-        }
-        // 主端 / 副端说明：副端明确不能停止，避免同账号的另一台设备（手机端）误停。
-        var roleEl=document.getElementById('tl-multi-role');
-        if(roleEl){
-          if(session&&mine){
-            roleEl.textContent='你是这次记录的主端：可以停止记录，各参与端的记录会自动汇总到这里。';
-          }else if(session){
-            roleEl.textContent='你是副端（管理员 '+String(session.initiator||'')+' 发起）：本端只负责记录并上传自己的画面管道事件，'
-              +'停止由主端操作；你随时可以退出参与。';
-          }else{
-            roleEl.textContent='记录只保存在本机。发现停顿时会向网关查询帧间隔，不上传本端记录。';
-          }
-          roleEl.hidden=false;
-        }
-        var stateEl=document.getElementById('tl-multi-state');
-        var participants=(session&&session.participants)||[];
-        var bundles=(state&&state.bundles)||[];
-        ['tl-bundle-copy','tl-bundle-export'].forEach(function(id){
-          var btn=document.getElementById(id);
-          if(btn) btn.hidden=!session||!mine;
-        });
-        var uploaded=participants.filter(function(item){return item.uploaded;}).length;
-        if(stateEl){
+        box.hidden=!localRecord.active;
+        var title=document.getElementById('tl-record-status-title');
+        if(title) title.textContent='仅本端记录';
+        var role=document.getElementById('tl-record-status-role');
+        if(role) role.textContent='诊断记录保存在本机浏览器中，不会上传到服务端。';
+        var state=document.getElementById('tl-record-status-state');
+        if(state){
           var api=timelineApi();
-          var stats=(api&&typeof api.stats==='function')?api.stats():{total:0,error:0};
-          var line=(session?(session.stopped?'已停止':'进行中'):(localRecord.active?'进行中':'已停止'))
-            +' · '+Number(stats.total||0)+' 条'
-            +' · '+Number(stats.error||0)+' 错误';
-          if(session){
-            line+=' · 参与 '+participants.filter(function(item){return item.state==='accepted'||item.state==='uploaded';}).length
-              +'/'+participants.length
-              +' · 已收到 '+uploaded+' 份';
-          }
-          stateEl.textContent=line;
+          var stats=api&&api.stats?api.stats():{total:0,error:0};
+          state.textContent='进行中 · '+Number(stats.total||0)+' 条 · '+Number(stats.error||0)+' 错误';
         }
-        var stopBtn=document.getElementById('tl-stop');
-        if(stopBtn){
-          var canStop=session?(!session.stopped&&mine):localRecord.active;
-          stopBtn.disabled=!canStop;
-          stopBtn.hidden=!canStop&&(!session||!mine);
-          var stopLabel=stopBtn.querySelector('span');
-          if(!stopLabel){
-            // 文案节点在 HTML 里是纯文本，补一个 span 便于单独更新。
-            stopBtn.textContent='';
-            stopLabel=document.createElement('span');
-            stopBtn.appendChild(stopLabel);
-          }
-          stopLabel.textContent=session?'停止记录并汇总':'停止本端记录';
-        }
-        var leaveBtn=document.getElementById('tl-leave');
-        if(leaveBtn) leaveBtn.hidden=!(session&&participant&&!session.stopped);
-        var restartBtn=document.getElementById('tl-restart');
-        if(restartBtn) restartBtn.hidden=!(mirrorIsAdmin()&&!session);
-        var list=document.getElementById('tl-participants');
-        if(list){
-          tlClearList(list);
-          if(session&&!participants.length){
-            var emptyPart=document.createElement('li');
-            emptyPart.className='tl-participant empty';
-            emptyPart.textContent='当前没有其他观看端，只有本端记录。';
-            list.appendChild(emptyPart);
-          }
-          participants.forEach(function(item){
-            var li=document.createElement('li');
-            li.className='tl-participant '+String(item.state||'')+(item.away?' away':'');
-            var who=document.createElement('b');
-            who.textContent=String(item.username||'?');
-            var badge=document.createElement('span');
-            badge.className='tl-participant-state';
-            badge.textContent=(RECORD_STATE_LABEL[item.state]||String(item.state||''))+(item.away?' · 暂离':'');
-            var meta=document.createElement('small');
-            // 显示稳定的浏览器设备标识（同一台设备进出记录不变），连接级 id 只作兜底。
-            var stable=String(item.browser_id||'');
-            meta.textContent=stable?stable.slice(0,10):String(item.client_id||'').slice(0,8);
-            li.appendChild(who);
-            li.appendChild(badge);
-            li.appendChild(meta);
-            list.appendChild(li);
-          });
-        }
-        var bundlesEl=document.getElementById('tl-bundles');
-        if(bundlesEl){
-          tlClearList(bundlesEl);
-          bundles.forEach(function(bundle,index){
-            var li=document.createElement('li');
-            li.className='tl-bundle';
-            var from=(bundle&&bundle.from)||{};
-            var entries=((bundle&&bundle.timeline&&bundle.timeline.entries)||[]).length;
-            li.textContent='#'+(index+1)+' '+(from.username||'?')+' · '+entries+' 条 · '+Math.round(Number(bundle.bytes||0)/1024)+' KB · '
-              +new Date(Number(bundle.received_at||0)*1000).toLocaleTimeString();
-            bundlesEl.appendChild(li);
-          });
-          if(bundles.length){
-            var hint=document.createElement('li');
-            hint.className='tl-bundle hint';
-            hint.textContent='上面是收到的参与端完整记录，点「复制汇总 / 导出汇总 JSON」可拿到本端 + 全部参与端的内容。';
-            bundlesEl.appendChild(hint);
-          }
-        }
+        var stop=document.getElementById('tl-stop');
+        if(stop){ stop.hidden=!localRecord.active; stop.disabled=!localRecord.active; stop.textContent='停止本端记录'; }
         tlRenderFloat();
       }
+      // tlStopRecord 处理面板中的本机停止按钮。
       function tlStopRecord(){
-        // 仅本端记录：纯前端会话，停止即结束本端记录。
-        if(localRecord.active&&!recordSession()){
-          stopLocalRecord();
-          showToast('已停止本端记录，时间线仍保留在本机，可继续复制/导出');
-          return;
-        }
-        var api=recordApi();
-        if(!api||typeof api.stop!=='function') return;
-        // 副端不允许停止：服务端也会拒（record_not_initiator），这里先挡住并解释清楚。
-        if(!recordIsInitiator()){
-          showToast('这次记录由管理员 '+String((recordSession()||{}).initiator||'')+' 发起，副端不能停止；如需退出请点「退出参与」','error');
-          tlRenderSession();
-          return;
-        }
-        var stopping=recordSession(), original=recordState();
-        if(!stopping||!original) return;
-        var scope={device_id:original.device_id,session:stopping.session};
-        var btn=document.getElementById('tl-stop');
-        if(btn) btn.disabled=true;
-        api.stop().then(function(){
-          if(!recordNoticeMatchesView(scope)||localRecord.active) return;
-          showToast('已停止记录，正在等各参与端上传');
-          tlArchiveAndClearLive('multi','stopped',scope);
-          tlRenderSession();
-          tlRenderFloat();
-        }).catch(function(error){
-          if(!recordNoticeMatchesView(scope)||localRecord.active) return;
-          showToast('停止失败：'+apiErrorText(error));
-          tlRenderSession();
-        });
-      }
-      // 副端退出参与：置为 declined 并通知主端；本端记录随之停止（不再上传）。
-      function tlLeaveRecord(){
-        var api=recordApi();
-        var session=recordSession();
-        if(!api||typeof api.respond!=='function'||!session) return;
-        api.respond(session.session,false,recordInviteClientId()).then(function(){
-          tlArchiveAndClearLive('participant','left');
-          recordMode=null;lastInviteDetail=null;
-          showToast('已退出，之前同步的诊断记录会保留');
-          tlRenderSession();
-          tlRenderFloat();
-        }).catch(function(error){
-          showToast('本端已暂停，请重试退出：'+apiErrorText(error));
-        });
-      }
-      function tlBundleCopy(){
-        var api=recordApi();
-        if(!api||typeof api.bundleText!=='function') return;
-        var text=api.bundleText();
-        var fallback=function(){
-          try{
-            var area=document.createElement('textarea');
-            area.value=text;
-            area.setAttribute('readonly','');
-            area.style.position='fixed';
-            area.style.left='-9999px';
-            document.body.appendChild(area);
-            area.select();
-            var ok=document.execCommand&&document.execCommand('copy');
-            document.body.removeChild(area);
-            showToast(ok?'已复制多端汇总':'复制失败，请改用「导出汇总 JSON」');
-          }catch(err){ showToast('复制失败，请改用「导出汇总 JSON」'); }
-        };
-        if(navigator.clipboard&&navigator.clipboard.writeText){
-          navigator.clipboard.writeText(text).then(function(){ showToast('已复制多端汇总'); }).catch(fallback);
-        }else{
-          fallback();
-        }
-      }
-      function tlBundleExport(scope,archivedLocal){
-        var api=recordApi();
-        if(!api||typeof api.bundleJson!=='function') return;
-        try{
-          if(!scope||!scope.device_id||!scope.session) scope=null;
-          var bundle=api.bundleJson(scope,archivedLocal);
-          var blob=new Blob([JSON.stringify(bundle,null,2)],{type:'application/json'});
-          var url=URL.createObjectURL(blob);
-          var link=document.createElement('a');
-          var stamp=new Date().toISOString().replace(/[:.]/g,'-');
-          link.href=url;
-          link.download='scrcpygate-mirror-record-bundle-'+stamp+'.json';
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-          window.setTimeout(function(){ URL.revokeObjectURL(url); },4000);
-          showToast(scope&&!bundle.remote.length?'已导出本端记录；此标签页未保留这次的参与端记录':'已导出多端汇总 JSON');
-        }catch(err){
-          showToast('导出失败：'+(err&&err.message?err.message:'未知错误'));
-        }
+        if(!localRecord.active) return;
+        stopLocalRecord();
+        showToast('已停止本端记录，时间线已归档到本机');
       }
       (function initTimelinePanel(){
         var trigger=document.getElementById('record-item');
-        if(trigger) trigger.addEventListener('click',function(e){
-          e.preventDefault();
+        if(trigger) trigger.addEventListener('click',function(event){
+          event.preventDefault();
           if(!mirrorIsAdmin()) return;
           if(document.body.classList.contains('sg-mobile-nav')) toggle.click();
-          // 断流时仍可回到正在进行的记录，查看或停止记录。
-          if(recordInProgress()) tlOpen();
-          else openRecordModeDialog();
+          if(localRecord.active){ tlOpen(); return; }
+          if(!watchingNow()){ showToast('请先开始投屏'); return; }
+          if(startLocalRecord()) tlOpen();
         });
         var closeBtn=document.getElementById('tl-close');
         if(closeBtn) closeBtn.addEventListener('click',tlClose);
@@ -5175,64 +4542,18 @@ document.addEventListener('DOMContentLoaded',function(){
           tlRenderAll();
           showToast('记录已清空');
         });
-        // 记录方式选择
-        var localBtn=document.getElementById('tl-mode-local');
-        if(localBtn) localBtn.addEventListener('click',function(){
-          if(!watchingNow()){renderRecordModeDialog();return;}
-          closeRecordModeDialog();
-          if(!startLocalRecord()) return;
-          tlOpen();
-          showToast('仅记录本端；需要多端协同时可在面板里重新选择记录方式');
-        });
-        document.getElementById('tl-mode-multi').addEventListener('click',function(){recPicker(null);});
-        document.getElementById('tl-add-viewers').addEventListener('click',function(){recPicker(recordSession());});
-        document.querySelectorAll('[data-record-history]').forEach(function(b){
-          b.hidden=!mirrorIsAdmin(); b.addEventListener('click',recHistory);
-        });
-        document.addEventListener('scrcpygate:record-sync',function(e){
-          var el=document.getElementById('tl-sync'), d=e.detail;
-          el.textContent=(d.failed?'同步失败，等待重试':'服务器已保存 '+d.saved+' 条')+
-            (d.pending?' · 待传 '+d.pending:'')+(d.lost?' · 未同步 '+d.lost:'');
-        });
-        var modeCancel=document.getElementById('tl-mode-cancel');
-        if(modeCancel) modeCancel.addEventListener('click',closeRecordModeDialog);
-        if(tlModeBackdrop) tlModeBackdrop.addEventListener('click',closeRecordModeDialog);
-        // 面板里的「重新选择记录方式」：只在本端记录（或没有会话）时出现。
-        var restartBtn=document.getElementById('tl-restart');
-        if(restartBtn) restartBtn.addEventListener('click',function(){
-          if(!watchingNow()){showToast(recordWatchPrompt());return;}
-          stopLocalRecord();
-          recordMode=null;
-          tlRenderSession();
-          tlRenderFloat();
-          openRecordModeDialog();
-        });
-        // 副端退出参与
-        var leaveBtn=document.getElementById('tl-leave');
-        if(leaveBtn) leaveBtn.addEventListener('click',tlLeaveRecord);
-        // 只在主体上处理拖动，停止按钮独立响应。
         var floatBox=document.getElementById('tl-float');
         var floatMain=document.getElementById('tl-float-main');
         if(floatBox&&floatMain) bindRecordFloat(floatBox,floatMain);
         var floatMark=document.getElementById('tl-float-mark');
         if(floatMark) floatMark.addEventListener('click',function(){
           var api=timelineApi();
-          showToast(api&&api.markStutter&&api.markStutter()?'已标记最近 3 秒的画面表现':'当前无法标记，请确认投屏和记录仍在进行');
+          showToast(api&&localRecord.active&&api.markStutter&&api.markStutter()?'已标记最近 3 秒的画面表现':'当前无法标记，请确认投屏和本端记录仍在进行');
         });
         var floatStop=document.getElementById('tl-float-stop');
         if(floatStop) floatStop.addEventListener('click',tlStopRecord);
-        // 参与邀请
-        var acceptBtn=document.getElementById('tl-invite-accept');
-        if(acceptBtn) acceptBtn.addEventListener('click',function(){ answerRecordInvite(true); });
-        var declineBtn=document.getElementById('tl-invite-decline');
-        if(declineBtn) declineBtn.addEventListener('click',function(){ answerRecordInvite(false); });
         var stopBtn=document.getElementById('tl-stop');
         if(stopBtn) stopBtn.addEventListener('click',tlStopRecord);
-        var bundleCopyBtn=document.getElementById('tl-bundle-copy');
-        if(bundleCopyBtn) bundleCopyBtn.addEventListener('click',tlBundleCopy);
-        var bundleExportBtn=document.getElementById('tl-bundle-export');
-        if(bundleExportBtn) bundleExportBtn.addEventListener('click',tlBundleExport);
-        // 原始数据层：采集开关（本浏览器偏好）+ 清空。
         if(tlRawToggle) tlRawToggle.addEventListener('change',function(){ tlApplyRawEnabled(this.checked); });
         var rawClearBtn=document.getElementById('tl-raw-clear');
         if(rawClearBtn) rawClearBtn.addEventListener('click',function(){
@@ -5243,20 +4564,16 @@ document.addEventListener('DOMContentLoaded',function(){
           showToast('原始数据已清空');
         });
         tlApplyRawEnabled(tlRawEnabledPref());
-        // 旧记录：卡片操作（复制/导出/查看/删除）、全部删除、查看器。
-        // 面板「旧记录」与「记录方式」弹窗的「历史记录」是同一套卡片，共用同一处理。
         var archiveList=document.getElementById('tl-archive-list');
         if(archiveList) archiveList.addEventListener('click',tlArchiveHandleClick);
-        var historyList=document.getElementById('tl-mode-history-list');
-        if(historyList) historyList.addEventListener('click',tlArchiveHandleClick);
         var archiveClearBtn=document.getElementById('tl-archive-clear');
         if(archiveClearBtn) archiveClearBtn.addEventListener('click',function(){
           if(!tlArchive.length) return;
-          if(!window.confirm('删除全部 '+tlArchive.length+' 条旧记录？删除后无法恢复。')) return;
+          if(!window.confirm('删除全部 '+tlArchive.length+' 条本机归档？删除后无法恢复。')) return;
           tlArchive=[];
           tlArchivePersist();
           tlArchiveRender();
-          showToast('旧记录已全部删除');
+          showToast('本机归档已全部删除');
         });
         var archiveCloseBtn=document.getElementById('tl-archive-close');
         if(archiveCloseBtn) archiveCloseBtn.addEventListener('click',tlArchiveClose);
@@ -5272,110 +4589,14 @@ document.addEventListener('DOMContentLoaded',function(){
         tlArchive=tlArchiveLoad();
         tlArchiveTrim();
         tlArchiveRender();
-        // 适配器派发的多端记录事件
-        document.addEventListener('scrcpygate:record-invite',function(e){ showRecordInvite(e.detail); });
-        // Sidebar access stays admin-only. Invited viewers retain their session indicator.
-        document.addEventListener('scrcpygate:record-responded',function(){ lastInviteDetail=null;tlRenderSession(); });
-        document.addEventListener('scrcpygate:record-started',function(){ tlRenderSession(); });
-        document.addEventListener('scrcpygate:record-participants',function(){ tlRenderSession(); });
-        document.addEventListener('scrcpygate:record-bundle',function(e){
-          if(recordNoticeMatchesView(e&&e.detail)) tlRenderSession();
-        });
-        // 服务端在握手后对齐会话（晚到者补邀请、发起端刷新页面后拿回主导权）。
-        document.addEventListener('scrcpygate:record-session',function(e){
-          var detail=e&&e.detail||{};
-          var role=String(detail.role||'');
-          if(detail.grid&&detail.session){
-            // 宫格观看端：适配器没有这条会话，记进影子状态供面板/悬浮窗显示。
-            gridRecord.session=detail.session;
-            gridRecord.clientId=String(detail.client_id||'');
-          }
-          if(role==='initiator'||role==='participant'){
-            // 本端已经在这条会话里：关掉可能刚弹出的邀请，直接进入记录视图。
-            closeRecordInvite();
-            recordMode='multi';
-          }
-          tlRenderSession();
-          tlRenderFloat();
-        });
-        // Archive the participant's cutoff before the network reply. The adapter
-        // has already detached the immutable upload and no longer collects.
-        document.addEventListener('scrcpygate:record-upload-request',function(e){
-          var detail=e&&e.detail||{};
-          var api=recordApi();
-          if(!detail.grid){
-            if(detail.capture_ended&&!localRecord.active){
-              closeRecordInvite();
-              tlArchiveAndClearLive('participant','stopped');
-            }
-            tlRenderSession();
-            tlRenderFloat();
-            return;
-          }
-          if(!api||typeof api.upload!=='function') return;
-          var clientId=String(detail.client_id||'');
-          if(!clientId) return;
-          api.upload(detail.session,clientId).then(function(){
-            if(gridRecord.session&&gridRecord.session.session===detail.session){
-              gridRecord.session.stopped=true;
-            }
-            tlRenderSession();
-            tlRenderFloat();
-          }).catch(function(error){
-            showToast('本端记录上传失败：'+apiErrorText(error));
-          });
-        });
-        document.addEventListener('scrcpygate:record-stopped',function(e){
-          var detail=e&&e.detail||{};
-          if(detail.grid&&gridRecord.session) gridRecord.session.stopped=true;
-          closeRecordInvite();
-          if(!localRecord.active&&detail.capture_ended) tlArchiveAndClearLive('participant','stopped');
-          tlRenderSession();
-          tlRenderFloat();
-          // 记录已经结束：下次点「投屏记录」要重新问记录方式（用户反馈：结束后
-          // 再点还是上一次的模式）。
-          recordMode=null;
-          renderRecordItemState();
-        });
-        // 画面停了但记录还在（服务端不再因为停流终止记录）：提示一次，
-        // 免得用户以为记录跟着投屏一起没了。
-        document.addEventListener('scrcpygate:record-stream-stopped',function(){
-          if(!recordIsInitiator()&&!recordIsParticipant()) return;
-          showToast('投屏已停止，但这次投屏记录仍在进行；重新开始投屏后会自动继续');
-          tlRenderSession();
-          tlRenderFloat();
-        });
-        document.addEventListener('scrcpygate:record-uploaded',function(e){
-          var detail=e&&e.detail||{};
-          if(!recordNoticeMatchesView(detail)) return;
-          if(!detail.receipt_notified) showToast(detail.delivered===true?'本端记录已送达发起端'
-            :detail.pending?'本端记录已暂存，等待发起端接收':'记录未能送达发起端，本端仍保留');
-          tlRenderSession();
-          tlRenderFloat();
-        });
-        document.addEventListener('scrcpygate:record-upload-confirmed',function(e){
-          if(!recordNoticeMatchesView(e&&e.detail)) return;
-          showToast('发起端已收到本端记录');
-          tlRenderSession();
-        });
-        document.addEventListener('scrcpygate:record-upload-failed',function(e){
-          var detail=e&&e.detail||{};
-          if(recordNoticeMatchesView(detail)&&!localRecord.active){
-            showToast('上传未完成，采集已停止。本端快照仍保留在此标签页。','error');
-          }
-          tlRenderSession();
-        });
-        document.addEventListener('keydown',function(e){
-          if(e.key!=='Escape') return;
-          if(tlArchiveDialog&&tlArchiveDialog.classList.contains('open')){ e.preventDefault(); tlArchiveClose(); return; }
-          if(tlInviteDialog&&tlInviteDialog.classList.contains('open')){ e.preventDefault(); answerRecordInvite(false); return; }
-          if(tlModeDialog&&tlModeDialog.classList.contains('open')){ e.preventDefault(); closeRecordModeDialog(); return; }
+        document.addEventListener('keydown',function(event){
+          if(event.key!=='Escape') return;
+          if(tlArchiveDialog&&tlArchiveDialog.classList.contains('open')){ event.preventDefault(); tlArchiveClose(); return; }
           if(!tlPanel||!tlPanel.classList.contains('open')) return;
-          e.preventDefault();
+          event.preventDefault();
           tlClose();
         });
       })();
-
       /* ---------- 底部菜单编排（一级 / 二级 + 顺序） ----------
          一级 = 画面下方控制栏，二级 = 「更多」弹出菜单。拖到哪一级就渲染到哪一级：
          元素本身不动代码、只在两个容器之间搬移，外观由所在容器决定（见 mirror-page.css

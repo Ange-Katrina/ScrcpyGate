@@ -2,6 +2,7 @@ package device
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -73,14 +74,37 @@ func TestCodecDiscovery(t *testing.T) {
 	}
 	check(m, false, 1)
 	check(m, false, 1)
+	if _, err := os.Stat(filepath.Join(db.Dir, "codec-cache.db")); !os.IsNotExist(err) {
+		t.Fatal("codec opened a second database", err)
+	}
+	dir := db.Dir
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = storage.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
 	check(makeMonitor(), false, 1)
+	var count int
+	if err := db.QueryRow("SELECT count(*) FROM codec_cache WHERE expires>unixepoch()").Scan(&count); err != nil || count != 1 {
+		t.Fatal("missing persistent codec report", count, err)
+	}
 	if queries != 2 {
 		t.Fatal("fingerprint checks", queries)
 	}
 	fingerprint = "new-version"
 	check(makeMonitor(), false, 2)
 	check(makeMonitor(), true, 3)
-	fingerprint = ""
+	if _, err := db.Exec("UPDATE codec_cache SET expires=0"); err != nil {
+		t.Fatal(err)
+	}
 	check(makeMonitor(), false, 4)
+	if err := db.QueryRow("SELECT count(*) FROM codec_cache").Scan(&count); err != nil || count != 1 {
+		t.Fatal("stale cache", count, err)
+	}
+	fingerprint = ""
 	check(makeMonitor(), false, 5)
+	check(makeMonitor(), false, 6)
 }

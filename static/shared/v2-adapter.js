@@ -82,14 +82,6 @@
     videoRecordLastRateAt: 0,
     videoRecordLastRateMbps: null,
     videoRecordLastSize: '',
-    // 多端投屏记录（管理员发起、邀请同设备的其他观看端；只经内存中继，不落盘）。
-    recordArmed: false,      // 本端是否在记录（管理员，或已同意参与的观看端）
-    recordInvite: null,      // 待响应的邀请
-    recordInviteClientId: '', // 收到邀请的那个观看端（宫格视图一页多端时必须按它响应）
-    recordSession: null,     // 当前多端记录会话（发起端与参与端都会拿到）
-    recordSessionDevice: '', // Browser-visible device from the authenticated route, not the DB key.
-    recordRole: '',          // 'initiator' = 主端（可停止）/ 'participant' = 副端（只能参与或退出）
-    recordBundles: [],       // 收到的其他端完整记录
     rawV2ConfigGeneration: 0,
     rawV2ConfigGenerationSeen: false,
     rawV2Transport: '',
@@ -101,7 +93,6 @@
     videoRateBytes: 0,      // 当前统计窗口内收到的视频字节数
     videoRateFrames: 0,     // 当前统计窗口内收到的帧数（算实测帧率）
     videoFps: 0,            // 最近一个窗口的接收帧率
-    browserDeviceId: '',    // 本浏览器的稳定设备标识（localStorage）
     videoRaw: [],           // 原始数据层（ws-in / ws-out / packet / api / state / env）
     videoRawSeq: 0,
     videoRawBytes: 0,
@@ -182,32 +173,7 @@
   }
   /* ---------------- 基础工具 ---------------- */
 
-  function pad2(n) { return (n < 10 ? '0' : '') + n; }
-  function timestampDate(value) {
-    if (value === null || value === undefined || value === '') return null;
-    var raw = String(value).trim();
-    if (/^[+-]?\d+(?:\.\d+)?$/.test(raw)) {
-      var numeric = Number(raw);
-      if (!isFinite(numeric)) return null;
-      // API timestamps are normally epoch seconds; accept epoch milliseconds
-      // as well so mixed proxy/database payloads never render year 58600.
-      return new Date(Math.abs(numeric) >= 1000000000000 ? numeric : numeric * 1000);
-    }
-    var date = new Date(raw.replace(' ', 'T'));
-    return isNaN(date.getTime()) ? null : date;
-  }
-  function fmtTs(ts) {
-    if (ts === null || ts === undefined || ts === '') return '—';
-    var d = timestampDate(ts);
-    if (!d) return String(ts);
-    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
-  }
-  function dateStr(ts) {
-    if (ts === null || ts === undefined || ts === '') return '';
-    var d = timestampDate(ts);
-    if (!d) return '';
-    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
-  }
+  const {pad2, timestampDate, fmtTs, dateStr} = window.ScrcpyGateSession;
   function toEpoch(value) {
     if (value === null || value === undefined || value === '') return null;
     if (typeof value === 'number' || /^[+-]?\d+(?:\.\d+)?$/.test(String(value).trim())) {
@@ -271,11 +237,6 @@
     if (!needle) return true;
     return String(hay || '').toLowerCase().indexOf(String(needle).toLowerCase()) !== -1;
   }
-  function updateCsrfMeta(token) {
-    if (!token) return;
-    var meta = document.querySelector('meta[name="csrf-token"]');
-    if (meta) meta.setAttribute('content', token);
-  }
   function wsBase() {
     var proto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
     return proto + window.location.host;
@@ -286,9 +247,8 @@
     var method = String(opts.method || 'GET').toUpperCase();
     var body = opts.body;
     // Credential forms must never enter optional mirroring diagnostic exports.
-    var privateForm = /^\/api\/(?:auth|account|admin\/(?:users|alas|geo\/(?:credentials|downloads)))(?:\/|\?|$)/.test(path);
-    var recordConsent = /\/mirror\/record\/(?:start|attach|respond|upload|receive)$/.test(path);
-    var recordedBody = privateForm || recordConsent || body === undefined ? null : body;
+    var privateForm = /^\/api\/(?:auth|account|admin\/(?:users|alas))(?:\/|\?|$)/.test(path);
+    var recordedBody = privateForm || body === undefined ? null : body;
     return Api.request(path, {
       method: method,
       query: opts.query,
@@ -306,8 +266,8 @@
         ok: true,
         status: Number(payload && payload.status_code) || 200,
         ms: Date.now() - startedAt,
-        // 响应原文只对投屏/记录相关接口保留（设备列表之类的整页数据太占地方）。
-        response: !recordConsent && apiRawResponseWanted(path) ? truncateRaw(payload) : null
+        // 响应原文只对投屏相关接口保留（设备列表之类的整页数据太占地方）。
+        response: apiRawResponseWanted(path) ? truncateRaw(payload) : null
       });
       return payload;
     }).catch(function (error) {
@@ -319,7 +279,7 @@
         ok: false,
         status: httpStatus(error),
         ms: Date.now() - startedAt,
-        error: privateForm || recordConsent ? null : String((error && (error.message || error.detail)) || error)
+        error: privateForm ? null : String((error && (error.message || error.detail)) || error)
       });
       throw error;
     });
@@ -327,7 +287,7 @@
 
   function apiRawResponseWanted(path) {
     var text = String(path || '');
-    return text.indexOf('/mirror/') >= 0 || text.indexOf('/record') >= 0 || text.indexOf('/ws') >= 0;
+    return text.indexOf('/mirror/') >= 0 || text.indexOf('/ws') >= 0;
   }
 
   function truncateRaw(value, limit) {
@@ -596,27 +556,6 @@
     };
   }
 
-  function adaptAlertRecord(rec) {
-    rec = rec || {};
-    var adapted = adaptAuditRecord(rec);
-    adapted.handled = !!(rec.handled || rec.handled_at);
-    adapted.handledAt = rec.handled_at ? fmtTs(rec.handled_at) : '';
-    adapted.handledBy = rec.handled_by || '';
-    adapted.pending = !adapted.handled;
-    adapted.alertId = rec.event_id || rec.eventId || rec.id || '';
-    adapted.alertType = rec.alert_type || rec.alertType || (adapted.isAlert ? 'service_failure' : '');
-    // Do not synthesize an alert title from the triggering action. Legacy
-    // records often carry "开始投屏" while the actual incident is in
-    // reason/alert_type (for example "设备离线").
-    adapted.title = auditRecordTitle(Object.assign({}, rec, { title: rec.title || '', action: rec.action || rec.action_code || rec.event_name || adapted.action }));
-    adapted.displaySummary = auditReadableText(rec.summary || rec.detail || '') || adapted.reasonLabel || adapted.title || auditPick('请查看日志了解详情', 'See the logs for details');
-    adapted.summary = adapted.displaySummary;
-    adapted.logUrl = rec.log_url || rec.logUrl || (adapted.alertId ? '/logs?event_id=' + encodeURIComponent(adapted.alertId) : '/logs');
-    adapted.dashboardVisible = rec.dashboard_visible !== false;
-    adapted.shortSummary = adapted.summary;
-    return adapted;
-  }
-
   /* ---------------- 画质 ---------------- */
 
   function bpsToMbps(bps) { return Math.round((Number(bps) || 0) / 100000) / 10; }
@@ -632,7 +571,6 @@
   }
   // 预设帧率由服务端限制在 15..240(与画质页三个输入框的 min/max 一致),所以 0 只可能
   // 来自字段缺失或早期数据。这里只在"没有帧率"时兜底为 30,不再把 0 显示成一个帧率。
-  function presetFps(value) { var fps = Number(value); return isFinite(fps) && fps > 0 ? fps : 30; }
   function profileDisplayName(profile, details) {
     var key = String(profile || '').trim();
     var labels = { grid: '宫格预览', smooth: '流畅', balanced: '均衡', sharp: '高清', low_latency: '低延迟' };
@@ -693,105 +631,44 @@
     ];
   }
 
-  function presetItems(profiles, labels, customProfiles, catalog) {
-    if (Array.isArray(catalog) && catalog.length) {
-      var catalogSeen = {};
-      return catalog.reduce(function (items, row) {
-        row = row || {};
-        var id = String(row.id || row.preset_id || row.presetId || '');
-        if (!id || catalogSeen[id]) return items;
-        catalogSeen[id] = true;
-        var builtin = row.builtin === true || row.kind === 'builtin' || row.readonly === true;
-        items.push({
-          id: id,
-          presetId: id,
-          name: String(row.display_name || row.name || id),
-          displayName: String(row.display_name || row.name || id),
-          width: Number(row.width) || profileWidth(row.max_size),
-          height: Number(row.height) || profileHeight(row.max_size),
-          fps: presetFps(row.fps || row.max_fps),
-          bitrate: row.bitrate_mbps != null ? Number(row.bitrate_mbps) : bpsToMbps(row.video_bit_rate),
-          builtin: builtin,
-          readonly: row.readonly === true,
-          system: builtin,
-          editable: row.editable !== false,
-          fullscreenOnly: row.fullscreen_only === true,
-          projectionAllowed: row.projection_allowed !== false,
-          fullscreenAllowed: row.fullscreen_allowed !== false,
-          enabled: row.enabled !== false,
-          maxRes: 'none'
-        });
-        return items;
-      }, []);
-    }
-    var items = [];
-    var seen = {};
-    var customFingerprints = {};
-    Object.keys(profiles || {}).forEach(function (key) {
-      var p = profiles[key] || {};
-      var builtin = BUILTIN_PRESETS.indexOf(key) >= 0;
-      var fingerprint = [p.max_size || '', p.max_fps || '', p.video_bit_rate || '', p.label || ''].join('|');
-      if (!builtin && customFingerprints[fingerprint]) return;
-      if (!builtin) customFingerprints[fingerprint] = true;
-      var label = (labels || {})[key] || key;
-      seen[key] = true;
-      items.push({
-        id: key,
-        presetId: key,
-        name: label,
-        displayName: label,
-        width: profileWidth(p.max_size),
-        height: profileHeight(p.max_size),
-        fps: presetFps(p.max_fps),
-        bitrate: bpsToMbps(p.video_bit_rate),
-        builtin: builtin,
-        readonly: builtin,
-        system: builtin,
-        maxRes: 'none'
-      });
-    });
-    Object.keys(customProfiles || {}).forEach(function (key) {
-      // /api/video/preferences already includes custom profiles in `profiles`.
-      // Admin responses also expose them under `custom_profiles`; only append
-      // entries that were not present in the primary profile map.
-      if (seen[key]) return;
-      var p = customProfiles[key] || {};
-      items.push({
-        id: key,
-        presetId: key,
-        name: p.label || (labels || {})[key] || key,
-        displayName: p.label || (labels || {})[key] || key,
-        width: profileWidth(p.max_size),
-        height: profileHeight(p.max_size),
-        fps: presetFps(p.max_fps),
-        bitrate: bpsToMbps(p.video_bit_rate),
-        builtin: false,
-        readonly: false,
-        system: false,
-        maxRes: 'none'
-      });
-    });
-    return items;
+  // 管理端与工作台都使用 Go 返回的同一份预设目录。
+  function presetItems(catalog) {
+    return catalog.map(row => ({
+      id: row.id,
+      presetId: row.id,
+      name: row.display_name,
+      displayName: row.display_name,
+      width: row.width,
+      height: row.height,
+      fps: row.fps,
+      bitrate: row.bitrate_mbps,
+      builtin: row.builtin,
+      readonly: row.readonly,
+      system: row.builtin,
+      editable: row.editable,
+      fullscreenOnly: row.fullscreen_only,
+      projectionAllowed: row.projection_allowed,
+      fullscreenAllowed: row.fullscreen_allowed,
+      enabled: row.enabled,
+      maxRes: 'none'
+    }));
   }
 
-  function buildQualityPayload(prefs, admin) {
+  // 读取与保存共用完整的画质响应。
+  function buildQualityPayload(prefs) {
     var defaults = prefs.defaults || prefs.effective || {};
     var effective = prefs.effective || prefs.preferences || defaults;
-    var emergencyPreset = prefs.emergency_preset || prefs.emergencyPreset || (admin && (admin.emergency_preset || admin.emergencyPreset)) || null;
+    var emergencyPreset = prefs.emergency_preset || prefs.emergencyPreset || null;
     var usingEmergency = prefs.using_emergency_preset === true
       || prefs.usingEmergencyPreset === true
       || String(defaults.profile || '').toLowerCase() === 'emergency'
       || String(effective.profile || '').toLowerCase() === 'emergency';
-    var profiles = prefs.profiles || {};
-    var labels = prefs.profile_labels || {};
-    var custom = (admin && admin.custom_profiles) || {};
-    var adminSettings = (admin && admin.settings) || {};
-    var viewerStop = normalizedViewerStopSettings(Object.assign({}, adminSettings, prefs));
+    var viewerStop = normalizedViewerStopSettings(prefs);
     adoptViewerStopSettings(viewerStop);
-    var defaultPreset = prefs.default_preset_id || prefs.default_preset || (admin && (admin.default_preset_id || admin.default_preset)) || '';
+    var defaultPreset = prefs.default_preset_id || prefs.default_preset || '';
     var maxSize = Number(effective.max_size) || 1280;
     var fps = Number(effective.max_fps) || 30;
-    var enabledModes = prefs.enabled_stream_modes || (admin && admin.enabled_stream_modes) || ['raw'];
+    var enabledModes = prefs.enabled_stream_modes || ['raw'];
     if (!Array.isArray(enabledModes)) {
       enabledModes = String(enabledModes || 'raw').split(',').map(function (mode) { return mode.trim(); }).filter(Boolean);
     }
@@ -802,7 +679,7 @@
     // Emergency is a runtime-only fallback and must never look like a
     // selectable preset in the management editor.
     if (selected === 'custom' || selected === 'auto' || String(selected).toLowerCase() === 'emergency') selected = '';
-    var sessionMinutes = parseInt(adminSettings.max_session_minutes, 10);
+    var sessionMinutes = parseInt(prefs.max_session_minutes, 10);
     if (isNaN(sessionMinutes) || sessionMinutes < 0) sessionMinutes = 0;
     // 显示单位：整小时用小时档，其余用分钟档，保证回显与保存往返一致。
     var sessionValue = sessionMinutes;
@@ -823,7 +700,6 @@
       defaultMode: streamModeToPage(effective.scrcpy_stream_mode || 'raw'),
       fullscreenQuality: prefs.fullscreen_profile || '',
       defaultPreset: defaultPreset,
-      unwatched_seconds: viewerStop.unwatched_seconds,
       viewer_focus_enabled: viewerStop.viewer_focus_enabled,
       viewer_focus_grace_seconds: viewerStop.viewer_focus_grace_seconds,
       viewer_focus_timeout_seconds: viewerStop.viewer_focus_timeout_seconds,
@@ -833,7 +709,6 @@
       viewer_warning_seconds: viewerStop.viewer_warning_seconds,
       viewer_grid_idle_enabled: viewerStop.viewer_grid_idle_enabled,
       viewer_control_renew_enabled: viewerStop.viewer_control_renew_enabled,
-      disconnect_seconds: viewerStop.disconnect_seconds,
       sessionLimitH: String(sessionValue),
       sessionLimitUnit: sessionUnit,
       viewerHiddenStopEnabled: viewerStop.viewer_hidden_stop_enabled,
@@ -842,9 +717,8 @@
       viewerBlurStopMin: viewerStop.viewer_blur_stop_minutes,
       viewerStopSettingsSynced: false
     };
-    var catalog = prefs.preset_catalog || (admin && admin.preset_catalog) || null;
-    var items = presetItems(profiles, labels, custom, catalog);
-    var configuredSelected = prefs.selected_preset_id || prefs.selectedPresetId || (admin && admin.selected_preset_id) || '';
+    var items = presetItems(prefs.preset_catalog);
+    var configuredSelected = prefs.selected_preset_id || prefs.selectedPresetId || '';
     if (configuredSelected && items.some(function (item) { return item.id === String(configuredSelected); })) selected = String(configuredSelected);
     var selectedItem = items.filter(function (item) { return item.id === selected; })[0];
     if (selectedItem) {
@@ -855,7 +729,7 @@
       config.bitrate = selectedItem.bitrate;
     }
     return {
-      limits: prefs.limits || (admin && admin.limits) || {},
+      limits: prefs.limits || {},
       presets: { items: items },
       builtinPresets: items.filter(function (p) { return p.builtin; }),
       customPresets: items.filter(function (p) { return !p.builtin; }),
@@ -882,10 +756,10 @@
       viewer_blur_stop_enabled: viewerStop.viewer_blur_stop_enabled,
       viewer_blur_stop_minutes: viewerStop.viewer_blur_stop_minutes,
       viewer_stop_settings_synced: viewerStop.viewer_stop_settings_synced,
-      bandwidth_presets: (admin && Array.isArray(admin.bandwidth_presets)) ? admin.bandwidth_presets : bandwidthTierDefaults(),
+      bandwidth_presets: prefs.bandwidth_presets || bandwidthTierDefaults(),
       // 带宽档位对应的内置预设目标值(后端 BANDWIDTH_RECOMMENDATIONS),供保存前的确认框预览。
-      bandwidth_recommendations: (admin && admin.bandwidth_recommendations) ? admin.bandwidth_recommendations : {},
-      resolution_cap_options: (admin && Array.isArray(admin.resolution_cap_options)) ? admin.resolution_cap_options : RESOLUTION_CAPS,
+      bandwidth_recommendations: prefs.bandwidth_recommendations || {},
+      resolution_cap_options: prefs.resolution_cap_options || RESOLUTION_CAPS,
       using_emergency_preset: usingEmergency,
       usingEmergencyPreset: usingEmergency,
       emergency_preset: emergencyPreset,
@@ -1167,7 +1041,6 @@
     if (!serverLogs.length && Array.isArray(payload.audits)) serverLogs = payload.audits.slice().reverse();
     if (!serverLogs.length && Array.isArray(payload.items)) serverLogs = payload.items.slice().reverse();
     var pageInfo = payload.page || payload.pagination || {};
-    var summary = payload.summary || {};
     var filtered = serverLogs.map(adaptAuditRecord);
     var actors = {};
     filtered.forEach(function (a) {
@@ -1177,12 +1050,7 @@
       audits: filtered,
       logs: filtered,
       total: pageInfo.total,
-      totalAll: summary.total != null ? summary.total : filtered.length,
-      auditTotal: summary.total != null ? summary.total : filtered.length,
-      abnormalCount: summary.high_risk != null ? summary.high_risk : undefined,
-      summary: summary,
-      byOutcome: summary.by_outcome || {},
-      bySeverity: summary.by_severity || {},
+      totalAll: filtered.length,
       hasMore: !!pageInfo.has_more,
       nextCursor: pageInfo.next_cursor,
       facets: payload.facets || { actors: Object.keys(actors).map(function (k) { return actors[k]; }) },
@@ -1328,8 +1196,6 @@
       viewer_warning_seconds: Number(value('viewer_warning_seconds', 60)),
       viewer_grid_idle_enabled: boolValue(value('viewer_grid_idle_enabled', true), true),
       viewer_control_renew_enabled: boolValue(value('viewer_control_renew_enabled', true), true),
-      disconnect_seconds: Number(value('disconnect_seconds', 15)),
-      unwatched_seconds: Number(value('unwatched_seconds', 30)),
       viewer_hidden_stop_enabled: boolValue(value('viewer_hidden_stop_enabled', VIEWER_STOP_DEFAULTS.viewer_hidden_stop_enabled), true),
       viewer_hidden_stop_minutes: minutesValue(value('viewer_hidden_stop_minutes', VIEWER_STOP_DEFAULTS.viewer_hidden_stop_minutes), 5),
       viewer_blur_stop_enabled: boolValue(value('viewer_blur_stop_enabled', VIEWER_STOP_DEFAULTS.viewer_blur_stop_enabled), false),
@@ -1353,58 +1219,7 @@
     if (state.watchActive && window.ViewerPolicy) window.ViewerPolicy.update(state.viewerStopSettings);
   }
 
-  /* 本浏览器的稳定设备标识（用户要求：同一台设备进出记录时 id 不要变）。
-     连接级的 client_id 每次握手都会变，做不了「是不是同一台设备」的判断；
-     这个 id 只存在本机 localStorage，登录、投屏、投屏记录都带上它。 */
-  var BROWSER_ID_KEY = 'scrcpygate-device-id';
-
-  function browserDeviceId() {
-    if (state.browserDeviceId) return state.browserDeviceId;
-    var value = '';
-    try { value = String(window.localStorage.getItem(BROWSER_ID_KEY) || ''); } catch (e) { value = ''; }
-    if (!/^b-[0-9a-z]{8,32}$/.test(value)) {
-      var random = '';
-      try {
-        var bytes = new Uint8Array(8);
-        if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(bytes);
-        else for (var i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
-        for (var j = 0; j < bytes.length; j++) random += ('0' + bytes[j].toString(16)).slice(-2);
-      } catch (e) {
-        random = String(Date.now().toString(16)) + Math.random().toString(16).slice(2, 10);
-      }
-      value = 'b-' + random.slice(0, 16);
-      try { window.localStorage.setItem(BROWSER_ID_KEY, value); } catch (e) {}
-    }
-    state.browserDeviceId = value;
-    return value;
-  }
-
-  /* ---------------- 动态端点分发 ---------------- */
-
-  function handlerSessionCurrent() {
-    return apiGet('/api/me').then(function (payload) {
-      var user = payload.user || {};
-      state.userRole = user.role === 'admin' ? 'admin' : 'user';
-      var adapted = Object.assign({}, user, {
-        roleKey: state.userRole,
-        isAdmin: user.is_admin === true || user.role === 'admin',
-        roleLabel: user.role === 'admin' ? '管理员' : '普通用户',
-        displayName: user.username,
-        name: user.username,
-        email: user.username,
-        handle: user.username,
-        expiresAt: dateStr(user.expires_at),
-        // The API stores login times as Unix seconds. Keep the session
-        // contract display-ready so the account drawer does not expose the
-        // raw epoch value to users.
-        lastLoginAt: user.last_login_at ? fmtTs(user.last_login_at) : null,
-        lastLoginIp: user.last_login_ip || '',
-        lastLoginClient: ''
-      });
-      updateCsrfMeta(payload.csrf_token);
-      return { user: adapted, csrf_token: payload.csrf_token };
-    });
-  }
+  const {browserDeviceId} = Api;
 
   function handlerDevicesList(opts) {
     var query = (opts && opts.query) || {};
@@ -1621,7 +1436,6 @@
         activeSessions: payload.active_sessions || [],
         users: payload.users || [],
         alas: alas,
-        alerts: payload.alerts || {},
         attention: Array.isArray(payload.attention) ? payload.attention : [],
         recent_activities: Array.isArray(payload.recent_activities) ? payload.recent_activities : [],
         updated_at: payload.updated_at || null,
@@ -1629,11 +1443,6 @@
         loggingHealth: loggingHealth
       };
     });
-  }
-
-  function handlerWorkbenchSnapshot(opts) {
-    var query = (opts && opts.query) || {};
-    return apiGet('/api/workbench/snapshot', query);
   }
 
   function currentUserIsAdmin() {
@@ -1644,38 +1453,14 @@
     return state.userRole === 'admin';
   }
 
+  // 普通用户与管理员在工作台上都读取自己的偏好。
   function handlerQualityConfig() {
-    // Regular users can read the public preference endpoint.  Calling the
-    // admin endpoint speculatively creates a guaranteed 403 and can look like
-    // abusive traffic to an upstream WAF, eventually blocking device reads.
-    var adminRequest = currentUserIsAdmin()
-      ? apiGet('/api/admin/video').catch(function () { return null; })
-      : Promise.resolve(null);
-    return Promise.all([
-      apiGet('/api/video/preferences'),
-      adminRequest
-    ]).then(function (results) {
-      return buildQualityPayload(results[0], results[1]);
-    });
+    return apiGet('/api/video/preferences').then(buildQualityPayload);
   }
 
+  // 管理页读取系统的默认画质。
   function handlerAdminQualityConfig() {
-    return apiGet('/api/admin/video').then(function (admin) {
-      var prefs = Object.assign({}, admin || {}, {
-        defaults: (admin && admin.defaults) || {},
-        effective: (admin && admin.defaults) || {},
-        profiles: (admin && admin.profiles) || {},
-        profile_labels: (admin && admin.profile_labels) || {},
-        enabled_stream_modes: (admin && admin.enabled_stream_modes) || ['raw'],
-        fullscreen_profile: (admin && admin.fullscreen_profile) || '',
-        enabled_presets: (admin && admin.enabled_presets) || BUILTIN_PRESETS.slice(),
-        max_size_limit: (admin && admin.max_size_limit) || 1920,
-        bandwidth_preset: (admin && admin.bandwidth_preset) || '',
-        bandwidth_profile: (admin && admin.bandwidth_profile) || null,
-        bandwidth_profile_id: (admin && admin.bandwidth_profile_id) || '',
-      });
-      return buildQualityPayload(prefs, admin);
-    });
+    return apiGet('/api/admin/video').then(buildQualityPayload);
   }
 
   function parseResMode(body, fallbackMaxSize) {
@@ -1786,7 +1571,7 @@
     }
     var uqKeys = ['default_preset', 'default_preset_id', 'video_default_preset', 'enabled_presets', 'bandwidth_preset', 'bandwidth_profile', 'bandwidth_profile_id', 'max_size_limit'];
     uqKeys.forEach(function (k) { if (body[k] !== undefined) adminUpdates[k] = body[k]; });
-    ['viewer_focus_enabled', 'viewer_focus_grace_seconds', 'viewer_focus_timeout_seconds', 'viewer_focus_reset_seconds', 'viewer_idle_minutes', 'control_idle_minutes', 'viewer_warning_seconds', 'viewer_grid_idle_enabled', 'viewer_control_renew_enabled', 'disconnect_seconds', 'unwatched_seconds', 'viewer_hidden_stop_enabled', 'viewer_hidden_stop_minutes', 'viewer_blur_stop_enabled', 'viewer_blur_stop_minutes', 'viewer_stop_settings_synced'].forEach(function (k) {
+    ['viewer_focus_enabled', 'viewer_focus_grace_seconds', 'viewer_focus_timeout_seconds', 'viewer_focus_reset_seconds', 'viewer_idle_minutes', 'control_idle_minutes', 'viewer_warning_seconds', 'viewer_grid_idle_enabled', 'viewer_control_renew_enabled', 'viewer_hidden_stop_enabled', 'viewer_hidden_stop_minutes', 'viewer_blur_stop_enabled', 'viewer_blur_stop_minutes', 'viewer_stop_settings_synced'].forEach(function (k) {
       if (body[k] !== undefined) adminUpdates[k] = body[k];
     });
     if (body.viewerHiddenStopEnabled !== undefined) adminUpdates.viewer_hidden_stop_enabled = body.viewerHiddenStopEnabled;
@@ -1809,7 +1594,7 @@
     }
     return apiPut('/api/admin/video', adminUpdates)
       .then(function (payload) { return requireSuccessful(payload, '画质设置保存失败'); })
-      .then(handlerAdminQualityConfig);
+      .then(buildQualityPayload);
   }
 
   function handlerQualityPresets(action, opts) {
@@ -1818,32 +1603,19 @@
     var id = params.id || params.presetId || '';
     var path = '/api/admin/video/presets' + (action === 'create' ? '' : '/' + encodeURIComponent(id));
     var request;
-    if (action === 'create') {
-      request = apiPost(path, {
-        name: body.name,
-        width: Number(body.width),
-        height: Number(body.height),
-        fps: Number(body.fps),
-        bitrate: Number(body.bitrate),
-        fullscreen_only: body.fullscreen_only === true
-      });
-    } else if (action === 'update') {
-      request = apiPut(path, {
-        name: body.name,
-        width: Number(body.width),
-        height: Number(body.height),
-        fps: Number(body.fps),
-        bitrate: Number(body.bitrate),
-        fullscreen_only: body.fullscreen_only === true
-      });
-    } else {
+    if (action === 'delete') {
       request = apiDelete(path);
+    } else {
+      const save = action === 'create' ? apiPost : apiPut;
+      request = save(path, {
+        name: body.name, width: Number(body.width), height: Number(body.height),
+        fps: Number(body.fps), bitrate: Number(body.bitrate),
+        fullscreen_only: body.fullscreen_only === true
+      });
     }
     return request.then(function (payload) {
       return requireSuccessful(payload, '画质预设操作失败');
-    }).then(function () {
-      return handlerAdminQualityConfig();
-    });
+    }).then(buildQualityPayload);
   }
 
   function handlerQualityStatus() {
@@ -1879,7 +1651,7 @@
     if (!id) return Promise.reject(unsupportedError('请选择要恢复的内置预设'));
     return apiPost('/api/admin/video/presets/' + encodeURIComponent(id) + '/reset', {})
       .then(function (payload) { return requireSuccessful(payload, '恢复默认设置失败'); })
-      .then(handlerAdminQualityConfig);
+      .then(buildQualityPayload);
   }
 
   function handlerAdminQualityRestart() {
@@ -1955,59 +1727,6 @@
     });
   }
 
-  function handlerAdminAlerts(opts) {
-    opts = opts || {};
-    var query = opts.query || {};
-    var includeHandled = query.include_handled === true || query.includeHandled === true;
-    return apiGet('/api/admin/alerts', includeHandled ? { include_handled: true } : undefined).then(function (payload) {
-      var data = payload || {};
-      var raw = Array.isArray(data.alerts) ? data.alerts : (Array.isArray(data.items) ? data.items : []);
-      var items = raw.map(adaptAlertRecord);
-      return {
-        items: items,
-        alerts: items,
-        pendingCount: Number(data.pending_count != null ? data.pending_count : items.filter(function (item) { return !item.handled; }).length),
-        total: Number(data.total != null ? data.total : items.length)
-      };
-    });
-  }
-
-  function handlerAdminAlertResolve(opts) {
-    opts = opts || {};
-    var params = opts.params || {};
-    var eventId = params.id || params.eventId || (opts.body && (opts.body.event_id || opts.body.eventId));
-    if (!eventId) return Promise.reject(new Error('缺少告警事件 ID'));
-    return apiPost('/api/admin/alerts/' + encodeURIComponent(eventId) + '/resolve', {})
-      .then(function (payload) {
-        var result = payload || {};
-        return Object.assign({}, result, {
-          alert: result.alert ? adaptAlertRecord(result.alert) : null,
-          pendingCount: Number(result.pending_count != null ? result.pending_count : 0)
-        });
-      });
-  }
-
-  function auditCsvCell(value) {
-    if (value && typeof value === 'object') {
-      try { value = JSON.stringify(value); } catch (e) { value = String(value); }
-    }
-    var text = String(value == null ? '' : value);
-    if (/^[=+\-@]/.test(text)) text = "'" + text;
-    return text;
-  }
-  function auditCsvEscape(text) {
-    if (/[",\r\n]/.test(text)) return '"' + text.replace(/"/g, '""') + '"';
-    return text;
-  }
-  function auditToCsv(events) {
-    var cols = ['ts', 'event_id', 'username', 'actor_role', 'action', 'target_type', 'target_id', 'outcome', 'reason', 'severity', 'request_id', 'source_ip', 'detail', 'metadata'];
-    var rows = [cols.join(',')];
-    (events || []).forEach(function (e) {
-      rows.push(cols.map(function (c) { return auditCsvEscape(auditCsvCell(e[c])); }).join(','));
-    });
-    return '\ufeff' + rows.join('\r\n');
-  }
-
   function handlerLogsExport(opts) {
     var body = (opts && opts.body) || {};
     var filters = body.filters || {};
@@ -2023,7 +1742,7 @@
         if (payload && payload.truncated) throw unsupportedError('结果过多，请缩小时间范围后导出');
         if (events.length !== body.count) throw unsupportedError('审计记录已变化，请刷新后重新导出');
         if (body.format === 'csv') {
-          return { content: auditToCsv(events), filename: 'scrcpygate-audit.csv' };
+          return { content: Api.toCsv(['ts', 'event_id', 'username', 'actor_role', 'action', 'target_type', 'target_id', 'outcome', 'reason', 'severity', 'request_id', 'source_ip', 'detail', 'metadata'], events), filename: 'scrcpygate-audit.csv' };
         }
         if (body.format === 'text') {
           var lines = events.map(function (e) {
@@ -2040,10 +1759,7 @@
     if (body.format === 'json') { ext = 'json'; content = JSON.stringify(rows, null, 2); }
     if (body.format === 'csv') {
       ext = 'csv';
-      var cols = ['time', 'level', 'source', 'user', 'device', 'summary', 'raw'];
-      content = '\ufeff' + [cols.join(',')].concat(rows.map(function (row) {
-        return cols.map(function (key) { return auditCsvEscape(auditCsvCell(row[key])); }).join(',');
-      })).join('\r\n');
+      content = Api.toCsv(['time', 'level', 'source', 'user', 'device', 'summary', 'raw'], rows);
     }
     return Promise.resolve({ content: content, filename: 'scrcpygate-runtime.' + ext });
   }
@@ -2064,10 +1780,6 @@
         pruned: r.pruned_count
       };
     });
-  }
-
-  function handlerAccountPasswordReminderDismiss() {
-    return apiPost('/api/account/password-reminder/dismiss', {});
   }
 
   function internalIdFor(publicId) {
@@ -2345,34 +2057,6 @@
     });
   }
 
-  function handlerAuthLogin(opts) {
-    var body = (opts && opts.body) || {};
-    return apiPost('/api/auth/login', {
-      username: body.username,
-      password: body.password,
-      confirm_password: body.confirm_password,
-      remember: body.remember === true,
-      proof: body.proof || undefined
-    }).then(function (payload) {
-      updateCsrfMeta(payload && payload.csrf_token);
-      return payload;
-    });
-  }
-
-  function handlerLoginGuard(opts) {
-    return apiGet('/api/admin/login-guard').then(function (payload) { return payload || {}; });
-  }
-
-  function handlerLoginGuardUpdate(opts) {
-    var body = (opts && opts.body) || {};
-    return apiPut('/api/admin/login-guard', body.config || body);
-  }
-
-  function handlerLoginGuardUnlock(opts) {
-    var body = (opts && opts.body) || {};
-    return apiPost('/api/admin/login-guard/unlock', { key: body.key });
-  }
-
   /* 账户到期提醒只读写 /api/admin/settings 的对应字段。 */
   function accountPolicyPayload(payload) {
     var settings = (payload && payload.settings) || payload || {};
@@ -2417,370 +2101,6 @@
       .then(function (payload) { return logRetentionPayload(payload); });
   }
 
-  /* 访问记录（VIS）：IP 汇总 + 明细 + 线索 + 观测健康 + 导出。
-     服务端已在写入时脱敏（无 query/Referer/body），这里只做形状归一化。 */
-  function accessPayload(payload) {
-    var data = (payload && payload.data && typeof payload.data === 'object') ? payload.data : (payload || {});
-    var page = data.page || {};
-    return {
-      items: Array.isArray(data.items) ? data.items : [],
-      page: page,
-      hasMore: page.hasMore === true || page.has_more === true,
-      nextBeforeId: page.nextBeforeId != null ? page.nextBeforeId : (page.next_before_id != null ? page.next_before_id : null),
-      offset: Number(page.offset) || 0,
-      window: data.window || {},
-      stats: data.stats || {},
-      hints: data.hints || null,
-      observation: data.observation || null,
-      settings: data.settings || null
-    };
-  }
-
-  function handlerAccessSummary(opts) {
-    var query = (opts && opts.query) || {};
-    return apiGet('/api/admin/access/summary', query).then(function (payload) { return accessPayload(payload); });
-  }
-
-  function handlerAccessRecords(opts) {
-    var query = (opts && opts.query) || {};
-    return apiGet('/api/admin/access/records', query).then(function (payload) { return accessPayload(payload); });
-  }
-
-  function handlerAccessHints(opts) {
-    var query = (opts && opts.query) || {};
-    return apiGet('/api/admin/access/hints', query).then(function (payload) {
-      var data = (payload && payload.data && typeof payload.data === 'object') ? payload.data : (payload || {});
-      return {
-        hints: Array.isArray(data.hints) ? data.hints : [],
-        window: data.window || {},
-        thresholds: data.thresholds || {},
-        note: String(data.note || '')
-      };
-    });
-  }
-
-  function handlerAccessStatus(opts) {
-    return apiGet('/api/admin/access/status', {}).then(function (payload) {
-      var data = (payload && payload.data && typeof payload.data === 'object') ? payload.data : (payload || {});
-      return {
-        enabled: data.enabled !== false,
-        writer: data.writer || {},
-        retentionDays: data.retentionDays != null ? data.retentionDays : (data.retention_days != null ? data.retention_days : null),
-        rowCap: data.rowCap != null ? data.rowCap : (data.row_cap != null ? data.row_cap : null),
-        dropped: data.dropped || {},
-        degraded: data.degraded === true
-      };
-    });
-  }
-
-  /* 访问记录导出：与审计日志导出同样只取 JSON 分支，再由客户端合成目标格式。
-     服务端确实有 text/csv 分支，但附件响应在个别浏览器（headless Chrome）会被
-     吞成空响应，且 api.js 对非 JSON 响应只保留前 240 字符。 */
-  var ACCESS_CSV_COLUMNS = ['ts', 'source_ip', 'ip_version', 'country', 'identity', 'account', 'method',
-    'kind', 'route_template', 'path_sample', 'status', 'duration_ms', 'decision', 'request_id', 'user_agent'];
-
-  function accessCsvCell(value) {
-    if (value === null || value === undefined) return '';
-    var text = String(value);
-    // 防表格公式注入：与审计日志导出一致的处理。
-    if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
-    return text;
-  }
-
-  function accessCsvEscape(text) {
-    return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
-  }
-
-  function accessToCsv(records) {
-    var rows = [ACCESS_CSV_COLUMNS.join(',')];
-    (records || []).forEach(function (item) {
-      rows.push(ACCESS_CSV_COLUMNS.map(function (column) {
-        return accessCsvEscape(accessCsvCell(item[column]));
-      }).join(','));
-    });
-    return '\ufeff' + rows.join('\r\n');
-  }
-
-  function handlerAccessExport(opts) {
-    var body = (opts && opts.body) || {};
-    var format = body.format === 'json' ? 'json' : 'csv';
-    var reqBody = { format: 'json' };
-    ['from_ts', 'to_ts', 'source_ip', 'country', 'ban_state', 'identity', 'status', 'status_class',
-      'decision', 'kind', 'account', 'request_id', 'q', 'include_admin_poll'].forEach(function (key) {
-        if (body[key] !== undefined && body[key] !== null && body[key] !== '') reqBody[key] = body[key];
-      });
-    return apiPost('/api/admin/access/export', reqBody).then(function (payload) {
-      var records = (payload && Array.isArray(payload.records)) ? payload.records : [];
-      var truncated = !!(payload && payload.truncated);
-      if (format === 'json') {
-        return {
-          content: JSON.stringify({ records: records, exported_count: records.length, truncated: truncated }, null, 2),
-          filename: 'scrcpygate-access.json',
-          count: records.length,
-          truncated: truncated
-        };
-      }
-      return { content: accessToCsv(records), filename: 'scrcpygate-access.csv', count: records.length, truncated: truncated };
-    });
-  }
-
-  /* 访问记录设置（采集开关 + 保留档位）：走 /api/admin/settings，与日志保留同一通道。
-     只提交显式给出的字段，避免把另一项也一起回写。 */
-  function accessSettingsPayload(payload) {
-    var data = (payload && payload.data && typeof payload.data === 'object') ? payload.data : (payload || {});
-    var settings = data.settings || {};
-    return {
-      ok: true,
-      enabled: settings.accessLogEnabled === true,
-      retentionDays: settings.accessRetentionDays == null ? null : Number(settings.accessRetentionDays)
-    };
-  }
-
-  function handlerAccessSettingsUpdate(opts) {
-    var body = (opts && opts.body) || {};
-    var request = {};
-    if (body.accessLogEnabled !== undefined) request.accessLogEnabled = body.accessLogEnabled === true;
-    if (body.accessRetentionDays !== undefined) request.accessRetentionDays = Number(body.accessRetentionDays);
-    if (!Object.keys(request).length) return handlerUnsupported('没有需要保存的访问记录设置');
-    return apiPut('/api/admin/settings', request).then(accessSettingsPayload);
-  }
-
-  /* ---- IP 封禁（BAN）---- */
-  function banRow(row) {
-    return {
-      ip: String(row.ip || ''),
-      active: row.active !== false,
-      permanent: row.permanent === true,
-      expiresTs: row.expires_ts == null ? null : Number(row.expires_ts),
-      remainingSeconds: row.remaining_seconds == null ? null : Number(row.remaining_seconds),
-      reason: String(row.reason || ''),
-      actor: String(row.actor || ''),
-      createdTs: Number(row.created_ts || 0),
-      updatedTs: Number(row.updated_ts || 0),
-      revokedTs: row.revoked_ts == null ? null : Number(row.revoked_ts)
-    };
-  }
-
-  function handlerBanList(opts) {
-    var query = (opts && opts.query) || {};
-    return apiGet('/api/admin/ip-bans', query).then(function (payload) {
-      var data = (payload && payload.data && typeof payload.data === 'object') ? payload.data : (payload || {});
-      var page = data.page || {};
-      return {
-        items: (Array.isArray(data.items) ? data.items : []).map(banRow),
-        hasMore: page.has_more === true || page.hasMore === true,
-        offset: Number(page.offset) || 0,
-        counters: data.counters || {},
-        presets: Array.isArray(data.presets) ? data.presets : [],
-        maxSeconds: Number(data.max_seconds || 0),
-        snapshotTtlSeconds: Number(data.snapshot_ttl_seconds || 0)
-      };
-    });
-  }
-
-  function handlerBanCreate(opts) {
-    var body = (opts && opts.body) || {};
-    var request = { ip: String(body.ip || '').trim() };
-    if (body.preset) request.preset = String(body.preset);
-    if (body.seconds !== undefined && body.seconds !== null && body.seconds !== '') request.seconds = Number(body.seconds);
-    if (body.reason) request.reason = String(body.reason).slice(0, 200);
-    if (body.confirmSelfBan === true) request.confirmSelfBan = true;
-    return apiPost('/api/admin/ip-bans', request).then(function (payload) {
-      var data = (payload && payload.data && typeof payload.data === 'object') ? payload.data : (payload || {});
-      return {
-        ok: data.ok !== false,
-        ban: data.ban ? banRow(data.ban) : null,
-        closedConnections: Number(data.closed_connections || 0),
-        selfBan: data.self_ban === true,
-        counters: data.counters || {}
-      };
-    });
-  }
-
-  function handlerBanLift(opts) {
-    var body = (opts && opts.body) || {};
-    return apiDelete('/api/admin/ip-bans/' + encodeURIComponent(String(body.ip || '').trim())).then(function (payload) {
-      var data = (payload && payload.data && typeof payload.data === 'object') ? payload.data : (payload || {});
-      return { ok: data.ok !== false, ban: data.ban ? banRow(data.ban) : null, counters: data.counters || {} };
-    });
-  }
-
-  function handlerBanEvents(opts) {
-    var query = (opts && opts.query) || {};
-    var ip = String(query.ip || '').trim();
-    if (!ip) return handlerUnsupported('缺少要查询的 IP 地址');
-    var request = {};
-    if (query.limit) request.limit = Number(query.limit);
-    if (query.offset) request.offset = Number(query.offset);
-    return apiGet('/api/admin/ip-bans/' + encodeURIComponent(ip) + '/events', request).then(function (payload) {
-      var data = (payload && payload.data && typeof payload.data === 'object') ? payload.data : (payload || {});
-      return {
-        ip: ip,
-        items: (Array.isArray(data.items) ? data.items : []).map(function (item) {
-          return {
-            id: Number(item.id || 0),
-            ts: Number(item.ts || 0),
-            action: String(item.action || ''),
-            actor: String(item.actor || ''),
-            detail: item.detail && typeof item.detail === 'object' ? item.detail : {}
-          };
-        }),
-        hasMore: data.has_more === true || data.hasMore === true
-      };
-    });
-  }
-
-  /* ---- 地域限制（GEO）---- */
-  function geoStatusPayload(payload) {
-    var data = (payload && payload.data && typeof payload.data === 'object') ? payload.data : (payload || {});
-    var database = data.database || {};
-    var policy = data.policy || {};
-    return {
-      ok: true,
-      running: data.running === true,
-      jobState: String(data.job_state || 'idle'),
-      downloadSettings: data.download_settings || { source: 'github', editions: ['GeoLite2-City'], proxy_mode: 'system' },
-      events: Array.isArray(data.events) ? data.events : [],
-      credentialSource: String(data.credential_source || "none"),
-      credentialsManaged: data.credentials_managed === true,
-      credentialsSaved: data.credentials_saved === true,
-      credentialsError: String(data.credentials_error || ""),
-      credentialVerification: String(data.credential_verification || 'unverified'),
-      credentialCheckedTs: Number(data.credential_checked_ts || 0),
-      credentialVerifiedTs: Number(data.credential_verified_ts || 0),
-      accountIdPresent: data.account_id_present === true,
-      enabled: data.enabled !== false,
-      licenseKeyPresent: data.license_key_present === true,
-      downloadBase: String(data.download_base || ''),
-      edition: String(data.edition || ''),
-      intervalHours: Number(data.interval_hours || 0),
-      jitterSeconds: Number(data.jitter_seconds || 0),
-      minManualIntervalSeconds: Number(data.min_manual_interval_seconds || 0),
-      retryAfterSeconds: Number(data.retry_after_seconds || 0),
-      retryIntervalSeconds: Number(data.retry_interval_seconds || 30),
-      maxDownloadsPerDay: Number(data.max_downloads_per_day || 0),
-      downloadsToday: Number(data.downloads_today || 0),
-      attemptsToday: Number(data.attempts_today || 0),
-      canUpdateNow: data.can_update_now === true,
-      blockedReason: String(data.blocked_reason || ''),
-      lastSuccessTs: Number(data.last_success_ts || 0),
-      lastError: String(data.last_error || ''),
-      lastHttpError: data.last_http_error || {},
-      lastErrorTs: Number(data.last_error_ts || 0),
-      nextDueTs: Number(data.next_due_ts || 0),
-      removedOldDatabases: Number(data.removed_old_databases || 0),
-      oldDatabaseMaxAgeDays: Number(data.old_database_max_age_days || 0),
-      databaseAvailable: database.available === true,
-      databaseFile: String(database.file || ''),
-      databaseType: String(database.type || ''),
-      cityAvailable: database.city_available === true,
-      progress: (function (raw) {
-        var source = raw && typeof raw === 'object' ? raw : {};
-        return {
-          stage: String(source.stage || 'idle'),
-          edition: String(source.edition || ''),
-          index: Number(source.index || 0),
-          count: Number(source.count || 0),
-          percent: Math.max(0, Math.min(100, Number(source.percent || 0))),
-          downloadedBytes: Number(source.downloaded_bytes || 0),
-          totalBytes: Number(source.total_bytes || 0)
-        };
-      })(data.progress),
-      databaseEpoch: Number(database.epoch || 0),
-      databaseSizeBytes: Number(database.size_bytes || 0),
-      databases: Array.isArray(data.databases) ? data.databases : [],
-      uploadMaxBytes: Number(data.upload_max_bytes || 268435456),
-      uploadArchiveMaxBytes: Number(data.upload_archive_max_bytes || 134217728),
-      databaseError: String(database.error || ''),
-      mode: String(policy.mode || 'off'),
-      forcedOff: policy.forced_off === true,
-      allowedCountries: Array.isArray(policy.allowed_countries) ? policy.allowed_countries : [],
-      unknownAction: String(policy.unknown_action || 'deny'),
-      allowCidrs: Array.isArray(policy.allow_cidrs) ? policy.allow_cidrs : [],
-      maxAllowedCountries: Number(data.max_allowed_countries || 0),
-      maxAllowCidrs: Number(data.max_allow_cidrs || 0)
-    };
-  }
-
-  function geoSimulation(payload) {
-    var data = (payload && payload.data && typeof payload.data === 'object') ? payload.data : (payload || {});
-    var sim = data.simulation && typeof data.simulation === 'object' ? data.simulation : data;
-    return {
-      ok: true,
-      ip: String(sim.ip || ''),
-      ipClass: String(sim.ip_class || ''),
-      country: String(sim.country || ''),
-      would: String(sim.would || ''),
-      reason: String(sim.reason || ''),
-      mode: String(sim.mode || ''),
-      self: sim.self === true,
-      databaseAvailable: sim.database_available === true,
-      databaseError: String(sim.database_error || '')
-    };
-  }
-
-  function handlerGeoStatus() {
-    return apiGet('/api/admin/geo/status', {}).then(geoStatusPayload);
-  }
-
-  function handlerGeoCheck() {
-    return apiPost('/api/admin/geo/check', {}).then(function (payload) {
-      var data = (payload && payload.data && typeof payload.data === 'object') ? payload.data : (payload || {});
-      return { ok: data.ok !== false, status: geoStatusPayload(data.status || {}) };
-    });
-  }
-
-  function handlerGeoSimulate(opts) {
-    var query = (opts && opts.query) || {};
-    var request = {};
-    ['ip', 'mode', 'countries', 'unknown_action', 'allow_cidrs'].forEach(function (key) {
-      if (query[key] !== undefined && query[key] !== null) request[key] = query[key];
-    });
-    return apiGet('/api/admin/geo/simulate', request).then(geoSimulation);
-  }
-
-  function handlerGeoPreview(opts) {
-    var body = (opts && opts.body) || {};
-    return apiPost('/api/admin/geo/preview', body).then(geoSimulation);
-  }
-
-  /* 地域设置走 /api/admin/settings；被自锁预检拦下（409）时把状态回传给界面，
-     由界面显示警告并要求显式确认后再提交（绝不能默默拦住不说原因）。 */
-  function handlerGeoSettingsUpdate(opts) {
-    var body = (opts && opts.body) || {};
-    var request = {};
-    if (body.geoMode !== undefined) request.geoMode = String(body.geoMode);
-    if (body.geoAllowedCountries !== undefined) request.geoAllowedCountries = String(body.geoAllowedCountries);
-    if (body.geoUnknownAction !== undefined) request.geoUnknownAction = String(body.geoUnknownAction);
-    if (body.geoAllowCidrs !== undefined) request.geoAllowCidrs = String(body.geoAllowCidrs);
-    if (body.geoConfirmSelfLock === true) request.geoConfirmSelfLock = true;
-    if (!Object.keys(request).length) return handlerUnsupported('没有需要保存的地域设置');
-    return apiPut('/api/admin/settings', request).then(function () {
-      // 保存本身已经成功。这里再取一次状态只为刷新界面：如果管理员刚把自己锁在外面，
-      // 这次刷新必然 403——不能因此把「保存成功」报成失败（那会让人以为设置没生效而反复重试）。
-      return handlerGeoStatus().then(function (status) {
-        return { ok: true, status: status };
-      }).catch(function () {
-        return { ok: true, status: null, refreshFailed: true };
-      });
-    }).catch(function (error) {
-      var detail = error && error.detail ? error.detail : {};
-      var status = Number(detail.status || 0);
-      var headers = detail.headers || {};
-      var selfLock = String(headers['x-geo-self-lockout'] || headers['X-Geo-Self-Lockout'] || '') === '1';
-      if (selfLock || (status === 409 && /自锁|self.lock|lockout|自己的来源/i.test((error && error.message) || ""))) {
-        return { ok: false, selfLockBlocked: true, message: (error && error.message) || '' };
-      }
-      throw error;
-    });
-  }
-
-  function handlerAuthLogout() {
-    return apiPost('/api/auth/logout', {}).then(function (payload) {
-      return payload || { ok: true };
-    });
-  }
-
   function handlerAccountPassword(opts) {
     var body = (opts && opts.body) || {};
     return apiPut('/api/account/password', {
@@ -2803,65 +2123,22 @@
   }
 
   const media = window.ScrcpyGateMirrorTransport?.({
-    Api, state, apiPost, apiRequest, requireSuccessful, unsupportedError, httpStatus, dispatch, wsBase,
+    Api, state, apiPost, apiRequest, requireSuccessful, unsupportedError, httpStatus, wsBase,
     currentUserIsAdmin, pad2, browserDeviceId, adaptQuality, adoptViewerStopSettings, currentLatencyTuning,
     PROFILE_LATENCY_TUNING, profileWidth, profileHeight, targetVideoMbps
   });
   const shared = { state, apiGet, apiPost, apiPut, apiRequest, requireSuccessful, settingBoolean, userStatusOf, dateStr };
-  var HANDLERS = {
+  Api.register({
     ...media?.handlers,
     ...window.ScrcpyGateUsersApi?.({ ...shared, calendarDaysUntil, expiryEpoch }),
     ...window.ScrcpyGateAlasApi?.({ ...shared, dashboardAlasEntry, deviceConnection, fmtTs, unsupportedError }),
-    'auth.login': handlerAuthLogin,
-    'auth.logout': handlerAuthLogout,
-    'session.current': handlerSessionCurrent,
     'account.password': handlerAccountPassword,
-    'account.password-reminder.dismiss': handlerAccountPasswordReminderDismiss,
-    'login.guard': handlerLoginGuard,
-    'login.guard.update': handlerLoginGuardUpdate,
-    'login.guard.unlock': handlerLoginGuardUnlock,
     'account.policy': handlerAccountPolicy,
     'account.policy.update': handlerAccountPolicyUpdate,
     'logs.retention': handlerLogRetention,
     'logs.retention.update': handlerLogRetentionUpdate,
-    'access.summary': handlerAccessSummary,
-    'access.records': handlerAccessRecords,
-    'access.hints': handlerAccessHints,
-    'access.status': handlerAccessStatus,
-    'access.export': handlerAccessExport,
-    'access.settings.update': handlerAccessSettingsUpdate,
-    'ban.list': handlerBanList,
-    'ban.create': handlerBanCreate,
-    'ban.lift': handlerBanLift,
-    'ban.events': handlerBanEvents,
-    'geo.credentials.save': function (opts) { return apiPut('/api/admin/geo/credentials', (opts && opts.body) || {}); },
-    'geo.credentials.clear': function () { return apiDelete('/api/admin/geo/credentials'); },
-    'geo.schedule.save': function (opts) { return apiPut('/api/admin/geo/schedule', (opts && opts.body) || {}); },
-    'geo.downloads.save': function (opts) { return apiPut('/api/admin/geo/downloads', (opts && opts.body) || {}); },
-    'geo.database.delete': function (opts) { return apiDelete('/api/admin/geo/databases/' + encodeURIComponent((opts && opts.params && opts.params.edition) || '')); },
-    'geo.status': handlerGeoStatus,
-    'geo.check': handlerGeoCheck,
-    'geo.upload': function (opts) {
-      // File bodies bypass mirroring diagnostics; keep shared auth/CSRF/error handling.
-      return Api.request('/api/admin/geo/upload', { method: 'POST', body: opts.file,
-        query: { edition: opts.edition, format: opts.format }, timeout: 660000 });
-    },
-    'geo.simulate': handlerGeoSimulate,
-    'geo.preview': handlerGeoPreview,
-    'geo.settings.update': handlerGeoSettingsUpdate,
     'dashboard.overview': handlerDashboardOverview,
-    'workbench.snapshot': handlerWorkbenchSnapshot,
     'devices.list': handlerDevicesList,
-    'sessions.control.transfer': function (opts) {
-      var params = (opts && opts.params) || {};
-      var body = (opts && opts.body) || {};
-      var deviceId = body.deviceId || params.deviceId;
-      var targetClientId = body.targetClientId || body.target_client_id;
-      if (!deviceId || !targetClientId) return handlerUnsupported('缺少控制权转交目标');
-      return apiPost('/api/admin/devices/' + encodeURIComponent(deviceId) + '/control/transfer', {
-        target_client_id: targetClientId
-      }).then(function (payload) { return requireSuccessful(payload, '控制权转交失败'); });
-    },
     'quality.config': handlerQualityConfig,
     'quality.update': handlerQualityUpdate,
     'mirror.fullscreen': handlerMirrorFullscreen,
@@ -2878,12 +2155,9 @@
     'devices.create': handlerDevicesCreate,
     'devices.update': handlerDevicesUpdate,
     'devices.delete': handlerDevicesDelete,
-    'permissions.catalog': function () { return apiGet('/api/admin/permissions'); },
     'logs.list': handlerLogsList,
     'logs.audit': handlerLogsAudit,
     'logs.audit.detail': handlerLogsAuditDetail,
-    'alerts.list': handlerAdminAlerts,
-    'alerts.resolve': handlerAdminAlertResolve,
     'logs.export': handlerLogsExport,
     'logs.storage': function () {
       return Api.request('/api/admin/logs/storage', { method: 'GET', force: true, cache: false });
@@ -2913,54 +2187,7 @@
     'devices.permission.request': function () { return handlerUnsupported('该功能暂未支持：请由管理员在后台直接调整设备权限'); },
     'account.renewal.request': function () { return handlerUnsupported('该功能暂未支持：请由管理员在后台延长账户有效期'); },
     'users.renewal.request': function () { return handlerUnsupported('该功能暂未支持：请由管理员在后台延长账户有效期'); }
-  };
-
-  /* ---------------- 拦截与安装 ---------------- */
-
-  var originalConfigured = Api.configured ? Api.configured.bind(Api) : function (name, opts) { return Api.call(name, opts); };
-  var originalIsConfigured = Api.isConfigured ? Api.isConfigured.bind(Api) : function (name) { return false; };
-
-  function dispatch(name, opts) {
-    var handler = HANDLERS[name];
-    if (handler) {
-      // Invoke local handlers in the originating event stack. Mobile and
-      // desktop browsers may reject focus() for the hidden keyboard proxy
-      // once user activation has crossed a Promise microtask boundary.
-      try {
-        return Promise.resolve(handler(opts || {}));
-      } catch (error) {
-        return Promise.reject(error);
-      }
-    }
-    return originalConfigured(name, opts);
-  }
-
-  Api.configured = function (name, opts) { return dispatch(name, opts); };
-  Api.get = function (name, opts) { return dispatch(name, Object.assign({}, opts, { method: 'GET' })); };
-  Api.post = function (name, opts) { return dispatch(name, Object.assign({}, opts, { method: 'POST' })); };
-  Api.put = function (name, opts) { return dispatch(name, Object.assign({}, opts, { method: 'PUT' })); };
-  Api.patch = function (name, opts) { return dispatch(name, Object.assign({}, opts, { method: 'PATCH' })); };
-  Api.del = function (name, opts) { return dispatch(name, Object.assign({}, opts, { method: 'DELETE' })); };
-  Api.isConfigured = function (name) { return !!HANDLERS[name] || originalIsConfigured(name); };
-
-  /* ---------------- 全局退出登录委托 ---------------- */
-
-  document.addEventListener('click', function (event) {
-    // 退出登录只认账户菜单里的危险项：这里曾经是全局的 `.menu-item.danger`，
-    // 于是任何页面只要用这个类做「删除/停用」这类危险动作，点一下就把自己登出了。
-    // 账户菜单都是 `.menu-panel`（8 个后台页），/mirror 用 `.logout`/`data-logout`。
-    var target = event.target && event.target.closest ? event.target.closest('.menu-item.logout, .menu-panel .menu-item.danger, [data-logout], #up-logout') : null;
-    if (!target) return;
-    event.preventDefault();
-    event.stopPropagation();
-    handlerAuthLogout({}).then(function () {
-      try { window.location.href = '/login'; } catch (e) {}
-    }).catch(function () {
-      try { document.dispatchEvent(new CustomEvent('scrcpygate:logout-failed')); } catch (e) {}
-    });
-  }, true);
-
-  /* ---------------- 公开工具(供调试/测试) ---------------- */
+  });
 
   window.ScrcpyGateV2 = {
     ...media?.publicApi,
@@ -2983,7 +2210,6 @@
     adaptRuntimeLogs: adaptRuntimeLogs,
     // 本浏览器的稳定设备标识（同一台设备进出记录/登录会话都用它）。
     browserDeviceId: browserDeviceId,
-    deviceIdentity: { browserId: browserDeviceId },
     getWorkbenchAlasVisible: function () { return state.workbenchAlasVisible !== false; },
     getWorkbenchFeatures: function () { return state.workbenchFeatures || null; },
     getWorkbenchLayout: function () { return state.workbenchLayout || null; },

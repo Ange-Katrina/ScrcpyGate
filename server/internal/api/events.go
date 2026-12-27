@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"github.com/Ange-Katrina/ScrcpyGate/server/internal/storage"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"net/http"
@@ -50,11 +49,9 @@ func (s *Server) Close() {
 	h.mu.Lock()
 	h.closing = true
 	h.mu.Unlock()
-	s.geoCancel()
 	h.revoke("", "")
 	s.mirrors.Close()
 	h.pending.Wait()
-	s.records.history.Close()
 }
 
 // revoke wakes all matching handlers without holding a lock around network writes.
@@ -140,10 +137,7 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 		c.Close(4403, "session revoked")
 		return
 	}
-	id := storage.Token(16)
-	s.records.join(p, id, "", u.ip, r.UserAgent())
-	defer s.records.leave(id)
-	if send(M{"type": "hello", "username": u.Name, "client_id": id, "sessions": s.publicSessions(u)}) != nil {
+	if send(M{"type": "hello", "username": u.Name, "sessions": s.publicSessions(u)}) != nil {
 		return
 	}
 	ticker := time.NewTicker(time.Duration(max(1, s.cfg.Int("EVENT_SESSION_RECHECK_SECONDS", 10))) * time.Second)

@@ -101,7 +101,7 @@ test('admin and workbench pages load only the adapters their actions use', () =>
     const main = assets.findIndex(s=>s.includes('v2-adapter.js'));
     if (main < 0) continue;
     const needs = {
-      'mirror-transport':['admin','devices','mirror','mirror-admin'],
+      'mirror-transport':['mirror'],
       'alas-api':['admin','devices','mirror','users','alas'],
       'users-api':['devices','users']
     };

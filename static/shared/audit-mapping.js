@@ -7,8 +7,6 @@
 
   var ACTION_TITLES = {
     video_runtime_update: '保存投屏运行设置', runtime_settings_update: '保存系统运行设置',
-    geo_database_import: '手动上传地区库',
-    geo_database_delete: '删除地区库',
     login: '登录', login_success: '登录成功', login_failed: '登录失败', login_rate_limited: '登录请求被限流', logout: '退出登录',
     user_created: '创建用户', user_updated: '更新用户', user_deleted: '删除用户', user_upsert: '保存用户', user_create: '创建用户', user_update: '更新用户', user_delete: '删除用户',
     password_changed: '修改密码', password_change: '修改密码', password_reminder_set: '安排改密提醒', password_reminder_dismissed: '跳过改密提醒', permission_set: '更新设备权限', permission_granted: '授予设备权限', permission_revoked: '撤销设备权限', permission_updated: '更新设备权限',
@@ -25,13 +23,11 @@
     alas_connection_check: '检测 ALAS 连接', alas_config_save: '保存 ALAS 配置',
     alas_embed_open: '打开 ALAS 页面', alas_embed_close: '关闭 ALAS 页面',
     alas_embed_error: 'ALAS 页面异常', alas_embed_denied: '拒绝访问 ALAS 页面', alas_embed_proxy_failed: 'ALAS 页面代理失败', alas_embed_ws_denied: '拒绝 ALAS WebSocket', alas_embed_ws_failed: 'ALAS WebSocket 失败', alas_settings: 'ALAS 设置', alas_access: '访问 ALAS', alas_admin_toggle: '切换 ALAS 服务',
-    alas_binding: '绑定 ALAS 配置', runtime_log_cleanup: '清理历史运行日志', audit_export: '导出日志', audit_integrity_check: '检查日志完整性', integrity_check: '检查日志完整性', alert_resolve: '处理告警',
+    alas_binding: '绑定 ALAS 配置', runtime_log_cleanup: '清理历史运行日志', audit_export: '导出日志', audit_integrity_check: '检查日志完整性', integrity_check: '检查日志完整性', access_export: '导出访问明细',
     ui_settings_update: '更新界面设置', ui_settings_import: '导入界面设置', ui_settings_reset: '重置界面设置', ui_settings_maintenance: '维护界面设置', admin_access: '访问管理后台', authentication: '认证访问', account_expired: '账户到期访问', page_index: '进入投屏工作台', page_admin: '进入管理后台', mirror_switch_cleanup: '清理切换投屏', audit: '审计操作', csrf_validation: '安全校验', http_boundary: 'HTTP 边界校验', http_operation: 'HTTP 请求失败', http_request: 'HTTP 请求', websocket_access: 'WebSocket 访问', connect: '建立连接', authorization: '授权校验', downstream: '下游消息', message: '消息处理', exception: '发生异常'
   };
   var ACTION_TITLES_EN = {
     video_runtime_update: 'Save streaming settings', runtime_settings_update: 'Save system settings',
-    geo_database_import: 'Upload geolocation database',
-    geo_database_delete: 'Delete geolocation database',
     login: 'Sign in', login_success: 'Sign in', login_failed: 'Sign in failed', login_rate_limited: 'Sign-in rate limited', logout: 'Sign out',
     user_created: 'Create user', user_updated: 'Update user', user_deleted: 'Delete user', user_upsert: 'Save user', user_create: 'Create user', user_update: 'Update user', user_delete: 'Delete user',
     password_changed: 'Change password', password_change: 'Change password', password_reminder_set: 'Schedule password reminder', password_reminder_dismissed: 'Dismiss password reminder', permission_set: 'Update device access', permission_granted: 'Grant device access', permission_revoked: 'Revoke device access', permission_updated: 'Update device access',
@@ -48,7 +44,7 @@
     alas_connection_check: 'Check ALAS connection', alas_config_save: 'Save ALAS config',
     alas_embed_open: 'Open ALAS page', alas_embed_close: 'Close ALAS page',
     alas_embed_error: 'ALAS page error', alas_embed_denied: 'Deny ALAS page', alas_embed_proxy_failed: 'ALAS proxy failed', alas_embed_ws_denied: 'Deny ALAS WebSocket', alas_embed_ws_failed: 'ALAS WebSocket failed', alas_settings: 'ALAS settings', alas_access: 'Open ALAS', alas_admin_toggle: 'Change ALAS service state',
-    alas_binding: 'Bind ALAS config', runtime_log_cleanup: 'Remove rotated runtime logs', audit_export: 'Export logs', audit_integrity_check: 'Check log integrity', integrity_check: 'Check log integrity', alert_resolve: 'Resolve alert',
+    alas_binding: 'Bind ALAS config', runtime_log_cleanup: 'Remove rotated runtime logs', audit_export: 'Export logs', audit_integrity_check: 'Check log integrity', integrity_check: 'Check log integrity', access_export: 'Export access records',
     ui_settings_update: 'Update UI settings', ui_settings_import: 'Import UI settings', ui_settings_reset: 'Reset UI settings', ui_settings_maintenance: 'Maintain UI settings', admin_access: 'Open admin panel', authentication: 'Authentication access', account_expired: 'Expired account access', page_index: 'Open casting workspace', page_admin: 'Open admin panel', mirror_switch_cleanup: 'Clean up switched cast', audit: 'Audit action', csrf_validation: 'Security validation', http_boundary: 'HTTP boundary check', http_operation: 'HTTP request failed', http_request: 'HTTP request', websocket_access: 'WebSocket access', connect: 'Establish connection', authorization: 'Authorization check', downstream: 'Downstream message', message: 'Message handling', exception: 'Exception'
   };
   // Runtime events are also shown in the dashboard. Keep the producer's

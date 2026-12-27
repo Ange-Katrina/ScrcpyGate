@@ -19,8 +19,9 @@ def main():
             constructor(url) { this.url = url; sockets.push(this); }
             close() { this.closed = true; }
           };
-          window.ScrcpyGateApi = {};
         }""")
+        page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared/api.js"))
+        page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared/session.js"))
         page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared/raw-v2.js"))
         page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared/viewer-policy.js"))
         page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared/mirror-transport.js"))

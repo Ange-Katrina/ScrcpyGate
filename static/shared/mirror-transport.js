@@ -2,7 +2,7 @@
 
 // 投屏、控制和诊断共享同一条观看会话，离开工作台时由此模块释放。
 window.ScrcpyGateMirrorTransport = function createMirrorTransport({
-    Api, state, apiPost, apiRequest, requireSuccessful, unsupportedError, httpStatus, dispatch, wsBase,
+    Api, state, apiPost, apiRequest, requireSuccessful, unsupportedError, httpStatus, wsBase,
     currentUserIsAdmin, pad2, browserDeviceId, adaptQuality, adoptViewerStopSettings, currentLatencyTuning,
     PROFILE_LATENCY_TUNING, profileWidth, profileHeight, targetVideoMbps
 }) {
@@ -15,7 +15,7 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
   // 需要新关键帧时向服务端发 player_reset 的最小间隔（服务端 VIDEO_RESET_COOLDOWN
   // 是 0.75s，这里略大一点，避免把无谓的控制消息打到设备上）。
   var VIDEO_KEYFRAME_REQUEST_INTERVAL_MS = 900;
-  // 投屏诊断时间线保存在浏览器内存中；同意参与多端记录后可上传给发起端汇总。
+  // 投屏诊断时间线保存在浏览器内存中，仅由本机面板查看和导出。
   // 保留最近 800 条事件；超过上限时移除最早的事件。
   var VIDEO_RECORD_LIMIT = 800;
   var VIDEO_RECORD_RATE_REPORT_MS = 60000;   // 码率样本最短间隔
@@ -1051,7 +1051,7 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
   function startCadence() {
     var capture = recordCapture, el = state.videoEl, ws = state.videoSocket;
     function current() {
-      return capture === recordCapture && capture.device === mirrorRecordDeviceId() && videoRecordAllowed() &&
+      return capture === recordCapture && capture.device === localRecordDeviceId() && videoRecordAllowed() &&
         state.videoEl === el && state.videoSocket === ws && ws.readyState === 1 && state.watchActive && state.videoFrameReady;
     }
     if (cadence || !capture || !el || !ws || document.hidden || !window.ScrcpyGateCadence || !current()) return;
@@ -1062,7 +1062,7 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
         return {media:r.media, device_to_gateway_video:r.device_to_gateway_video, ice_path:r.ice_path};
       },
       emit:function (kind, level, text, data, stamp) {
-        if (capture === recordCapture && capture.device === mirrorRecordDeviceId()) videoRecord(kind, level, text, data, stamp);
+        if (capture === recordCapture && capture.device === localRecordDeviceId()) videoRecord(kind, level, text, data, stamp);
       }
     });
   }
@@ -1414,8 +1414,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
     // 换设备必须丢弃上一台设备的控制通道,否则按键/手势会继续发到旧设备。
     if (deviceChanged) {
       closeControlSocket();
-      state.recordInvite = null;
-      state.recordInviteClientId = '';
     }
     closeVideoSocket(deviceChanged);
     state.videoSocketDevice = deviceId;
@@ -1433,11 +1431,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
     var queryParts = [];
     if (window.ScrcpyGateRTC && window.ScrcpyGateRTC.supported()) queryParts.push('rtc=1');
     if (state.viewerToken) queryParts.push('viewer_token=' + encodeURIComponent(state.viewerToken));
-    // 带上稳定的浏览器设备标识：服务端据此判断「是不是同一台设备」，投屏记录里的 id
-    // 因此不会每次进出都变（连接级 client_id 每次握手都会变）。
-    queryParts.push('browser_id=' + encodeURIComponent(browserDeviceId()));
-    // Defer the automatic invitation until the authenticated HTTP resume check.
-    if (readParticipantClaim(deviceId) || readRecordClaims(deviceId).length) queryParts.push('record_resume=1');
     if (queryParts.length) query = '?' + queryParts.join('&');
     var url = wsBase() + '/ws/devices/' + encodeURIComponent(deviceId) + '/video' + query;
     rawRecord('state', 'video_socket_open', { url: url, retry: state.videoRetryCount || 0 });
@@ -1508,25 +1501,8 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
           }
           return;
         }
-        // Keep unrecognized signaling payloads out of diagnostic recordings.
         if (typeof msg.type === 'string' && msg.type.startsWith('rtc_')) return;
-        if (msg.type === 'record_upload_request' || msg.type === 'record_stopped') {
-          handleRecordTerminalNotice(msg, deviceId);
-          return;
-        }
-        if (msg.type === 'record_session' && msg.session && msg.session.stopped) {
-          applyRecordSession(msg, deviceId);
-          return;
-        }
-        if (msg.type === 'record_upload_confirmed' && msg.session) {
-          recordUploadConfirmed(String(msg.session), deviceId);
-          return;
-        }
-        if (msg.type === 'record_resume_ready' || msg.type === 'record_resume_stopped') {
-          handleRecordResumeNotice(msg, deviceId);
-          return;
-        }
-        if (msg.type !== 'record_bundle') rawRecord('ws-in', String(msg.type || 'unknown'), msg);
+        rawRecord('ws-in', String(msg.type || 'unknown'), msg);
         if (msg.type === 'hello') {
           if (msg.policy) adoptViewerStopSettings(msg.policy);
           if (state.videoSocket !== ws) return;
@@ -1548,8 +1524,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
           // 画面（含中断后的重连）一旦握手成功，就核对一次控制权是否还在自己手上。
           linkViewerControl();
           revalidateControlOwnership();
-          // 多端投屏记录：握手后对齐会话（晚到者补邀请、发起端刷新页面后拿回主导权）。
-          attachMirrorRecord();
           if (msg.session && msg.session.video) {
             var v = msg.session.video;
             // Open the local MSE source while the encoder prepares its IDR.
@@ -1591,24 +1565,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
         } else if (msg.type === 'mirror_status' || msg.type === 'session_update') {
           if (msg.session) state.session = Object.assign({}, state.session || {}, msg.session);
           emitViewerUpdate(state.session, deviceId);
-        } else if (msg.type === 'record_invite') {
-          // 管理员发起了多端记录：本端是被邀请的观看端，交给页面弹窗询问是否参与。
-          state.recordInvite = msg;
-          state.recordInviteClientId = String(msg.client_id || '') || currentRecordClientId();
-          emitRecordEvent('scrcpygate:record-invite', msg);
-        } else if (msg.type === 'record_session') {
-          applyRecordSession(msg, deviceId);
-        } else if (msg.type === 'record_participant') {
-          applyRecordParticipant(msg, deviceId);
-        } else if (msg.type === 'record_bundle') {
-          receiveRecordBundle(msg, deviceId);
-        } else if (msg.type === 'record_stream_stopped') {
-          // 画面停了但记录会话仍在（服务端不再因为停流终止记录）：只提示，不动状态。
-          var recording = scopedRecordSession(deviceId);
-          if (recording && recording.session === msg.session && currentBundleScope().session === msg.session) {
-            recording.stream_stopped = true;
-            emitRecordEvent('scrcpygate:record-stream-stopped', msg);
-          }
         }
         return;
       }
@@ -1738,7 +1694,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
       if (state.videoSocket !== ws) return;
       var stablePlayback = state.videoFrameReady && Number.isFinite(ws.sgPlayableAt) &&
         performance.now() - ws.sgPlayableAt >= VIDEO_STABLE_MS;
-      stopRecordAttachAttempts();
       stopRTC();
       clearFirstFrameWatchdog();
       state.videoSocket = null;
@@ -1798,8 +1753,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
 
   function closeVideoSocket(destroy) {
     var hadSocket = !!state.videoSocket;
-    stopRecordAttachAttempts();
-    stopRecordReceivers();
     cancelTouchCadence();
     stopRTC();
     cancelVideoReconnect();
@@ -1873,12 +1826,7 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
 
   function videoRecordAllowed() {
     if (state.authInvalid) return false;
-    if (recordCapture) {
-      var deviceId = mirrorRecordDeviceId();
-      if (recordCapture.role === 'local' && !recordCapture.device) recordCapture.device = deviceId;
-      if (recordCapture.device !== deviceId) return false;
-      return recordCapture.role === 'local' ? recordAdministrator() : !!state.recordArmed;
-    }
+    if (recordCapture) return recordCapture.device === localRecordDeviceId() && recordAdministrator();
     return !recordCapturePaused && recordAdministrator();
   }
 
@@ -1958,7 +1906,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
       data: data && typeof data === 'object' ? data : null
     };
     state.videoRecord.push(entry);
-    queueRecordEvent(entry);
     if (!state.videoRecordFirstAt) state.videoRecordFirstAt = entry.t;
     if (state.videoRecord.length > VIDEO_RECORD_LIMIT) {
       state.videoRecord.splice(0, state.videoRecord.length - VIDEO_RECORD_LIMIT);
@@ -2011,7 +1958,7 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
       until: 0,
       duration_ms: 0,
       last_rate_mbps: state.videoRateMbps || 0,
-      device_id: mirrorRecordDeviceId()
+      device_id: localRecordDeviceId()
     };
     for (var i = 0; i < list.length; i++) {
       var entry = list[i];
@@ -2071,7 +2018,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
       'ScrcpyGate 投屏记录',
       '设备: ' + (device || '-') + '  条数: ' + entries.length + '  导出时间: ' + new Date().toISOString()
     ];
-    if (typeof timeline.record_session === 'string' && timeline.record_session) lines.push('会话: ' + timeline.record_session);
     if (route && typeof route === 'object') {
       // Remote timeline fields are data, not trusted formatters or labels.
       var safeRoute = {};
@@ -2103,9 +2049,9 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
     return recordTimelineText(timeline, timeline.device_id);
   }
 
-  function emptyLocalRecord(deviceId, sessionId) {
+  function emptyLocalRecord(deviceId) {
     return {
-      device_id: deviceId, record_session: sessionId, browser_id: browserDeviceId(), client_id: '',
+      device_id: deviceId,
       transport: '', media_route: null, fps: 0, mbps: 0,
       raw: { entries: [], stats: { total: 0 } }, generated_at: new Date().toISOString(),
       stats: { total: 0, warn: 0, error: 0, device_id: deviceId }, entries: []
@@ -2113,16 +2059,11 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
   }
 
   function videoRecordJson() {
-    var deviceId = mirrorRecordDeviceId();
-    if (!liveRecordMatchesDevice()) return emptyLocalRecord(deviceId, '');
+    var deviceId = localRecordDeviceId();
+    if (!liveRecordMatchesDevice()) return emptyLocalRecord(deviceId);
     var route = mediaRouteSnapshot();
     return {
       device_id: deviceId,
-      record_session: recordLiveScope ? recordLiveScope.session : '',
-      capture_id: recordLiveScope ? recordLiveScope.captureId : '',
-      record_scope: recordLiveScope ? recordLiveScope.role : 'ambient',
-      browser_id: browserDeviceId(),
-      client_id: currentRecordClientId(),
       transport: route.media || '',
       media_route: route,
       fps: state.videoFps || 0,
@@ -2208,10 +2149,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
       try { subs[i](entry); } catch (e) {}
     }
     return entry;
-  }
-
-  function rawRecordState(kind, payload) {
-    return rawRecord('state', kind, payload);
   }
 
   function rawRecordOut(payload) {
@@ -2317,1019 +2254,63 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
     return rawRecord('env', 'snapshot', env);
   }
 
-  function trimRawForUpload(timeline) {
-    // 服务端对上传体积有兜底上限（默认 2 MiB）：原始层优先保留最新的，
-    // 并明确标出被裁剪的条数，避免「看起来完整其实被截了」。
-    try {
-      var raw = timeline && timeline.raw;
-      if (!raw || !raw.entries) return timeline;
-      var budget = RAW_UPLOAD_BYTE_BUDGET;
-      var kept = raw.entries.slice();
-      var trimmed = 0;
-      while (kept.length && JSON.stringify(kept).length > budget) {
-        kept.shift();
-        trimmed += 1;
-      }
-      raw.entries = kept;
-      raw.stats = Object.assign({}, raw.stats, { trimmed_for_upload: trimmed, upload_budget_bytes: budget });
-      return timeline;
-    } catch (e) {
-      return timeline;
-    }
-  }
-  /* ---------------- 多端投屏记录（同设备多观看端协同，服务端只做内存中继） ----------------
-     流程：管理员点「多端记录」→ 服务端建内存会话并给同设备其他观看端下发邀请 →
-     被邀请端弹窗确认 → 管理员停止记录 → 服务端请各参与端上传 → 各端上传**完整**记录 →
-     发起端通过有界、有回执的短时收件箱接收，用于汇总/导出。全程不落盘。 */
-
-  function emitRecordEvent(name, detail) {
-    try { document.dispatchEvent(new CustomEvent(name, { detail: detail || {} })); } catch (e) {}
-  }
-
-  // Recovery credentials belong to the same tab and login, not everyone
-  // signed into this account. Never attach a credential to a WebSocket URL.
-  var RECORD_OWNER_CLAIMS_KEY = 'scrcpygate-record-owner-claims';
-  var RECORD_OWNER_CLAIM_LIMIT = 16;
-  var RECORD_PARTICIPANT_CLAIM_PREFIX = 'scrcpygate-record-participant:';
-  var recordParticipantClaims = Object.create(null);
-  var recordOwnerClaims = null;
-  var recordReceivers = new Map();
-  var recordAttachAttempts = new Map();
-  var RECORD_ATTACH_MAX_WAIT_MS = 45000;
-  var RECORD_ATTACH_HTTP_TIMEOUT_MS = 5000;
   var recordCapture = null;
   var recordLiveScope = null;
-  var recordLocalSerial = 0;
-  var recordBook = new Map();
-  var RECORD_BOOK_LIMIT = 16;
   var recordCapturePaused = false;
-  var recordConsentAttempt = null;
-  var recordClosedCaptures = new Map();
-  var RECORD_CLOSED_CAPTURE_LIMIT = 64;
-  var RECORD_FROZEN_CAPTURE_LIMIT = 4;
 
-  function captureKey(deviceId, sessionId) {
-    return JSON.stringify([deviceId, sessionId]);
+  // localRecordDeviceId scopes the local diagnostic ring to its active device.
+  function localRecordDeviceId() {
+    return String(state.videoSocketDevice || state.deviceId || '');
   }
 
+  // liveRecordMatchesDevice prevents a previous device's diagnostics from leaking into the current view.
   function liveRecordMatchesDevice() {
-    return !recordLiveScope || recordLiveScope.device === mirrorRecordDeviceId();
+    return !recordLiveScope || recordLiveScope.device === localRecordDeviceId();
   }
 
+  // markLiveRecordScope resets diagnostic buffers when the selected device changes.
   function markLiveRecordScope() {
-    if (recordCapture) return; // an explicit capture has already set its ring identity
-    var deviceId = mirrorRecordDeviceId();
+    if (recordCapture) return;
+    var deviceId = localRecordDeviceId();
     if (recordLiveScope && recordLiveScope.device === deviceId) return;
     videoRecordClear();
     videoRecordRawClear();
-    recordLiveScope = { device: deviceId, session: '', captureId: '', role: 'ambient' };
+    recordLiveScope = { device: deviceId };
   }
 
-  function scopedRecordSession(deviceId) {
-    return state.recordSessionDevice === deviceId ? state.recordSession : null;
-  }
-
-  function recordBookEntry(deviceId, sessionId) {
-    var key = captureKey(deviceId, sessionId);
-    var book = recordBook.get(key);
-    if (!book) book = { roster: null, role: '', omitted: 0 };
-    recordBook.delete(key);
-    recordBook.set(key, book);
-    if (recordBook.size > RECORD_BOOK_LIMIT) recordBook.delete(recordBook.keys().next().value);
-    return book;
-  }
-
-  function rememberRecordSession(deviceId, session, role) {
-    if (!deviceId || !session || !session.session) return;
-    var book = recordBookEntry(deviceId, session.session);
-    book.roster = session;
-    book.role = role;
-  }
-
-  function selectRecordSession(deviceId, session, role) {
-    rememberRecordSession(deviceId, session, role);
-    state.recordSession = session;
-    state.recordSessionDevice = deviceId;
-    state.recordRole = role;
-  }
-
-  function matchingRecordCapture(deviceId, sessionId) {
-    return !!recordCapture && recordCapture.device === deviceId && recordCapture.session === sessionId;
-  }
-
-  // Checkpoints contain only diagnostic measurements, never the raw ring, input or SDP.
-  var recordFields = new Set(('seconds receivedMbps receivedFps decodedFps presentedFps browserDropped rtcDropped ' +
-    'rttMs lossPercent rtpPacketsLost jitterMs bufferMs freezes freezeMs decodeMs pli nack elapsed_ms ' +
-    'fps mbps sequence last_fed retry bytes width height waited_ms count route reason media ' +
-    'rtc_fallback_reason issue event phase device_to_gateway_video transport ice_path').split(' '));
-  if (window.ScrcpyGateCadence) window.ScrcpyGateCadence.measurements.forEach(function (key) { recordFields.add(key); });
-
-  function queueRecordEvent(entry) {
-    var sync = recordCapture && recordCapture.sync;
-    if (!sync || sync.closed || recordCapture.device !== mirrorRecordDeviceId()) return;
-    var data = {};
-    Object.keys(entry.data || {}).forEach(function (key) {
-      var v = entry.data[key];
-      if (recordFields.has(key) && (Number.isFinite(v) || (typeof v === 'string' && /^[a-zA-Z0-9_+ /·-]{1,64}$/.test(v)))) data[key] = v;
-    });
-    if (sync.queue.length >= 512 || !/^[a-zA-Z0-9_-]{1,64}$/.test(entry.kind)) { sync.lost++; return; }
-    sync.queue.push({seq:++sync.seq, t:entry.t, level:entry.level, kind:entry.kind, data:data});
-  }
-
-  function syncStatus(sync, failed) {
-    if (recordCapture && recordCapture.sync === sync) emitRecordEvent('scrcpygate:record-sync', {
-      pending:sync.queue.length, saved:sync.saved, lost:sync.lost, failed:failed
-    });
-  }
-
-  function flushRecord(sync, status) {
-    if (!sync || sync.closed || sync.inflight || !sync.cid || state.authInvalid) return;
-    var batch = sync.queue.slice(0,32), saved = false;
-    if (status === 'finished' && sync.queue.length > batch.length) {
-      sync.finalize = status;
-      status = '';
-    }
-    if (!batch.length && !status && Date.now()-sync.last < 15000) return;
-    sync.inflight = Api.request(recordEndpoint('checkpoint',sync.device), {
-      method:'POST',timeout:5000,keepalive:!!status,body:{
-        session:sync.session,client_id:sync.cid,stream:sync.stream,entries:batch,status:status||'recording'
-      }
-    }).then(function () {
-      saved = true;
-      sync.queue.splice(0,batch.length);
-      sync.saved += batch.length;
-      sync.last = Date.now();
-      syncStatus(sync,false);
-    },function () { syncStatus(sync,true); }).finally(function () {
-      sync.inflight = null;
-      if (sync.closed) return;
-      if (status === 'finished') sync.closed = true;
-      else if (sync.finalize && (saved || !sync.retried)) {
-        if (!saved) sync.retried = true;
-        sync.finalize = null;
-        flushRecord(sync,'finished');
-      } else if (saved && sync.queue.length >= 32) flushRecord(sync);
-    });
-  }
-
-  function startRecordSync(session) {
-    var capture = recordCapture;
-    if (!capture || !session || !session.selective || capture.session !== session.session || capture.role === 'local') return;
-    if (capture.sync) { capture.sync.cid = currentRecordClientId(); return; }
-    var sync = capture.sync = {session:capture.session,device:capture.device,cid:currentRecordClientId(),
-      stream:Date.now().toString(36)+'-'+Math.random().toString(36).slice(2),seq:0,queue:[],last:0,lost:0,saved:0};
-    sync.tick = window.setInterval(function () {
-      if (recordCapture !== capture || mirrorRecordDeviceId() !== capture.device || !currentRecordClientId()) return;
-      flushRecord(sync);
-    },2000);
-    sync.expiry = window.setTimeout(function () {
-      if (recordCapture !== capture) return;
-      closeMultiCapture(capture.device,capture.session);
-      emitRecordEvent('scrcpygate:record-stopped',{device_id:capture.device,session:capture.session,reason:'expired',capture_ended:true});
-    },Math.max(1000,1000*(session.remaining_seconds || session.expires_at-session.created_at)));
-    syncStatus(sync,false);
-    Promise.resolve().then(function(){flushRecord(sync);});
-  }
-
-  function endRecordSync(capture) {
-    var sync = capture && capture.sync;
-    if (!sync) return;
-    window.clearInterval(sync.tick);
-    window.clearTimeout(sync.expiry);
-    if (sync.closed) return;
-    if (sync.inflight) sync.finalize = 'finished';
-    else flushRecord(sync,'finished');
-  }
-
-  function backgroundRecordFlush() {
-    stopCadence();
-    if (recordCapture) flushRecord(recordCapture.sync,'paused');
-  }
-  window.addEventListener('pagehide',backgroundRecordFlush);
-  window.addEventListener('pageshow',startCadence);
-  document.addEventListener('visibilitychange',function () {
-    if (document.hidden) backgroundRecordFlush();
-    else startCadence();
-  });
-
-  function recordRequest(action, body, query, selected) {
-    var device = selected || mirrorRecordDeviceId();
-    if (!device) return Promise.reject(new Error('请先选择设备'));
-    return Api.request(recordEndpoint(action,device),{method:body?'POST':'GET',body:body,query:query,
-      cache:false,force:true,coalesce:false}).then(function (result) {
-      if (!selected && mirrorRecordDeviceId() !== device) throw new Error('设备已切换');
-      return unwrapRecordPayload(result);
-    });
-  }
-
-  function inviteViewers(selection) {
-    var device = mirrorRecordDeviceId(), session = scopedRecordSession(device);
-    if (!session || session.stopped || session.session !== selection.session) return Promise.reject(new Error('记录已结束'));
-    return recordRequest('invite',{session:session.session,client_id:currentRecordClientId(),
-      targets:selection.targets,accounts:selection.accounts,terminals:selection.terminals}).then(function (result) {
-      if (matchingRecordCapture(device,session.session)) {
-        selectRecordSession(device,result.session,'initiator');
-        emitRecordEvent('scrcpygate:record-participants',result.session);
-      }
-      return result;
-    });
-  }
-
-  function beginRecordCapture(deviceId, sessionId, role, archiveLocal) {
-    if (role !== 'local' && (!sessionId || recordClosedCaptures.has(captureKey(deviceId, sessionId)))) return false;
-    if (matchingRecordCapture(deviceId, sessionId) && recordCapture.role === role) return true;
-    if (recordCapture && recordCapture.role === 'local') {
-      // Only a confirmed invitation may replace a live local capture. Drain
-      // pending cadence samples before taking the page's private snapshot.
-      if (role !== 'participant' || recordCapture.device !== deviceId || typeof archiveLocal !== 'function') return false;
-      stopCadence();
-      try {
-        if (!archiveLocal(videoRecordJson())) throw new Error('本机记录归档失败，请先导出当前记录');
-      } catch (error) {
-        startCadence();
-        throw error;
-      }
-    }
-    // Never send a previous device's data, pre-consent traffic or an earlier
-    // session's live entries as diagnostics for a new accepted capture.
-    stopRecordCapture();
+  // startLocalRecordCapture starts diagnostics kept only in this browser session.
+  function startLocalRecordCapture() {
+    if (!recordAdministrator() || state.authInvalid || recordCapture) return false;
     videoRecordClear();
     videoRecordRawClear();
-    recordCapture = { device: deviceId, session: sessionId, role: role,
-      captureId: role === 'local' ? 'local-' + Date.now() + '-' + (++recordLocalSerial) : sessionId };
+    recordCapture = { device: localRecordDeviceId() };
     recordLiveScope = recordCapture;
     recordCapturePaused = true;
-    state.recordArmed = role !== 'local';
     startCadence();
     return true;
   }
 
-  function stopRecordCapture() {
+  // stopLocalRecordCapture ends the optional local capture and leaves no upload work pending.
+  function stopLocalRecordCapture() {
+    if (!recordCapture) return false;
     stopCadence();
-    endRecordSync(recordCapture);
+    cancelTouchCadence();
     recordCapture = null;
     recordCapturePaused = true;
-    state.recordArmed = false;
-    cancelTouchCadence();
-  }
-
-  function startLocalRecordCapture() {
-    if (!recordAdministrator() || state.authInvalid || (recordCapture && recordCapture.role !== 'local')) return false;
-    return beginRecordCapture(mirrorRecordDeviceId(), '', 'local');
-  }
-
-  function stopLocalRecordCapture() {
-    if (!recordCapture || recordCapture.role !== 'local') return false;
-    stopRecordCapture();
     return true;
   }
 
-  function closeMultiCapture(deviceId, sessionId) {
-    var key = captureKey(deviceId, sessionId);
-    var previous = recordClosedCaptures.get(key);
-    if (previous) return previous;
-    var current = mirrorRecordDeviceId() === deviceId;
-    var active = matchingRecordCapture(deviceId, sessionId) ? recordCapture : null;
-    var claim = readParticipantClaim(deviceId);
-    var consent = recordConsentAttempt;
-    var roster = scopedRecordSession(deviceId);
-    if (!roster || roster.session !== sessionId) roster = null;
-    var invite = current && state.recordInvite && state.recordInvite.session === sessionId;
-    var accepted = claim && claim.session === sessionId;
-    var relevant = active || roster || invite || accepted ||
-      (consent && consent.device === deviceId && consent.session === sessionId);
-    var cutoff = {
-      device: deviceId, session: sessionId, role: active ? active.role : '', relevant: !!relevant,
-      snapshot: '', entries: 0, promise: null, clientId: '', reported: false, announced: false
-    };
-    recordClosedCaptures.set(key, cutoff);
-    if (recordClosedCaptures.size > RECORD_CLOSED_CAPTURE_LIMIT) {
-      recordClosedCaptures.delete(recordClosedCaptures.keys().next().value);
+  // pauseLocalDiagnosticsWhenHidden 在标签页隐藏时暂停采样，恢复可见后重新开始。
+  function pauseLocalDiagnosticsWhenHidden() {
+    if (document.hidden) {
+      stopCadence(true);
+      cancelTouchCadence();
+      return;
     }
-    if (active || (current && !recordCapture && (accepted ||
-        (consent && consent.device === deviceId && consent.session === sessionId && consent.accept)))) stopRecordCapture();
-    if (roster) selectRecordSession(deviceId, Object.assign({}, roster, { stopped: true }), state.recordRole);
-    if (invite) {
-      state.recordInvite = null;
-      state.recordInviteClientId = '';
-    }
-    if (active && current && (active.role === 'participant' || active.role === 'initiator')) {
-      // Freeze this capture before the page archives and clears the live ring.
-      // Participants still send their one identical, size-limited upload.
-      try {
-        var timeline = videoRecordJson();
-        if (active.role === 'participant') timeline = trimRawForUpload(timeline);
-        cutoff.snapshot = JSON.stringify(timeline);
-        cutoff.entries = timeline.entries.length;
-        // Do not let new initiator exports evict recoverable participant uploads.
-        var frozen = Array.from(recordClosedCaptures.values()).filter(function (item) {
-          return !!item.snapshot && item.role === cutoff.role;
-        });
-        if (frozen.length > RECORD_FROZEN_CAPTURE_LIMIT) frozen[0].snapshot = '';
-      } catch (e) { cutoff.snapshot = ''; }
-    }
-    return cutoff;
+    startCadence();
   }
 
-  function announceUploadCutoff(cutoff, msg) {
-    if (cutoff.announced) return;
-    cutoff.announced = true;
-    if (cutoff.relevant) emitRecordEvent('scrcpygate:record-upload-request', Object.assign({}, msg, {
-      session: cutoff.session, capture_ended: cutoff.role === 'participant'
-    }));
-  }
-
-  function handleRecordTerminalNotice(msg, deviceId) {
-    var id = String(msg.session || '');
-    var clientId = currentRecordClientId();
-    if (!id || !clientId || (msg.client_id && String(msg.client_id) !== clientId)) return;
-    var cutoff = closeMultiCapture(deviceId, id);
-    if (msg.type === 'record_upload_request') {
-      announceUploadCutoff(cutoff, msg);
-      if (cutoff.snapshot && !cutoff.staged && !cutoff.confirmed) uploadMirrorRecord(id, clientId).catch(function () {});
-    } else if (!cutoff.announced && cutoff.relevant) {
-      cutoff.announced = true;
-      if (cutoff.role !== 'participant' && !msg.resume_pending) clearRecordClaim(id, deviceId);
-      emitRecordEvent('scrcpygate:record-stopped', Object.assign({}, msg, {
-        capture_ended: cutoff.role === 'participant'
-      }));
-    }
-  }
-
-  function applyRecordSession(msg, deviceId) {
-    var session = msg.session;
-    var id = String((session && session.session) || '');
-    var clientId = currentRecordClientId();
-    if (!id || (msg.client_id && String(msg.client_id) !== clientId)) return;
-    var role = String(msg.role || 'participant');
-    if (session.stopped) {
-      rememberRecordSession(deviceId, session, role);
-      var current = scopedRecordSession(deviceId);
-      if (current && current.session !== id && !matchingRecordCapture(deviceId, id)) return;
-      var cutoff = closeMultiCapture(deviceId, id);
-      if (role === 'participant') announceUploadCutoff(cutoff, { session: id, client_id: clientId });
-    } else if (recordClosedCaptures.has(captureKey(deviceId, id))) return;
-    if (recordCapture && !matchingRecordCapture(deviceId, id)) return;
-    if (!session.stopped) {
-      var participant = role === 'participant' ? recordParticipantOf(session, clientId) : null;
-      var claim = readParticipantClaim(deviceId);
-      if (role === 'initiator' || (participant && participant.state === 'accepted'
-          && (matchingRecordCapture(deviceId, id) || (claim && claim.session === id)))) {
-        if (beginRecordCapture(deviceId, id, role)) startRecordSync(session);
-      }
-    }
-    if (!state.recordInvite || state.recordInvite.session === id) state.recordInvite = null;
-    selectRecordSession(deviceId, session, role);
-    if (msg.client_id) state.recordInviteClientId = String(msg.client_id);
-    emitRecordEvent('scrcpygate:record-session', { session: session, role: role, client_id: clientId });
-  }
-
-  function readParticipantClaim(deviceId) {
-    if (recordParticipantClaims[deviceId]) return recordParticipantClaims[deviceId];
-    try {
-      var saved = JSON.parse(window.sessionStorage.getItem(RECORD_PARTICIPANT_CLAIM_PREFIX + deviceId) || 'null');
-      if (saved && saved.session && saved.role === 'participant'
-          && typeof saved.resumeToken === 'string' && saved.resumeToken.length === 43) {
-        recordParticipantClaims[deviceId] = saved;
-        return saved;
-      }
-    } catch (e) {}
-    return null;
-  }
-
-  function writeParticipantClaim(deviceId, session, token) {
-    if (!deviceId || !session || typeof token !== 'string' || token.length !== 43) return;
-    var previous = readParticipantClaim(deviceId);
-    if (previous && (previous.session !== session || previous.resumeToken !== token)) cancelRecordClaimAttach(deviceId, previous);
-    var claim = { session: session, role: 'participant', resumeToken: token };
-    recordParticipantClaims[deviceId] = claim;
-    try { window.sessionStorage.setItem(RECORD_PARTICIPANT_CLAIM_PREFIX + deviceId, JSON.stringify(claim)); } catch (e) {}
-  }
-
-  function readRecordClaims(deviceId) {
-    if (!recordOwnerClaims) {
-      recordOwnerClaims = [];
-      try {
-        var raw = window.sessionStorage.getItem(RECORD_OWNER_CLAIMS_KEY) || '';
-        var saved = raw.length < 16384 ? JSON.parse(raw || '[]') : [];
-        if (Array.isArray(saved)) recordOwnerClaims = saved.filter(function (item) {
-          return item && typeof item.device === 'string' && typeof item.session === 'string'
-            && item.role === 'initiator' && typeof item.resumeToken === 'string' && item.resumeToken.length === 43;
-        }).slice(0, RECORD_OWNER_CLAIM_LIMIT);
-      } catch (e) {}
-    }
-    return recordOwnerClaims.filter(function (item) { return item.device === deviceId; });
-  }
-
-  function saveRecordClaims() {
-    try { window.sessionStorage.setItem(RECORD_OWNER_CLAIMS_KEY, JSON.stringify(recordOwnerClaims)); } catch (e) {}
-  }
-
-  function writeRecordClaim(session, deviceId, token) {
-    var id = String((session && session.session) || '');
-    if (!id || !deviceId || typeof token !== 'string' || token.length !== 43) return;
-    readRecordClaims(deviceId);
-    recordOwnerClaims.unshift({ session: id, device: deviceId, role: 'initiator', resumeToken: token });
-    recordOwnerClaims = recordOwnerClaims.slice(0, RECORD_OWNER_CLAIM_LIMIT);
-    saveRecordClaims();
-  }
-
-  function forgetRecordClaim(claim) {
-    cancelRecordClaimAttach(claim.device, claim);
-    recordOwnerClaims = (recordOwnerClaims || []).filter(function (item) { return item !== claim; });
-    saveRecordClaims();
-  }
-
-  function clearRecordClaim(sessionId, deviceId) {
-    deviceId = deviceId || mirrorRecordDeviceId();
-    var participantClaim = readParticipantClaim(deviceId);
-    if (participantClaim && (!sessionId || String(sessionId) === participantClaim.session)) {
-      cancelRecordClaimAttach(deviceId, participantClaim);
-      delete recordParticipantClaims[deviceId];
-      try { window.sessionStorage.removeItem(RECORD_PARTICIPANT_CLAIM_PREFIX + deviceId); } catch (e) {}
-    }
-  }
-
-  function recordParticipantOf(session, clientId) {
-    var list = (session && session.participants) || [];
-    for (var i = 0; i < list.length; i++) {
-      if (String(list[i].client_id) === String(clientId)) return list[i];
-    }
-    return null;
-  }
-
-  // One authenticated attach sequence per exact socket/claim. HTTP is the
-  // authority; a release notice is only a wake-up, never a transfer.
-  function attachMirrorRecord() {
-    var clientId = currentRecordClientId();
-    var deviceId = mirrorRecordDeviceId();
-    if (!clientId || !deviceId) return Promise.resolve(null);
-    var owners = readRecordClaims(deviceId);
-    var primary = readParticipantClaim(deviceId) || owners[0] || null;
-    owners.forEach(function (claim) {
-      if (claim !== primary) attachRecordClaim(deviceId, clientId, claim, false);
-    });
-    return attachRecordClaim(deviceId, clientId, primary, true);
-  }
-
-  function handleRecordResumeNotice(msg, deviceId) {
-    var clientId = currentRecordClientId();
-    if (!clientId || String(msg.client_id || '') !== clientId) return;
-    var claim = msg.role === 'participant' ? readParticipantClaim(deviceId)
-      : msg.role === 'initiator' ? readRecordClaims(deviceId).find(function (item) { return item.session === msg.session; }) : null;
-    if (!claim || claim.session !== msg.session) return;
-    if (msg.type === 'record_resume_stopped') {
-      if (claim.role === 'participant') stopAwaitingParticipant(claim.session, clientId, deviceId);
-    } else attachRecordClaim(deviceId, clientId, claim, false, true);
-  }
-
-  function stopRecordAttachAttempts() {
-    if (!recordAttachAttempts) return;
-    recordAttachAttempts.forEach(finishRecordAttach);
-  }
-
-  function finishRecordAttach(attempt) {
-    if (recordAttachAttempts.get(attempt.key) !== attempt) return;
-    recordAttachAttempts.delete(attempt.key);
-    window.clearTimeout(attempt.timer);
-  }
-
-  function cancelRecordClaimAttach(deviceId, claim) {
-    recordAttachAttempts.forEach(function (attempt) {
-      if (attempt.device === deviceId && attempt.claim && attempt.claim.role === claim.role
-          && attempt.claim.session === claim.session && attempt.claim.resumeToken === claim.resumeToken) {
-        finishRecordAttach(attempt);
-      }
-    });
-  }
-
-  function attachRecordClaim(deviceId, clientId, claim, primary, fromRelease) {
-    var ws = state.videoSocket;
-    if (!ws || ws.readyState !== 1) return Promise.resolve(null);
-    var key = JSON.stringify([deviceId, clientId, claim && claim.role, claim && claim.session]);
-    var existing = recordAttachAttempts.get(key);
-    if (existing && existing.socket === ws && (!claim || existing.claim.resumeToken === claim.resumeToken)) {
-      if (!fromRelease || existing.promise) {
-        if (fromRelease) existing.wake = true;
-        return existing.promise || Promise.resolve(existing.last);
-      }
-      // The original polling budget may have expired while the tab was
-      // throttled. A directed release gets one bounded check, not a new loop.
-      if (performance.now() >= existing.validUntil) {
-        finishRecordAttach(existing);
-        return Promise.resolve(null);
-      }
-    }
-    if (existing) finishRecordAttach(existing);
-    var attempt = { key: key, claim: claim, device: deviceId, socket: ws, validUntil: Infinity,
-      deadline: performance.now() + (fromRelease ? RECORD_ATTACH_HTTP_TIMEOUT_MS : RECORD_ATTACH_MAX_WAIT_MS),
-      promise: null, last: null, pending: false, wake: false, timer: null, backoff: 500 };
-    recordAttachAttempts.set(key, attempt);
-
-    function current() {
-      if (recordAttachAttempts.get(key) !== attempt || state.videoSocket !== ws || ws.readyState !== 1
-          || currentRecordClientId() !== clientId || mirrorRecordDeviceId() !== deviceId) return false;
-      if (!claim) return true;
-      var saved = claim.role === 'participant' ? readParticipantClaim(deviceId)
-        : readRecordClaims(deviceId).find(function (item) { return item.session === claim.session; });
-      return !!saved && saved.session === claim.session && saved.resumeToken === claim.resumeToken;
-    }
-    function retry() {
-      if (!current() || fromRelease) return finishRecordAttach(attempt);
-      if (attempt.wake) {
-        // The earlier request settled after this wake-up. Honor it once now,
-        // even past the polling cap, as long as the server's window allows it.
-        finishRecordAttach(attempt);
-        if (performance.now() < attempt.validUntil) return attachRecordClaim(deviceId, clientId, claim, primary, true);
-        return;
-      }
-      var delay = attempt.backoff;
-      attempt.backoff = Math.min(3000, attempt.backoff * 2);
-      var remaining = Math.min(attempt.deadline, attempt.validUntil) - performance.now();
-      if (remaining <= 0) return finishRecordAttach(attempt);
-      window.clearTimeout(attempt.timer);
-      attempt.timer = window.setTimeout(poll, Math.min(delay, remaining));
-    }
-    function poll() {
-      window.clearTimeout(attempt.timer);
-      var started = performance.now();
-      var remaining = Math.min(attempt.deadline, attempt.validUntil) - started;
-      if (!current() || remaining <= 0) {
-        finishRecordAttach(attempt);
-        return Promise.resolve(null);
-      }
-      if (attempt.promise) return attempt.promise;
-      var promise = apiRequest(recordEndpoint('attach', deviceId), {
-        method: 'POST', timeout: Math.max(1, Math.min(RECORD_ATTACH_HTTP_TIMEOUT_MS, remaining)),
-        body: { client_id: clientId, session: claim ? claim.session : '', role: claim ? claim.role : '',
-          resume_token: claim && claim.resumeToken || '' }
-      }).then(function (payload) {
-        if (!current()) return null;
-        var data = attempt.last = unwrapRecordPayload(payload);
-        var owner = claim && claim.role === 'initiator';
-        var participant = claim && claim.role === 'participant';
-        if (data.role === 'resume_pending' && claim) {
-          attempt.pending = true;
-          if (Number.isFinite(data.expires_in_ms)) {
-            attempt.validUntil = Math.min(attempt.validUntil, started + Math.max(0, data.expires_in_ms));
-          }
-          if (participant && data.stopped) stopAwaitingParticipant(claim.session, clientId, deviceId);
-          retry();
-          return data;
-        }
-        finishRecordAttach(attempt);
-        if (participant && (data.role === 'upload_pending' || data.role === 'upload_confirmed')) {
-          stopAwaitingParticipant(claim.session, clientId, deviceId);
-          if (data.role === 'upload_confirmed') recordUploadConfirmed(claim.session, deviceId);
-        } else if (participant && data.role === 'upload' && data.upload_request && data.upload_request.session === claim.session) {
-          handleRecordTerminalNotice(data.upload_request, deviceId);
-        } else if (participant && data.role === 'participant' && data.session && data.session.session === claim.session) {
-          if (!state.recordSession || state.recordSession.session !== claim.session
-              || !recordParticipantOf(state.recordSession, clientId)) {
-            applyRecordSession({ session: data.session, role: 'participant', client_id: clientId }, deviceId);
-          }
-        } else if (owner && data.role === 'initiator' && data.session && data.session.stopped) {
-          adoptStoppedRecordSession(deviceId, data.session, clientId, primary);
-          startRecordReceiver(claim, data.expires_in_ms);
-        } else if (owner && data.role === 'none') {
-          forgetRecordClaim(claim);
-          if (primary) return attachRecordClaim(deviceId, clientId, null, false);
-        }
-        return data;
-      }).catch(function (error) {
-        var status = httpStatus(error);
-        if ((attempt.pending || attempt.wake) && (!status || status === 429 || status >= 500)) retry();
-        else finishRecordAttach(attempt);
-        return null;
-      }).finally(function () {
-        if (attempt.promise === promise) attempt.promise = null;
-      });
-      attempt.promise = promise;
-      return promise;
-    }
-    return poll();
-  }
-
-  function stopAwaitingParticipant(session, clientId, deviceId) {
-    handleRecordTerminalNotice({ type: 'record_stopped', session: session, client_id: clientId,
-      reason: 'initiator_stopped', resume_pending: true }, deviceId);
-  }
-
-  function adoptStoppedRecordSession(deviceId, session, clientId, announce) {
-    var id = String(session.session || '');
-    if (!id || !session.stopped) return;
-    rememberRecordSession(deviceId, session, 'initiator');
-    var current = scopedRecordSession(deviceId);
-    if (mirrorRecordDeviceId() !== deviceId || (recordCapture && !matchingRecordCapture(deviceId, id))
-        || (current ? current.session !== id : !announce)) return;
-    closeMultiCapture(deviceId, id);
-    selectRecordSession(deviceId, session, 'initiator');
-    state.recordArmed = false;
-    if (announce) {
-      state.recordInvite = null;
-      state.recordInviteClientId = clientId;
-      emitRecordEvent('scrcpygate:record-session', { session: session, role: 'initiator', client_id: clientId });
-    } else {
-      emitRecordEvent('scrcpygate:record-participants', session);
-    }
-  }
-
-  function stopRecordReceivers() {
-    if (!recordReceivers) return;
-    recordReceivers.forEach(function (receiver) { window.clearTimeout(receiver.timer); });
-    recordReceivers.clear();
-  }
-
-  function startRecordReceiver(claim, expiresInMs) {
-    var ws = state.videoSocket;
-    var clientId = currentRecordClientId();
-    if (!claim || !ws || ws.readyState !== 1 || !clientId || claim.device !== mirrorRecordDeviceId()
-        || !(Number(expiresInMs) > 0)) return;
-    var key = captureKey(claim.device, claim.session);
-    if (recordReceivers.has(key)) return;
-    var receiver = { ack: '', timer: null };
-    var deadline = performance.now() + Number(expiresInMs);
-    recordReceivers.set(key, receiver);
-
-    function current() {
-      return recordReceivers.get(key) === receiver && state.videoSocket === ws && ws.readyState === 1
-        && claim.device === mirrorRecordDeviceId() && clientId === currentRecordClientId();
-    }
-    function finish(forget) {
-      if (recordReceivers.get(key) !== receiver) return;
-      recordReceivers.delete(key);
-      window.clearTimeout(receiver.timer);
-      if (forget) forgetRecordClaim(claim);
-    }
-    function poll() {
-      if (!current()) return finish(false);
-      if (performance.now() >= deadline) return finish(true);
-      var started = performance.now();
-      // This call contains a private receipt credential and remote diagnostics;
-      // do not route either through the raw recording wrapper.
-      Api.request(recordEndpoint('receive', claim.device), {
-        method: 'POST', timeout: 6000,
-        body: { session: claim.session, client_id: clientId, resume_token: claim.resumeToken, ack: receiver.ack }
-      }).then(function (payload) {
-        if (!current()) return finish(false);
-        var data = unwrapRecordPayload(payload);
-        if (!data.ok || !data.session || data.session.session !== claim.session) return finish(false);
-        if (Number.isFinite(data.expires_in_ms)) {
-          deadline = Math.min(deadline, started + Math.max(0, data.expires_in_ms));
-        }
-        var confirmed = receiver.ack && data.acknowledged === receiver.ack;
-        if (confirmed) receiver.ack = '';
-        if (confirmed || data.bundle) adoptStoppedRecordSession(claim.device, data.session, clientId, false);
-        if (data.bundle && receiveRecordBundle(data.bundle, claim.device, claim.session)) {
-          receiver.ack = data.bundle.upload_id;
-        }
-        if (!receiver.ack && !data.in_progress) return finish(true);
-        receiver.timer = window.setTimeout(poll, receiver.ack ? 0 : 1000);
-      }).catch(function (error) {
-        if (!current()) return finish(false);
-        var status = httpStatus(error);
-        if (status === 404) return finish(true);
-        if (status === 400 || status === 401 || status === 403 || status === 409) return finish(false);
-        receiver.timer = window.setTimeout(poll, 1000);
-      });
-    }
-    poll();
-  }
-
-  function currentRecordClientId() {
-    return String((state.session && state.session.client_id) || '');
-  }
-
-  function mirrorRecordDeviceId() {
-    return String(state.videoSocketDevice || state.deviceId || '');
-  }
-
-  function unwrapRecordPayload(payload) {
-    if (payload && payload.data && typeof payload.data === 'object') return payload.data;
-    return payload && typeof payload === 'object' ? payload : {};
-  }
-
-  function recordEndpoint(suffix, deviceId) {
-    return '/api/devices/' + encodeURIComponent(deviceId || mirrorRecordDeviceId()) + '/mirror/record/' + suffix;
-  }
-
-  function startMirrorRecord(selective) {
-    if (recordCapture && recordCapture.role === 'local') return Promise.reject(new Error('请先停止本机记录'));
-    // 发起多端记录：需要本端已经在看这台设备（服务端按 client_id 认发起端）。
-    var clientId = currentRecordClientId();
-    var deviceId = mirrorRecordDeviceId();
-    if (!deviceId || !clientId) return Promise.reject(new Error('record_client_required'));
-    return apiPost(recordEndpoint('start', deviceId), { client_id: clientId, selective:selective===true }).then(function (payload) {
-      var data = unwrapRecordPayload(payload);
-      writeRecordClaim(data.session, deviceId, data.resume_token);
-      if (mirrorRecordDeviceId() !== deviceId) return data.session || null;
-      var id = String((data.session && data.session.session) || '');
-      if (!beginRecordCapture(deviceId, id, 'initiator')) return data.session || null;
-      selectRecordSession(deviceId, data.session, 'initiator');
-      startRecordSync(data.session);
-      state.recordInvite = null;
-      // 记录开始时留一份环境快照 + 一次状态标记（复现问题常要看这些）。
-      rawRecordEnvironment({ record_session: (state.recordSession && state.recordSession.session) || '', role: 'initiator' });
-      rawRecordState('record_start', { mode: 'multi', session: (state.recordSession && state.recordSession.session) || '' });
-      videoRecord('record_start', 'info', '发起多端投屏记录', {
-        invited: data.invited,
-        delivered: data.delivered
-      });
-      emitRecordEvent('scrcpygate:record-started', state.recordSession);
-      return state.recordSession;
-    });
-  }
-
-  function respondMirrorRecord(sessionId, accept, clientId, archiveLocal) {
-    var targetClient = String(clientId || state.recordInviteClientId || currentRecordClientId());
-    var deviceId = mirrorRecordDeviceId();
-    var id = String(sessionId || '');
-    if (accept && recordCapture && recordCapture.role === 'local' &&
-        (recordCapture.device !== deviceId || typeof archiveLocal !== 'function')) {
-      return Promise.reject(new Error('请先停止并归档本机记录'));
-    }
-    var response = recordConsentAttempt = { device: deviceId, session: id, accept: !!accept, capture: recordCapture };
-    if (!accept && matchingRecordCapture(deviceId, id) && recordCapture.sync) {
-      recordCapture.sync.closed = true;
-      state.recordArmed = false;
-    }
-    return apiPost(recordEndpoint('respond', deviceId), {
-      session: id,
-      client_id: targetClient,
-      accept: !!accept
-    }).then(function (payload) {
-      var data = unwrapRecordPayload(payload), token = data.resume_token;
-      delete data.resume_token;
-      if (recordConsentAttempt !== response || mirrorRecordDeviceId() !== deviceId
-          || (recordCapture && recordCapture !== response.capture && !matchingRecordCapture(deviceId, id))) {
-        return Object.assign({}, data, { capture_superseded: true });
-      }
-      if (accept) {
-        // Preserve the already-authorized reconnect claim even if stop won the
-        // race. It must never re-open collection for the closed session.
-        writeParticipantClaim(deviceId, id, token);
-        if (!beginRecordCapture(deviceId, id, 'participant', archiveLocal)) {
-          return Object.assign({}, data, { capture_closed: true });
-        }
-        state.recordRole = 'participant';
-        var current = scopedRecordSession(deviceId);
-        if (data.session && data.session.session === id) {
-          selectRecordSession(deviceId,data.session,'participant');
-          startRecordSync(data.session);
-        } else if (!current || current.session !== id) selectRecordSession(deviceId, null, 'participant');
-        if (currentRecordClientId() !== targetClient) attachMirrorRecord();
-      } else {
-        clearRecordClaim(id, deviceId);
-        if (matchingRecordCapture(deviceId, id)) stopRecordCapture();
-        var selected = scopedRecordSession(deviceId);
-        if (selected && selected.session === id && state.recordRole === 'participant') selectRecordSession(deviceId,null,'');
-      }
-      if (!state.recordInvite || state.recordInvite.session === id) {
-        state.recordInvite = null;
-        state.recordInviteClientId = '';
-      }
-      videoRecord('record_response', accept ? 'info' : 'warn',
-        accept ? '同意参与管理员发起的多端记录' : '拒绝参与管理员发起的多端记录', { session: id });
-      emitRecordEvent('scrcpygate:record-responded', { accept: !!accept, participant: data.participant || null });
-      return data;
-    }).finally(function () {
-      if (recordConsentAttempt === response) recordConsentAttempt = null;
-    });
-  }
-
-  function recordUploadConfirmed(session, deviceId) {
-    var claim = readParticipantClaim(deviceId);
-    var attempt = recordClosedCaptures.get(captureKey(deviceId, session));
-    if ((!claim || claim.session !== session) && !attempt) return;
-    if (attempt && attempt.confirmed) return;
-    if (attempt) attempt.confirmed = true;
-    clearRecordClaim(session, deviceId);
-    emitRecordEvent('scrcpygate:record-upload-confirmed', { device_id: deviceId, session: session, delivered: true });
-  }
-
-  // Retry transport changes may update the client id, never the frozen body.
-  function uploadMirrorRecord(sessionId, clientId) {
-    var id = String(sessionId || '');
-    var deviceId = mirrorRecordDeviceId();
-    var targetClient = String(clientId || currentRecordClientId());
-    if (!id || !targetClient || !deviceId || currentRecordClientId() !== targetClient) {
-      return Promise.reject(new Error('record_client_required'));
-    }
-    var attempt = recordClosedCaptures.get(captureKey(deviceId, id));
-    // This is also the manual retry entry point. Only the authenticated stop
-    // notice can establish a new snapshot; don't invent one after a reload.
-    if (!attempt || attempt.role !== 'participant' || !attempt.snapshot) {
-      return Promise.reject(new Error('record_snapshot_unavailable'));
-    }
-    if (attempt.promise && attempt.clientId === targetClient) return attempt.promise;
-    attempt.clientId = targetClient;
-    var promise = apiPost(recordEndpoint('upload', deviceId), {
-      session: id,
-      client_id: targetClient,
-      browser_id: browserDeviceId(),
-      timeline: JSON.parse(attempt.snapshot)
-    }).then(reportResult, function (error) {
-      // A browser receipt is authoritative even if the initial HTTP reply
-      // timed out after the snapshot was safely staged and received.
-      if (attempt.confirmed) return reportResult({ ok: true, entries: attempt.entries });
-      var message = error && error.message ? String(error.message) : 'unknown';
-      if (mirrorRecordDeviceId() === deviceId) {
-        emitRecordEvent('scrcpygate:record-upload-failed', { device_id: deviceId, error: message, session: id });
-      }
-      throw error;
-    }).finally(function () {
-      if (attempt.promise === promise) attempt.promise = null;
-    });
-    attempt.promise = promise;
-    return promise;
-
-    function reportResult(payload) {
-      var data = unwrapRecordPayload(payload);
-      var delivered = data.delivered === true || attempt.confirmed === true;
-      if (data.pending === true || delivered) attempt.staged = true;
-      if (delivered) {
-        data = Object.assign({}, data, { delivered: true, pending: false, receipt_notified: !!attempt.confirmed });
-        attempt.confirmed = true;
-        clearRecordClaim(id, deviceId);
-      }
-      if (!attempt.reported && mirrorRecordDeviceId() === deviceId) {
-        attempt.reported = true;
-        emitRecordEvent('scrcpygate:record-uploaded', Object.assign({}, data, { device_id: deviceId, session: id }));
-      }
-      return data;
-    }
-  }
-
-  function stopMirrorRecord() {
-    var deviceId = mirrorRecordDeviceId();
-    var current = scopedRecordSession(deviceId);
-    var session = current && current.session;
-    if (!session) return Promise.resolve(null);
-    var claim = readRecordClaims(deviceId).find(function (item) { return item.session === session; });
-    return apiPost(recordEndpoint('stop', deviceId), { session: String(session) }).then(function (payload) {
-      var data = unwrapRecordPayload(payload);
-      closeMultiCapture(deviceId, session);
-      if (data.session && data.session.session === session) {
-        rememberRecordSession(deviceId, data.session, 'initiator');
-        var selected = scopedRecordSession(deviceId);
-        if (mirrorRecordDeviceId() === deviceId && selected && selected.session === session
-            && (!recordCapture || matchingRecordCapture(deviceId, session))) {
-          selectRecordSession(deviceId, data.session, 'initiator');
-          emitRecordEvent('scrcpygate:record-stop-requested', data.session);
-        }
-      }
-      startRecordReceiver(claim, data.expires_in_ms);
-      return data;
-    });
-  }
-
-  function applyRecordParticipant(msg, deviceId) {
-    if (!msg || !msg.session || !deviceId) return;
-    var current = scopedRecordSession(deviceId);
-    var selected = current && current.session === msg.session;
-    var book = recordBook.get(captureKey(deviceId, msg.session));
-    var roster = selected ? current : book && book.roster;
-    if (!roster) return;
-    var participant = msg.participant;
-    var removed = Array.isArray(msg.removed_client_ids) ? msg.removed_client_ids : [];
-    if (!participant && !removed.length) return;
-    var list = roster.participants || [];
-    if (removed.length) list = list.filter(function (item) { return removed.indexOf(String(item.client_id)) < 0; });
-    if (participant) {
-      var index = list.findIndex(function (item) {
-        return String(item.client_id) === String(participant.client_id)
-          || (participant.participant_id && item.participant_id === participant.participant_id);
-      });
-      if (index < 0) list.push(participant);
-      else if (!list[index].uploaded || participant.uploaded) list[index] = participant;
-    }
-    roster.participants = list;
-    if (selected && mirrorRecordDeviceId() === deviceId) emitRecordEvent('scrcpygate:record-participants', roster);
-  }
-
-  var RECORD_BUNDLE_LIMIT = 16;
-
-  function receiveRecordBundle(msg, deviceId, expectedSession) {
-    if (!msg || typeof msg.session !== 'string' || !msg.session || !deviceId
-        || !msg.timeline || !Array.isArray(msg.timeline.entries)) return false;
-    var id = typeof msg.upload_id === 'string' ? msg.upload_id.trim() : '';
-    if (expectedSession) {
-      if (msg.session !== expectedSession || !id) return false;
-    } else {
-      // Legacy WebSocket notices cannot create an unrecognized history entry.
-      var booked = recordBook.get(captureKey(deviceId, msg.session));
-      if (!(booked && booked.role === 'initiator') && !readRecordClaims(deviceId).some(function (claim) {
-        return claim.session === msg.session;
-      })) return false;
-    }
-    var bundle = {
-      device_id: deviceId,
-      session: msg.session,
-      upload_id: id,
-      from: msg.from || {},
-      received_at: Number.isFinite(msg.received_at) && msg.received_at > 0 ? msg.received_at : Math.floor(Date.now() / 1000),
-      bytes: msg.bytes || 0,
-      timeline: msg.timeline
-    };
-    if (state.recordBundles.some(function (entry) {
-      return entry.device_id === deviceId && entry.session === msg.session
-        && (id ? entry.upload_id === id : !entry.upload_id && entry.from.client_id
-            && entry.from.client_id === bundle.from.client_id);
-    })) return true;
-    state.recordBundles.push(bundle);
-    if (state.recordBundles.length > RECORD_BUNDLE_LIMIT) {
-      var evicted = state.recordBundles.shift();
-      recordBookEntry(evicted.device_id, evicted.session).omitted += 1;
-    }
-    if (msg.participant) applyRecordParticipant({ session: msg.session, participant: msg.participant }, deviceId);
-    // A late delivery is not a diagnostic event in a different live recording.
-    emitRecordEvent('scrcpygate:record-bundle', { device_id: deviceId, session: msg.session, upload_id: id });
-    return true;
-  }
-
-  function currentBundleScope() {
-    var deviceId = mirrorRecordDeviceId();
-    var session = scopedRecordSession(deviceId);
-    if (recordLiveScope && recordLiveScope.device === deviceId && recordLiveScope.role === 'local') {
-      return { device_id: deviceId, session: '', role: 'local' };
-    }
-    var id = recordCapture && recordCapture.device === deviceId ? recordCapture.session
-      : session ? session.session : recordLiveScope && recordLiveScope.device === deviceId && recordLiveScope.session;
-    return { device_id: deviceId, session: String(id || ''), role: id ? 'multi' : 'ambient' };
-  }
-
-  function bundleScope(selection) {
-    if (!selection) return currentBundleScope();
-    return { device_id: typeof selection.device_id === 'string' ? selection.device_id : '',
-      session: typeof selection.session === 'string' ? selection.session : '', role: 'multi' };
-  }
-
-  function bundlesFor(scope) {
-    if (!scope.device_id || !scope.session) return [];
-    return state.recordBundles.filter(function (bundle) {
-      return bundle.device_id === scope.device_id && bundle.session === scope.session;
-    });
-  }
-
-  function recordBundleJson(selection, archivedLocal) {
-    var scope = bundleScope(selection);
-    var key = captureKey(scope.device_id, scope.session);
-    var book = recordBook.get(key);
-    var active = scopedRecordSession(scope.device_id);
-    var roster = active && active.session === scope.session ? active : book && book.roster;
-    var closed = recordClosedCaptures.get(key);
-    var local = null;
-    if (closed && closed.snapshot) local = JSON.parse(closed.snapshot);
-    else if (archivedLocal && scope.session && archivedLocal.record_session === scope.session
-        && archivedLocal.device_id === scope.device_id) local = archivedLocal;
-    else if (recordLiveScope && liveRecordMatchesDevice() && recordLiveScope.device === scope.device_id
-        && recordLiveScope.session === scope.session && (!selection || scope.session)) {
-      local = videoRecordJson();
-      if (closed && !local.entries.length && !local.raw.entries.length) local = null;
-    }
-    return {
-      kind: 'scrcpygate-mirror-record-bundle',
-      generated_at: new Date().toISOString(),
-      device_id: scope.device_id,
-      browser_id: browserDeviceId(),
-      session: scope.session,
-      scope: scope.role,
-      initiator: roster ? roster.initiator : '',
-      participants: roster ? roster.participants || [] : [],
-      local_available: !!local,
-      local: local || emptyLocalRecord(scope.device_id, scope.session),
-      remote_omitted: book ? book.omitted : 0,
-      remote: bundlesFor(scope).map(function (bundle) { return Object.assign({}, bundle); })
-    };
-  }
-
-  function recordBundleText(selection, archivedLocal) {
-    var bundle = recordBundleJson(selection, archivedLocal);
-    var lines = [bundle.session ? 'ScrcpyGate 多端投屏记录汇总' : 'ScrcpyGate 本端投屏记录',
-      '设备: ' + (bundle.device_id || '-') + '  会话: ' + (bundle.session || '-')
-      + '  参与端记录: ' + bundle.remote.length + ' 份'];
-    if (bundle.remote_omitted) lines.push('本标签页缓存已淘汰 ' + bundle.remote_omitted + ' 份旧记录');
-    lines.push('', '===== 本端记录 =====',
-      bundle.local_available ? recordTimelineText(bundle.local, bundle.device_id) : '没有保留这次会话的本端快照。');
-    bundle.remote.forEach(function (item) {
-      var from = item.from || {};
-      lines.push('', '===== 参与端 ' + recordTextScalar(from.username, '?') + ' (' + recordTextScalar(from.client_id, '').slice(0, 8)
-        + ') · 收到于 ' + videoRecordTime(Number(item.received_at) * 1000)
-        + ' · 原会话: ' + item.session + ' =====', recordTimelineText(item.timeline, item.device_id));
-    });
-    return lines.join('\n');
-  }
-
-  function clearRecordBundles(selection) {
-    var scope = bundleScope(selection);
-    state.recordBundles = state.recordBundles.filter(function (item) {
-      return item.device_id !== scope.device_id || item.session !== scope.session;
-    });
-    var book = recordBook.get(captureKey(scope.device_id, scope.session));
-    if (book) book.omitted = 0;
-    emitRecordEvent('scrcpygate:record-bundle', { device_id: scope.device_id, session: scope.session });
-    return true;
-  }
+  document.addEventListener('visibilitychange', pauseLocalDiagnosticsWhenHidden);
 
   function cancelVideoReconnect() {
     var attempt = state.videoRetryAttempt;
@@ -3362,14 +2343,9 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
     var deviceId = state.deviceId;
     closeVideoSocket(true);
     closeControlSocket();
-    state.recordBundles = [];
-    recordBook.clear();
-    recordClosedCaptures.clear();
-    stopRecordCapture();
+    stopLocalRecordCapture();
     recordCapturePaused = false;
     recordLiveScope = null;
-    selectRecordSession('', null, '');
-    state.recordInvite = null;
     videoRecordClear();
     videoRecordRawClear();
     state.session = null;
@@ -4249,53 +3225,7 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
       entryLimit: RAW_ENTRY_LIMIT,
       byteLimit: RAW_BYTE_LIMIT
     },
-    // 多端投屏记录：发起/响应/停止 + 本端与参与端的完整记录汇总。
-    mirrorRecord: {
-      start: startMirrorRecord,
-      online: function (device) { return recordRequest('online',null,null,device); },
-      invite: inviteViewers,
-      history: function (session,offset,device) { return recordRequest('history',null,{session:session||'',offset:offset||0},device); },
-      exportHistory: function (session,device) { return recordRequest('history/export',null,{session:session},device); },
-      removeHistory: function (session,device) { return recordRequest('delete',{session:session},null,device); },
-      stop: stopMirrorRecord,
-      respond: respondMirrorRecord,
-      upload: uploadMirrorRecord,
-      attach: attachMirrorRecord,
-      state: function () {
-        var scope = currentBundleScope();
-        var selected = scopedRecordSession(scope.device_id);
-        var session = selected && scope.session === selected.session ? selected : null;
-        var clientId = currentRecordClientId();
-        var mine = recordParticipantOf(session, clientId);
-        var initiatorClient = String((session && session.initiator_client_id) || '');
-        // 主端判定以服务端给的 initiator_client_id 为准；老服务端不带该字段时退回本机
-        // 角色（只有本端自己发起或凭 claim 拿回主导权时才是 initiator，被邀请的端不会）。
-        var isInitiator = initiatorClient
-          ? initiatorClient === clientId
-          : !!session && state.recordRole === 'initiator';
-        return {
-          device_id: scope.device_id,
-          scope_session: scope.session,
-          client_id: clientId,
-          // 稳定设备标识：面板/导出显示它，同一台设备进出记录时不会变。
-          browser_id: browserDeviceId(),
-          armed: !!(recordCapture && state.recordArmed && recordCapture.device === mirrorRecordDeviceId()),
-          invite: state.recordInvite,
-          invite_client_id: state.recordInviteClientId,
-          session: session,
-          role: session ? (state.recordRole || (isInitiator ? 'initiator' : 'participant'))
-            : recordCapture && recordCapture.device === scope.device_id && recordCapture.session === scope.session
-              && scope.session ? recordCapture.role : '',
-          // 主端 / 副端：只有发起这次会话的那个观看端能停止；同账号的其它设备是副端。
-          is_initiator: isInitiator,
-          me: mine,
-          bundles: bundlesFor(scope)
-        };
-      },
-      bundleJson: recordBundleJson,
-      bundleText: recordBundleText,
-      clearBundles: clearRecordBundles
-    },
+
     suspendWatchForSwitch: resetWatchBinding,
     setVideoRotation: setVideoRotation,
     setFullscreenMode: setFullscreenMode,

@@ -42,7 +42,7 @@ func parseCodec(raw string) *Codec {
 	return &c
 }
 
-// codec reuses a validated fingerprint-specific report across Go and Python restarts.
+// codec reuses a validated fingerprint-specific report across restarts.
 func (m *Manager) codec(ctx context.Context, d Device, force bool) *Codec {
 	jar := filepath.Join(m.root, "app", "codec", "codec-probe.jar")
 	fingerprint, err := m.ADB.Command(ctx, d.Address, 2*time.Second, "shell", "getprop", "ro.build.fingerprint")
@@ -61,14 +61,9 @@ func (m *Manager) codec(ctx context.Context, d Device, force bool) *Codec {
 	h.Write(data)
 	fmt.Fprint(h, ttl)
 	key := fmt.Sprintf("%x", h.Sum(nil))
-	db, err := storage.OpenCodecCache(m.DB.Dir)
-	if err != nil {
-		return m.probeCodec(ctx, d, jar)
-	}
-	defer db.Close()
 	if !force {
 		var raw string
-		if db.QueryRowContext(ctx, "SELECT report FROM avc WHERE id=? AND expires>?", key, time.Now().Unix()).Scan(&raw) == nil {
+		if m.DB.QueryRowContext(ctx, "SELECT report FROM codec_cache WHERE id=? AND expires>?", key, time.Now().Unix()).Scan(&raw) == nil {
 			if cached := parseCodec(raw); cached != nil {
 				return cached
 			}
@@ -78,8 +73,8 @@ func (m *Manager) codec(ctx context.Context, d Device, force bool) *Codec {
 	if result != nil {
 		raw, _ := json.Marshal(result)
 		now := time.Now().Unix()
-		db.ExecContext(ctx, "DELETE FROM avc WHERE expires<=?", now)
-		db.ExecContext(ctx, "INSERT OR REPLACE INTO avc(id,expires,report) VALUES(?,?,?)", key, now+int64(ttl), string(raw))
+		m.DB.ExecContext(ctx, "DELETE FROM codec_cache WHERE expires<=?", now)
+		m.DB.ExecContext(ctx, "INSERT OR REPLACE INTO codec_cache(id,expires,report) VALUES(?,?,?)", key, now+int64(ttl), string(raw))
 	}
 	return result
 }

@@ -14,7 +14,7 @@ import (
 )
 
 type Event struct {
-	Kind, Decision, Country                                                 string
+	Kind, Decision                                                          string
 	flush                                                                   chan struct{}
 	User, Role, Action, Target, Reason, IP, Agent, Method, Route, RequestID string
 	Status                                                                  int
@@ -96,12 +96,7 @@ func (l *Log) append(e Event) error {
 		if strings.Contains(e.IP, ":") {
 			version = 6
 		}
-		if _, err = tx.Exec(`INSERT INTO access_records(ts,source_ip,ip_version,identity,account,method,route_template,status,duration_ms,request_id,user_agent,decision,kind,country,path_sample) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, now, e.IP, version, identity, e.User, e.Method, e.Route, e.Status, e.Duration, e.RequestID, e.Agent, e.Decision, e.Kind, e.Country, e.Route); err != nil {
-			return err
-		}
-		if _, err = tx.Exec(`INSERT INTO access_ip_summary(bucket_ts,source_ip,first_seen_ts,last_seen_ts,requests,errors_4xx,errors_5xx,denied_ban,denied_geo,observe_geo,country)
- VALUES(?,?,?,?,1,?,?,?,?,?,?) ON CONFLICT(bucket_ts,source_ip) DO UPDATE SET last_seen_ts=excluded.last_seen_ts, requests=requests+1,errors_4xx=errors_4xx+excluded.errors_4xx,errors_5xx=errors_5xx+excluded.errors_5xx,
- denied_ban=denied_ban+excluded.denied_ban,denied_geo=denied_geo+excluded.denied_geo,observe_geo=observe_geo+excluded.observe_geo,country=excluded.country`, now-now%3600, e.IP, now, now, e.Status/100 == 4, e.Status >= 500, e.Decision == "deny_ban", e.Decision == "deny_geo", e.Decision == "observe_geo", e.Country); err != nil {
+		if _, err = tx.Exec(`INSERT INTO access_records(ts,source_ip,ip_version,identity,account,method,route_template,status,duration_ms,request_id,user_agent,decision,kind,path_sample) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, now, e.IP, version, identity, e.User, e.Method, e.Route, e.Status, e.Duration, e.RequestID, e.Agent, e.Decision, e.Kind, e.Route); err != nil {
 			return err
 		}
 	}
@@ -148,25 +143,7 @@ func (l *Log) append(e Event) error {
 	if _, err = tx.Exec("UPDATE audit_integrity_state SET head_event_id=?,head_event_hash=?,event_count=event_count+1,updated_at=? WHERE singleton=1", row, digest, now); err != nil {
 		return err
 	}
-	if e.Status >= 400 && dashboardAlert(e) {
-		if _, err = tx.Exec("INSERT INTO audit_alerts(event_id,audit_id,ts,username,actor_role,action,target_type,target_id,outcome,reason,severity,request_id,source_ip,metadata_json,summary,log_url) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", id, row, now, e.User, e.Role, e.Action, targetType, e.Target, outcome, e.Reason, severity, e.RequestID, e.IP, metadata, e.Reason, "/logs?event_id="+id); err != nil {
-			return err
-		}
-	}
 	return tx.Commit()
-}
-
-// dashboardAlert keeps routine denials and unknown routes searchable without paging the operator.
-func dashboardAlert(e Event) bool {
-	switch e.Action {
-	case "authentication", "admin_access", "csrf_validation", "http_boundary":
-		return false
-	case "http_operation":
-		return e.Status != 404 && e.Status != 405
-	case "alas_embed_ws_denied":
-		return e.Reason != "filtered"
-	}
-	return true
 }
 
 // Maintain only removes an expired prefix, retaining the boundary hash for legacy verification.
@@ -183,7 +160,7 @@ func Maintain(s *storage.Store, now time.Time) error {
 	}
 	if access > 0 {
 		cutoff := now.AddDate(0, 0, -access).Unix()
-		if _, e = tx.Exec("DELETE FROM access_records WHERE ts<?; DELETE FROM access_ip_summary WHERE last_seen_ts<?", cutoff, cutoff); e != nil {
+		if _, e = tx.Exec("DELETE FROM access_records WHERE ts<?", cutoff); e != nil {
 			return e
 		}
 	}
@@ -205,7 +182,7 @@ func Maintain(s *storage.Store, now time.Time) error {
 			if n, e := res.RowsAffected(); e != nil || n != 1 {
 				return errors.New("audit row count mismatch")
 			}
-			if _, e = tx.Exec("DELETE FROM audit_log WHERE id<=?;DELETE FROM audit_alerts WHERE audit_id<=?", id, id); e != nil {
+			if _, e = tx.Exec("DELETE FROM audit_log WHERE id<=?", id); e != nil {
 				return e
 			}
 		}

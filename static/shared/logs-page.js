@@ -27,7 +27,7 @@
     logs: { total: null, hasMore: false },
     audit: { total: null, hasMore: false, nextCursor: null }
   };
-  var meta = { logsTotal: null, auditTotal: null, abnormal: null, auditSummary: {}, lastUpdated: '' };
+  var meta = { logsTotal: null, lastUpdated: '' };
 
   var SEV_LABEL = { debug:'调试', info:'信息', warn:'警告', warning:'警告', error:'错误', critical:'严重' };
   var SRC_LABEL = { auth:'认证', account:'账户', device:'设备', quality:'画质传输', alas:'ALAS', system:'系统' };
@@ -533,9 +533,6 @@
       page.audit.pending = false;
       page.audit.hasMore = !!d.hasMore;
       page.audit.nextCursor = d.nextCursor == null ? null : d.nextCursor;
-      meta.auditTotal = d.totalAll || d.totalRecords || d.auditTotal || page.audit.total;
-      meta.auditSummary = d.summary || meta.auditSummary || {};
-      meta.abnormal = d.abnormalCount == null ? Number(meta.auditSummary.high_risk || 0) : Number(d.abnormalCount);
       meta.lastUpdated = d.updatedAt || d.lastUpdated || meta.lastUpdated || new Date().toLocaleString();
       updateFacets(d);
       renderAll();
@@ -565,20 +562,8 @@
     return ({ '24h':'最近 24 小时', today:'今天', '7d':'近 7 天', '30d':'近 30 天', all:'全部时间', custom:'自定义' })[v] || v;
   }
   function renderStats() {
-    var summary = meta.auditSummary || {};
-    var outcomes = summary.by_outcome || {};
-    $('stat-total-count').textContent = fmt(summary.total == null ? meta.auditTotal : summary.total);
-    $('stat-denied-count').textContent = fmt(outcomes.denied || 0);
-    $('stat-failed-count').textContent = fmt(Number(outcomes.failure || 0) + Number(outcomes.error || 0));
-    $('stat-high-risk-count').textContent = fmt(summary.high_risk == null ? meta.abnormal : summary.high_risk);
     $('tab-logs-count').textContent = fmt(page.logs.total == null ? LOGS.length : page.logs.total);
     $('tab-audit-count').textContent = fmt(page.audit.total == null ? AUDITS.length : page.audit.total);
-    var highRisk = summary.high_risk == null ? meta.abnormal : Number(summary.high_risk);
-    var auditBanner = $('logs-audit-banner');
-    auditBanner.classList.toggle('is-safe', highRisk === 0);
-    // 整句一次性交给 i18n 引擎：片段拼接（tr(A) + n + tr(B)）在英文界面只会翻译
-    // 单词条，剩下的中文片段会留在页面上（见 ISSUE-127）。
-    $('logs-audit-banner-text').textContent = highRisk == null ? tr('未检查') : (highRisk > 0 ? tr('最近 24 小时发现 ' + highRisk + ' 条高风险事件，请优先核查') : tr('最近 24 小时未发现高风险事件'));
     $('refresh-meta-text').textContent = meta.lastUpdated ? tr('最后更新') + ' ' + meta.lastUpdated + (state.autoOn ? '' : ' · ' + tr('自动刷新已关闭')) : tr('等待服务端数据');
   }
   function renderLogs() {
@@ -761,8 +746,6 @@
     }
     toggle($('logs-panel'), !maintenance);
     toggle($('log-maintenance'), maintenance);
-    toggle($('audit-overview'), state.activeTab === 'audit');
-    toggle($('logs-audit-banner'), state.activeTab === 'audit');
     toggle($('runtime-tools'), isLogs);
     $('tab-maintenance').classList.toggle('active', maintenance);
     $('tab-maintenance').setAttribute('aria-selected', String(maintenance));
@@ -877,14 +860,7 @@
     var content = typeof d.content === 'string' ? d.content : (typeof d.data === 'string' ? d.data : '');
     if (!content && !(d.blob instanceof Blob)) return false;
     var blob = d.blob instanceof Blob ? d.blob : new Blob([content], { type: format === 'json' ? 'application/json' : 'text/plain' });
-    var blobUrl = URL.createObjectURL(blob);
-    var link = document.createElement('a');
-    link.href = blobUrl;
-    link.download = d.filename || ('scrcpygate-logs.' + (format === 'text' ? 'txt' : format));
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    window.setTimeout(function () { URL.revokeObjectURL(blobUrl); }, 60000);
+    window.ScrcpyGateApi.saveBlob(blob, d.filename || ('scrcpygate-logs.' + (format === 'text' ? 'txt' : format)));
     return true;
   }
   function doExport(format) {

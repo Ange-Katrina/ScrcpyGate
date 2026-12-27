@@ -61,9 +61,9 @@
   }
 
   function fmtRemaining(row) {
-    if (!row.active) return row.revokedTs ? '已解除' : '已到期';
+    if (!row.active) return row.revoked_ts ? '已解除' : '已到期';
     if (row.permanent) return '永久';
-    var seconds = num(row.remainingSeconds);
+    var seconds = num(row.remaining_seconds);
     if (seconds <= 0) return '已到期';
     var days = Math.floor(seconds / 86400);
     var hours = Math.floor((seconds % 86400) / 3600);
@@ -117,10 +117,10 @@
           : '<span class="vis-ua">已失效</span>';
         return '<tr class="ban-row" data-ip="' + escapeText(row.ip) + '">'
           + '<td class="vis-ip">' + escapeText(row.ip) + '</td>'
-          + '<td>' + (row.permanent ? '永久' : escapeText(fmtTime(row.expiresTs))) + '</td>'
+          + '<td>' + (row.permanent ? '永久' : escapeText(fmtTime(row.expires_ts))) + '</td>'
           + '<td' + (row.active ? '' : ' class="vis-ua"') + '>' + escapeText(fmtRemaining(row)) + '</td>'
           + '<td class="vis-path" title="' + escapeText(row.reason) + '">' + escapeText(row.reason || '—') + '</td>'
-          + '<td>' + escapeText(row.actor || '—') + '<br><small>' + escapeText(fmtTime(row.createdTs)) + '<br>' + escapeText(fmtTime(row.updatedTs)) + '</small></td>'
+          + '<td>' + escapeText(row.actor || '—') + '<br><small>' + escapeText(fmtTime(row.created_ts)) + '<br>' + escapeText(fmtTime(row.updated_ts)) + '</small></td>'
           + '<td class="ban-actions">' + action
           + ' <button type="button" class="guard-preset ban-edit" data-ip="' + escapeText(row.ip) + '">改期</button>'
           + ' <button type="button" class="guard-preset ban-events-btn" data-ip="' + escapeText(row.ip) + '">事件</button>'
@@ -143,7 +143,7 @@
       .then(function (payload) {
         if (seq !== state.seq) return;
         state.items = payload.items || [];
-        state.hasMore = payload.hasMore === true;
+        state.hasMore = payload.page.has_more;
         state.counters = payload.counters || {};
         renderCounters();
         var focused = document.activeElement;
@@ -213,9 +213,9 @@
     setStatus('提交中…', '');
     api().configured('ban.create', { method: 'POST', body: body })
       .then(function (result) {
-        var closed = num(result.closedConnections);
+        var closed = num(result.closed_connections);
         setStatus('已封禁 ' + ip + (closed ? '，并断开已有连接 ' + closed + ' 条' : ''), 'ok');
-        setWarning(result.selfBan
+        setWarning(result.self_ban
           ? '注意：你封禁的是当前自己的来源地址 ' + ip + '，本页面马上也会被拒绝。请用服务器上的 docker compose exec scrcpygate /app/bin/scrcpygate unban ' + ip + ' 解除。'
           : '');
         if (submittedRevision === editorRevision) {
@@ -223,8 +223,8 @@
           if (els.reason) els.reason.value = '';
           closeEditor();
         }
-        document.dispatchEvent(new CustomEvent('scrcpygate:ban-changed', { detail: { ip: ip, selfBan: result.selfBan === true } }));
-        if (!result.selfBan) load();
+        document.dispatchEvent(new CustomEvent('scrcpygate:ban-changed', { detail: { ip: ip, selfBan: result.self_ban === true } }));
+        if (!result.self_ban) load();
       })
       .catch(function (error) {
         var detail = (error && error.message) || '封禁失败';
@@ -241,14 +241,14 @@
   function lift(ip) {
     if (!api()) return;
     setStatus('解除中…', '');
-    api().configured('ban.lift', { method: 'DELETE', body: { ip: ip } })
+    api().configured('ban.lift', { params: { ip: ip } })
       .then(function () { setStatus('已解除 ' + ip, 'ok'); load(); })
       .catch(function (error) { setStatus('解除失败：' + ((error && error.message) || '未知错误'), 'error'); });
   }
 
   function showEvents(ip) {
     if (!api()) return;
-    api().configured('ban.events', { query: { ip: ip, limit: 50 }, force: true })
+    api().configured('ban.events', { params: { ip: ip }, query: { limit: 50 }, force: true })
       .then(function (payload) {
         if (els.eventsTitle) els.eventsTitle.textContent = '事件 · ' + ip;
         if (els.eventsList) {
@@ -281,7 +281,7 @@
     if (els.reason) els.reason.value = row ? row.reason || '' : '';
     if (els.preset) els.preset.value = row && row.permanent ? 'permanent' : row && row.active ? 'custom' : '1h';
     if (els.customWrap) els.customWrap.hidden = els.preset.value !== 'custom';
-    if (els.custom) els.custom.value = String(row && row.active && !row.permanent ? Math.max(1, Math.ceil(row.remainingSeconds / 60)) : 60);
+    if (els.custom) els.custom.value = String(row && row.active && !row.permanent ? Math.max(1, Math.ceil(row.remaining_seconds / 60)) : 60);
     dialogStatus.textContent = '';
     dialogWarning.hidden = true;
     dialog.showModal();

@@ -64,7 +64,7 @@ func (s *Server) logArchive(ctx context.Context, dest io.Writer, runtimeOnly boo
 			return e
 		}
 		defer tx.Rollback()
-		for _, table := range []struct{ name, file, key string }{{"audit_log", "audit", "id"}, {"audit_alerts", "alerts", "event_id"}, {"audit_integrity_state", "integrity", "singleton"}} {
+		for _, table := range []struct{ name, file, key string }{{"audit_log", "audit", "id"}, {"audit_integrity_state", "integrity", "singleton"}} {
 			count := 0
 			e = member(table.file+".jsonl", func(w io.Writer) error {
 				rows, e := tx.QueryContext(ctx, "SELECT * FROM "+table.name+" ORDER BY "+table.key)

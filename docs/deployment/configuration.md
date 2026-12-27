@@ -30,11 +30,13 @@ Apply changes with `docker compose up -d --wait scrcpygate` or `docker compose -
 
 A proxy on the same Docker network can target `http://scrcpygate:5000` directly. Trust only the actual proxy source. An HTTPS URL enables Secure cookies, so use that domain to sign in. The gateway reads `.env`. Keep unrelated credentials out of it and avoid sharing rendered Compose output containing secrets.
 
+On upgrade, GeoIP region restrictions are removed. If `geo_mode=enforce` was enabled in the existing database, configure the equivalent country access rule in the reverse proxy before upgrading. ScrcpyGate no longer applies the saved setting.
+
 ## Admin settings
 
 - **Devices** accepts an ADB address. Check the connection again after network changes.
 - **ALAS management** controls the optional service, WebUI password, workbench entry and user bindings. Standalone installations start with ALAS disabled. See [full project setup](guide.md#first-boot-of-the-full-project) for automatic initialization.
-- **Security** manages sign-in, sessions and access logging. Audit events cover authentication, permissions, devices, control ownership and admin actions. Routine access logging defaults to off. Expand the overview, advanced filters or statistics when needed. Existing preferences are preserved.
+- **Security** manages sign-in, sessions, IP bans and optional access details. Audit events cover authentication, permissions, devices, control ownership and admin actions. Access detail collection defaults to off and can be enabled for direct record lookup.
 - **Quality & transfer** manages device and global settings. Device overrides take precedence over global settings, then environment variables, legacy YAML and built-in defaults. Choose **Inherit** to clear an override.
 - **[Notifications](notifications.md)** offers all 18 OnePush providers. Use the channel-specific fields and test with a designated recipient.
 
@@ -54,13 +56,13 @@ The ALAS and OnePush encryption key lives in `.alas-token-encryption-key` in the
 
 Open **Admin → Quality & transport → Auto-stop**. Settings are stored in SQLite. No Compose changes are needed.
 
-New installations release control after 5 minutes without a successful device command. Viewing continues. The workbench stops watching after 30 minutes without interaction or 5 minutes in a hidden tab, whichever occurs first. Focus loss is optional. Switching tabs does not restart a running focus timer. Grid view can opt out of inactivity only.
+New installations release control after 5 minutes without a successful device command. Viewing continues. With focus mode turned off, the workbench stops watching after 30 minutes without interaction or 5 minutes in a hidden tab, whichever occurs first. Focus loss is optional. Switching tabs does not restart a running focus timer. Grid view can opt out of inactivity only.
 
 The 60-second warning is included in the timeout. Clicks, drags, scrolling and keyboard input count as activity. Heartbeats, pointer movement without dragging, automatic reconnects and incoming frames do not. Keep watching resets inactivity only. Restart stopped views manually. The server checks deadlines using the latest browser reports. Frozen tabs may miss warnings.
 
-The last viewer leaving normally starts a 30-second cleanup timer. Network loss uses a separate 15-second grace period. Returning viewers and pending reservations protect the stream. A device-wide session limit, disabled by default, ends viewing for everyone on that device.
+When all viewers have left or disconnected and no reservations remain, the encoder stops after the transport grace period (`MIRROR_VIEWER_DISCONNECT_GRACE`, 5 seconds by default). Focus mode is enabled by default and uses a 30-second grace period and a 300-second timeout in place of the separate visibility, blur and inactivity timers. With focus mode off, a session limit can be set per viewer. It is disabled by default.
 
-On upgrade, existing unattended stream delays are converted from minutes to seconds for both timers. A previous zero preserves the runtime grace setting for normal departures and initializes the network delay to 5 seconds. Both new inactivity timers start disabled on upgrades. Existing visibility and focus durations are retained and now include the warning. Reload workbench tabs after upgrading.
+If you mount an older runtime YAML file, remove `ADB_ROTATION_RESTART_FALLBACK` and `ADB_ROTATION_POLL_INTERVAL` from adb and `VIEWER_WATCH_RETENTION_DAYS` from logs before upgrading. The database migration removes these obsolete options automatically.
 
 ## ALAS instance guard
 

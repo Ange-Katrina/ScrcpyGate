@@ -9,7 +9,6 @@ services:
     environment:
       WEB_SCRCPY_INTERNAL_BIND: 127.0.0.1
       WEB_SCRCPY_INTERNAL_PORT: ${SG_RTC_LAB_HTTP_PORT:-5001}
-      GEO_UPDATE_ENABLED: "false"
       ADB_SERVER_SOCKET: localfilesystem:/tmp/scrcpygate-rtc-lab-adb.sock
       SG_RTC_BRIDGE: /opt/scrcpygate-rtc/sg-bridge
       SG_RTC_AGENT: /opt/scrcpygate-rtc/sg-android

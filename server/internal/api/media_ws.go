@@ -136,14 +136,8 @@ func (s *Server) mediaSocket(w http.ResponseWriter, r *http.Request) {
 			c.Close(4403, "viewer unavailable")
 			return
 		}
-		finish := s.watch(u.Name, d.ID)
-		defer func() { finish(reason) }()
 		defer session.Leave(v)
 		client = v.ID
-		if !v.Grid {
-			s.records.join(p, client, query.Get("browser_id"), u.ip, r.UserAgent())
-			defer s.records.leave(client)
-		}
 		frames = v.Frames
 		stopped = v.Done
 		snap := s.snapshot(d.ID, session)

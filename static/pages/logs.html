@@ -94,32 +94,6 @@
             <button class="view-tab" id="tab-logs" type="button" role="tab" aria-selected="false">运行日志<span class="count" id="tab-logs-count">—</span></button>
             <button class="view-tab" id="tab-maintenance" type="button" role="tab" aria-selected="false">存储与维护</button>
           </div>
-          <details id="audit-overview" data-start-closed class="admin-disclosure">
-              <summary>审计概览</summary>
-              <section id="audit-stats" class="stats-grid" aria-label="日志审计统计">
-            <div class="stat-card static">
-              <div class="stat-top"><span>审计事件</span><span class="stat-icon blue"><i data-lucide="scroll-text"></i></span></div>
-              <div class="stat-main"><strong class="stat-value" id="stat-total-count">—</strong><span class="stat-unit">条</span></div>
-              <p class="stat-note">最近 24 小时</p>
-            </div>
-            <div class="stat-card static">
-              <div class="stat-top"><span>已拒绝</span><span class="stat-icon orange"><i data-lucide="shield-x"></i></span></div>
-              <div class="stat-main"><strong class="stat-value" id="stat-denied-count">—</strong><span class="stat-unit">条</span></div>
-              <p class="stat-note">权限或安全策略拒绝</p>
-            </div>
-            <div class="stat-card static">
-              <div class="stat-top"><span>执行失败</span><span class="stat-icon cyan"><i data-lucide="circle-x"></i></span></div>
-              <div class="stat-main"><strong class="stat-value" id="stat-failed-count">—</strong><span class="stat-unit">条</span></div>
-              <p class="stat-note">失败或错误结果</p>
-            </div>
-            <div class="stat-card static">
-              <div class="stat-top"><span>高风险事件</span><span class="stat-icon orange"><i data-lucide="triangle-alert"></i></span></div>
-              <div class="stat-main"><strong class="stat-value" id="stat-high-risk-count">—</strong><span class="stat-unit">条</span></div>
-              <p class="stat-note">需优先核查</p>
-            </div>
-          </section>
-
-          </details>
             <div id="log-maintenance" class="is-hidden">
               <form class="panel runtime-single" id="runtime-form" data-runtime-area="logs" aria-label="日志与记录"></form>
           <details class="admin-disclosure panel" id="storage-panel" data-start-closed>
@@ -206,7 +180,7 @@
                 <button class="tool-btn is-hidden" id="integrity-check-btn" type="button" title="检查日志完整性"><i data-lucide="shield-check"></i><span>检查完整性</span></button>
                 <button class="tool-btn" id="refresh-btn" type="button" title="手动刷新"><i data-lucide="refresh-cw"></i><span class="btn-text">刷新</span></button>
                 <button class="tool-btn primary" id="export-btn" type="button" title="导出当前筛选视图"><i data-lucide="download"></i><span>导出当前视图</span></button>
-                <button class="tool-btn" id="export-all-btn" type="button" title="导出全部保留的审计、告警和运行日志，不受筛选或分页影响"><i data-lucide="archive"></i><span>导出完整日志</span></button>
+                <button class="tool-btn" id="export-all-btn" type="button" title="导出全部保留的审计和运行日志，不受筛选或分页影响"><i data-lucide="archive"></i><span>导出完整日志</span></button>
               </div>
             </div>
 
@@ -287,7 +261,6 @@
                   <button class="seg-btn" id="view-raw" type="button"><i data-lucide="list"></i>原始日志视图</button>
                 </div>
               </div>
-              <div class="logs-banner banner-audit" id="logs-audit-banner"><i data-lucide="alert-triangle"></i><span class="banner-msg" id="logs-audit-banner-text">正在加载审计风险统计</span></div>
               <div id="audit-structured">
                 <div class="logs-table-wrap" data-scroll-table tabindex="0" role="region" aria-label="日志列表，可横向滚动">
                   <table class="logs-table audit-table">

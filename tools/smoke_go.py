@@ -47,12 +47,14 @@ def check(port):
     assert json.loads(request("/api/admin/dashboard/snapshot"))["user"]["is_admin"]
     assert json.loads(request("/api/admin/login-guard"))["pow_provider"] == "builtin"
     assert "settings" in json.loads(request("/api/admin/settings"))
-    assert "database" in json.loads(request("/api/admin/geo/status"))
+    records = json.loads(request("/api/admin/access/records"))
+    assert records["enabled"] is False and records["items"] == []
+    assert "stats" not in records and "hints" not in records
     assert "entries" in json.loads(request("/api/admin/runtime-logs"))
     assert "snapshot" in json.loads(request("/api/admin/logs/storage"))
     assert "bindings" in json.loads(request("/api/admin/alas/permissions"))
     request("/api/auth/logout", {})
-    print("Go preview OK: health, login, admin, PoW, settings, GeoIP, logs, ALAS permissions, logout")
+    print("Go preview OK: health, login, admin, PoW, settings, logs, ALAS permissions, logout")
 
 
 def main():

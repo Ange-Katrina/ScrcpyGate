@@ -1,10 +1,6 @@
 package api
 
 import (
-	"context"
-	"database/sql"
-	"github.com/Ange-Katrina/ScrcpyGate/server/internal/storage"
-	"log/slog"
 	"math"
 	"time"
 )
@@ -108,73 +104,4 @@ func (a *watchActivity) expired(p M, grid bool, now time.Time) string {
 		check("idle", a.input, d)
 	}
 	return reason
-}
-
-// repairWatches bounds unfinished rows from a previous serving process.
-func (s *Server) repairWatches() error {
-	now := time.Now().UnixMilli()
-	_, e := s.db.Exec(`UPDATE viewer_watch_sessions SET ended_at_ms=?,duration_ms=max(0,?-started_at_ms),end_reason='process_restart' WHERE ended_at_ms IS NULL`, now, now)
-	return e
-}
-
-// pruneWatches never expires an active viewer.
-func (s *Server) pruneWatches(now time.Time) {
-	if days := s.cfg.Int("VIEWER_WATCH_RETENTION_DAYS", 180); days > 0 {
-		if _, e := s.db.Exec("DELETE FROM viewer_watch_sessions WHERE ended_at_ms<?", now.AddDate(0, 0, -days).UnixMilli()); e != nil {
-			slog.Warn("watch history cleanup failed")
-		}
-	}
-}
-
-// watch keeps history identifiers independent of the live viewer credentials.
-func (s *Server) watch(user, device string) func(string) {
-	id := storage.Token(18)
-	_, e := s.db.Exec("INSERT INTO viewer_watch_sessions(id,username,device_id,started_at_ms) VALUES(?,?,?,?)", id, user, device, time.Now().UnixMilli())
-	if e != nil {
-		slog.Warn("watch history start failed")
-	}
-	return func(reason string) {
-		if e != nil {
-			return
-		}
-		now := time.Now().UnixMilli()
-		if _, err := s.db.Exec("UPDATE viewer_watch_sessions SET ended_at_ms=?,duration_ms=max(0,?-started_at_ms),end_reason=? WHERE id=? AND ended_at_ms IS NULL", now, now, reason, id); err != nil {
-			slog.Warn("watch history update failed")
-		}
-	}
-}
-
-// watchHistory uses a single snapshot and never returns the internal device ID.
-func (s *Server) watchHistory(users []M) error {
-	tx, e := s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
-	if e != nil {
-		return e
-	}
-	defer tx.Rollback()
-	now := time.Now().UnixMilli()
-	stats, e := storage.Rows(tx, `SELECT u.username,count(w.id) session_count,
- sum(CASE WHEN w.id IS NULL THEN 0 WHEN ended_at_ms IS NULL THEN max(0,?-started_at_ms) ELSE max(0,duration_ms) END) total_duration_ms,
- max(started_at_ms) last_started_at_ms,max(ended_at_ms) last_ended_at_ms,max(coalesce(ended_at_ms,started_at_ms)) last_watched_at_ms,
- sum(w.id IS NOT NULL AND ended_at_ms IS NULL) active_sessions FROM users u LEFT JOIN viewer_watch_sessions w USING(username) GROUP BY u.username`, now)
-	if e != nil {
-		return e
-	}
-	byUser := map[any]M{}
-	for _, row := range stats {
-		byUser[row["username"]] = row
-		delete(row, "username")
-	}
-	for _, user := range users {
-		rows, e := storage.Rows(tx, `SELECT w.id,coalesce(nullif(d.name,''),'未知设备') device_name,started_at_ms,ended_at_ms,
-  CASE WHEN ended_at_ms IS NULL THEN max(0,?-started_at_ms) ELSE duration_ms END duration_ms,nullif(end_reason,'') end_reason
-  FROM viewer_watch_sessions w LEFT JOIN devices d ON w.device_id=d.id WHERE w.username=? ORDER BY started_at_ms DESC,w.id DESC LIMIT 10`, now, user["username"])
-		if e != nil {
-			return e
-		}
-		for _, row := range rows {
-			row["active"] = row["ended_at_ms"] == nil
-		}
-		user["watch_stats"], user["watch_history"] = byUser[user["username"]], rows
-	}
-	return tx.Commit()
 }

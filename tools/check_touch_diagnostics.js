@@ -70,8 +70,16 @@ function fixture({admin = true, frameApi = true, request} = {}) {
   class ClockDate extends Date { static now(){return origin+ms;} }
   const context = {window,document,performance:window.performance,CustomEvent,Date:ClockDate,ArrayBuffer,Uint8Array,console};
   vm.runInNewContext(fs.readFileSync(require.resolve('../static/shared/record-cadence.js'),'utf8'),context);
+  // Match production script order while stubbing only network and current account.
+  const {request:send} = window.ScrcpyGateApi;
+  const {current} = window.ScrcpyGateSession;
+  for (const name of ['api','session']) {
+    vm.runInNewContext(fs.readFileSync(require.resolve('../static/shared/'+name+'.js'),'utf8'),context);
+  }
+  window.ScrcpyGateApi.request = send;
+  window.ScrcpyGateSession.current = current;
   vm.runInNewContext(src,context);
-  const {videoRecord, state, videoRecordRaw, mirrorRecord} = window.ScrcpyGateV2;
+  const {videoRecord, state, videoRecordRaw} = window.ScrcpyGateV2;
   const call = (name,opts) => window.ScrcpyGateApi.configured(name,opts);
   const flush = () => new Promise(done=>setImmediate(done));
   async function open({supportsRTC = true, protocol = 'raw-v2', upstream = null, fallbackReason, clientId = 'client-a', deviceId = 'A'} = {}) {
@@ -111,7 +119,7 @@ function fixture({admin = true, frameApi = true, request} = {}) {
   function touch() { return input.send(Uint8Array.of(2,0,111,12,13,14).buffer); }
   const exportJson = () => JSON.parse(JSON.stringify(videoRecord.json()));
   const entries = () => exportJson().entries;
-  return {window,document,open,control,raw,state,videoRecord,videoRecordRaw,mirrorRecord,createVideo,advance,touch,exportJson,entries,
+  return {window,document,open,control,raw,state,videoRecord,videoRecordRaw,createVideo,advance,touch,exportJson,entries,
     rtc:()=>rtc, display(){const el=createVideo(); rtc.opts.mount(el); rtc.opts.present(el); return el},
     dropped:n=>drops+=n, now:()=>ms, flushRate:()=>flushRate()};
 }
@@ -172,7 +180,7 @@ test('Raw v2 diagnosis uses server intervals, not a wall-clock offset, and retai
 test('sparse frames, hidden tabs, skipped callbacks and seek boundaries do not create false incidents',async()=>{
   const f=fixture(), v=await f.open(), el=f.display();
   f.videoRecord.startLocal();warmFrames(f,el,160);f.advance(510);el.fire();
-  f.videoRecord.clear();warmFrames(f,el);f.advance(240);el.fire(f.now(),4);
+  f.videoRecord.clear();v.out.length=0;warmFrames(f,el);f.advance(240);el.fire(f.now(),4);
   el.dispatchEvent(new Event('seeking'));f.advance(500);el.fire();
   f.document.hidden=true;f.document.dispatchEvent(new Event('visibilitychange'));
   assert.equal(f.videoRecord.markStutter(),false);assert.equal(el.frames.size,0);
@@ -435,253 +443,12 @@ test('old and reset server metadata stays unknown, while explicit ADB provenance
 });
 
 
-test('initiator stores one copy before ACK, then retries the same ACK without logging private receipt data', async () => {
-  const requests = [], bundleSecret = 'remote diagnostic fixture marker';
-  const token = 'owner-test-credential'.padEnd(43, '-');
-  const session = {session:'stopped-inbox', initiator:'tester', initiator_client_id:'client-a',
-    participants:[{client_id:'sender', username:'viewer', state:'accepted'}]};
-  const pending = {...session, stopped:true};
-  const bundle = {session:session.session, upload_id:'receipt-a', from:{client_id:'sender',username:'viewer'},
-    timeline:{entries:[{note:bundleSecret}]}};
-  let f, acks = 0;
-  f = fixture({request:async (path,{body}={}) => {
-    if (path.endsWith('/record/start')) return {ok:true,session,resume_token:token};
-    if (path.endsWith('/record/stop')) return {ok:true,session:pending,expires_in_ms:80000};
-    if (path.endsWith('/record/receive')) {
-      requests.push(body);
-      assert.equal(body.resume_token,token);
-      assert.equal(body.client_id,'client-a');
-      if (!body.ack) return {ok:true,session:pending,expires_in_ms:80000,in_progress:true,bundle};
-      assert.equal(body.ack,bundle.upload_id);
-      assert.equal(f.mirrorRecord.state().bundles.length,1,'must retain the bundle before ACK');
-      if (++acks===1) throw Error('fixture drops the first ACK response');
-      return {ok:true,session:{...pending,participants:[{client_id:'sender',state:'uploaded',uploaded:true}]},
-        acknowledged:body.ack,bundle:null,expires_in_ms:80000,in_progress:false};
-    }
-    return path.endsWith('/start') ? {ok:true,viewer_token:'local'} : {};
-  }});
-  const settle = () => new Promise(resolve=>setImmediate(resolve));
-  await f.open({supportsRTC:false});
-  await f.mirrorRecord.start();
-  await f.mirrorRecord.stop();
-  await settle(); f.advance(0);
-  await settle(); f.advance(1000);
-  await settle(); f.advance(2000); await settle();
-  assert.deepEqual(requests.map(body=>body.ack),['','receipt-a','receipt-a']);
-  assert.equal(f.mirrorRecord.state().bundles.length,1);
-  assert.equal(f.mirrorRecord.state().session.participants[0].uploaded,true);
-  const raw = JSON.stringify(f.videoRecordRaw.entries());
-  assert.ok(!raw.includes(bundleSecret) && !raw.includes(token));
-});
-
-test('late or lost upload replies do not overwrite a matching browser confirmation', async () => {
-  for (const dropResponse of [false,true]) {
-    const events=[], token='a'.repeat(43);
-    let reply, snapshot;
-    const f=fixture({admin:false,request:async (path,{body}={}) => {
-      if (path.endsWith('/record/respond')) return {ok:true,resume_token:token};
-      if (path.endsWith('/record/upload')) {
-        snapshot=body.timeline;
-        return new Promise((resolve,reject)=>{reply={resolve,reject};});
-      }
-      return path.endsWith('/start') ? {ok:true,viewer_token:'local'} : {};
-    }});
-    const v=await f.open({supportsRTC:false});
-    for (const type of ['record-uploaded','record-upload-confirmed','record-upload-failed']) {
-      f.document.addEventListener('scrcpygate:'+type, event=>events.push([type,event.detail]));
-    }
-    await f.mirrorRecord.respond('sender-session',true);
-    v.recv({type:'record_upload_request',session:'sender-session',client_id:'client-a'});
-    const send=f.mirrorRecord.upload('sender-session');
-    assert.equal(f.mirrorRecord.upload('sender-session'),send,'overlapping requests share one captured payload');
-    assert.ok(Array.isArray(snapshot.entries));
-    v.recv({type:'record_upload_confirmed',session:'sender-session'});
-    v.recv({type:'record_upload_confirmed',session:'sender-session'});
-    if (dropResponse) reply.reject(Error('fixture loses initial upload response'));
-    else reply.resolve({ok:true,pending:true,delivered:false});
-    assert.equal((await send).delivered,true);
-    assert.deepEqual(events.map(([type])=>type),['record-upload-confirmed','record-uploaded']);
-    assert.equal(events[1][1].pending,false);
-    assert.equal(events[1][1].receipt_notified,true);
-    assert.equal(events[1][1].session,'sender-session');
-  }
-});
-
-test('terminal upload notice cuts off both diagnostics before observers or HTTP, and retries the identical snapshot', async () => {
-  for (const admin of [false,true]) {
-    const posts=[], waits=[], observations=[];
-    const f=fixture({admin,request:async (path,{body}={}) => {
-      if (path.endsWith('/record/respond')) return {ok:true,resume_token:'q'.repeat(43)};
-      if (path.endsWith('/record/upload')) {
-        assert.equal(f.mirrorRecord.state().armed,false,'must be disarmed before upload starts');
-        posts.push(JSON.stringify(body.timeline));
-        return new Promise((resolve,reject)=>waits.push({resolve,reject}));
-      }
-      return path.endsWith('/start') ? {ok:true,viewer_token:'local'} : {};
-    }});
-    const v=await f.open({supportsRTC:false});
-    const id='freeze-fixture';
-    await f.mirrorRecord.respond(id,true);
-    const data={nested:{value:'before-stop'}};
-    f.videoRecord.push('fixture','info','before-stop',data);
-    f.videoRecordRaw.push('fixture','payload',data);
-    f.document.addEventListener('scrcpygate:record-upload-request',()=>{
-      observations.push(f.mirrorRecord.state().armed);
-      assert.equal(f.videoRecord.push('fixture','info','observer-after-cutoff',{}),null);
-      assert.equal(f.videoRecordRaw.push('fixture','observer-after-cutoff',{}),null);
-      data.nested.value='mutated-by-observer';
-    });
-    v.recv({type:'record_upload_request',session:id,client_id:'client-a'});
-    assert.equal(f.mirrorRecord.state().armed,false);
-    assert.deepEqual(observations,[false]);
-    assert.equal(f.videoRecord.push('fixture','info','after-started-post',{}),null);
-    v.recv({type:'record_upload_request',session:id,client_id:'client-a'});
-    assert.equal(waits.length,1,'same seat HTTP in flight is coalesced');
-    const first=f.mirrorRecord.upload(id);
-    waits.shift().reject(Error('upload timeout'));
-    await assert.rejects(first,/upload timeout/);
-    assert.equal(f.mirrorRecord.state().armed,false);
-    assert.equal(f.videoRecordRaw.push('packet','post-timeout',{}),null);
-    assert.equal(f.videoRecord.push('reset','info','post-timeout',{}),null);
-    v.recv({type:'record_session',role:'participant',session:{session:id,
-      participants:[{client_id:'client-a',state:'accepted'}]}});
-    assert.equal(f.mirrorRecord.state().armed,false,'late roster cannot re-arm stopped capture');
-    const retry=f.mirrorRecord.upload(id);
-    waits.shift().resolve({ok:true,pending:true,delivered:false});
-    await retry;
-    assert.deepEqual(observations,[false],'the cutoff is observed only once for the seat');
-    assert.equal(posts.length,2);
-    assert.equal(posts[1],posts[0]);
-    assert.match(posts[0],/before-stop/);
-    assert.doesNotMatch(posts[0],/mutated-by-observer|after-cutoff|post-timeout/);
-  }
-});
-
-
-test('an early stop absorbs late consent, rejects unobserved captures, and fabricates no timeline', async () => {
-  let resolveConsent, uploads=0;
-  const f=fixture({admin:false,request:async path => {
-    if (path.endsWith('/record/respond')) return new Promise(resolve=>{resolveConsent=resolve;});
-    if (path.endsWith('/record/upload')) uploads++;
-    return path.endsWith('/start') ? {ok:true,viewer_token:'local'} : {};
-  }});
-  const v=await f.open({supportsRTC:false});
-  const id='consent-still-pending';
-  const pending=f.mirrorRecord.respond(id,true);
-  await assert.rejects(f.mirrorRecord.upload(id),/record_snapshot_unavailable/);
-  assert.equal(f.mirrorRecord.state().armed,false);
-  v.recv({type:'record_upload_request',session:id,client_id:'client-a'});
-  resolveConsent({ok:true,resume_token:'h'.repeat(43)});
-  assert.equal((await pending).capture_closed,true);
-  v.recv({type:'record_session',role:'participant',session:{session:id,
-    participants:[{client_id:'client-a',state:'accepted'}]}});
-  assert.equal(f.mirrorRecord.state().armed,false);
-  assert.equal(f.videoRecord.push('after-stop','info','not collected',{}),null);
-  assert.equal(uploads,0,'a stopped session with no local capture cannot synthesize an upload');
-});
-
-test('an earlier session receipt or delayed roster cannot disarm a legitimate new acceptance', async () => {
-  const requests=[], waiting=[];
-  const f=fixture({admin:false,request:async (path,{body}={}) => {
-    if (path.endsWith('/record/respond')) return {ok:true,resume_token:'h'.repeat(43)};
-    if (path.endsWith('/record/upload')) {
-      requests.push(JSON.stringify(body.timeline));
-      return new Promise(resolve=>waiting.push(resolve));
-    }
-    return path.endsWith('/start') ? {ok:true,viewer_token:'local'} : {};
-  }});
-  const v=await f.open({supportsRTC:false});
-  await f.mirrorRecord.respond('first',true);
-  f.videoRecord.push('fixture','info','only-in-first',{});
-  v.recv({type:'record_upload_request',session:'first',client_id:'client-a'});
-  const first=f.mirrorRecord.upload('first');
-  await f.mirrorRecord.respond('second',true);
-  f.videoRecordRaw.push('fixture','new-raw',{label:'second-session'});
-  f.videoRecord.push('fixture','info','only-in-second',{});
-  waiting.shift()({ok:true,pending:true,delivered:false});
-  await first;
-  v.recv({type:'record_session',role:'participant',session:{session:'first',
-    participants:[{client_id:'client-a',state:'accepted'}]}});
-  v.recv({type:'record_stopped',session:'first'});
-  assert.equal(f.mirrorRecord.state().armed,true);
-  assert.ok(f.videoRecord.push('fixture','info','after-old-receipt',{}));
-  assert.ok(f.videoRecordRaw.push('fixture','after-old-receipt',{}));
-  v.recv({type:'record_upload_request',session:'second',client_id:'client-a'});
-  const second=f.mirrorRecord.upload('second');
-  waiting.shift()({ok:true,pending:true,delivered:false});
-  await second;
-  assert.doesNotMatch(requests[0],/only-in-second|after-old-receipt/);
-  assert.doesNotMatch(requests[1],/only-in-first/);
-  assert.match(requests[1],/only-in-second/);
-  assert.equal(f.mirrorRecord.state().armed,false);
-});
-
-test('accepted invitations archive the complete local capture only after consent succeeds', async () => {
-  let confirm, submitted=0;
-  const f=fixture({request:async path=>{
-    if(path.endsWith('/record/respond')){
-      submitted++;
-      return new Promise(resolve=>{confirm=resolve;});
-    }
-    return {ok:true,viewer_token:'local'};
-  }});
-  const v=await f.open({supportsRTC:false});
-  f.videoRecord.startLocal();
-  f.videoRecord.push('mark','info','before-invite',{});
-  f.videoRecordRaw.push('state','private-local',{});
-  v.recv({type:'record_invite',session:'pair',client_id:'client-a'});
-  const archived=[];
-  await assert.rejects(f.mirrorRecord.respond('pair',true));
-  assert.equal(submitted,0);
-  const pending=f.mirrorRecord.respond('pair',true,'client-a',payload=>archived.push(payload));
-  f.videoRecord.push('mark','info','during-consent',{});
-  assert.equal(archived.length,0);
-  assert.equal(f.exportJson().record_scope,'local');
-  confirm({ok:true,session:{session:'pair',participants:[]}});
-  await pending;
-  assert.equal(archived.length,1);
-  assert.equal(archived[0].record_scope,'local');
-  assert.match(JSON.stringify(archived[0]),/before-invite/);
-  assert.match(JSON.stringify(archived[0]),/during-consent/);
-  assert.match(JSON.stringify(archived[0].raw),/private-local/);
-  assert.equal(f.exportJson().record_scope,'participant');
-  assert.equal(f.mirrorRecord.state().armed,true);
-  assert.doesNotMatch(JSON.stringify(f.exportJson()),/before-invite|during-consent|private-local/);
-});
-
-test('failed, declined or expired invitations cannot replace live local data', async () => {
-  for(const outcome of ['failed','declined','expired','new-local','archive-error']){
-    let finish, calls=0;
-    const f=fixture({request:async path=>{
-      if(!path.endsWith('/record/respond')) return {ok:true,viewer_token:'local'};
-      if(outcome==='failed') throw new Error('offline');
-      return new Promise(resolve=>{finish=resolve;});
-    }});
-    const v=await f.open({supportsRTC:false});
-    f.videoRecord.startLocal();
-    f.videoRecord.push('mark','info','preserved',{});
-    const pending=f.mirrorRecord.respond('pair',outcome!=='declined','client-a',()=>{calls++;return false;});
-    if(outcome==='expired') v.recv({type:'record_stopped',session:'pair',client_id:'client-a'});
-    if(outcome==='new-local'){
-      f.videoRecord.stopLocal();f.videoRecord.startLocal();
-      f.videoRecord.push('mark','info','preserved',{});
-    }
-    if(finish) finish({ok:true,session:{session:'pair',participants:[]}});
-    if(outcome==='failed'||outcome==='archive-error') await assert.rejects(pending);
-    else await pending;
-    assert.equal(calls,outcome==='archive-error'?1:0,outcome);
-    assert.equal(f.exportJson().record_scope,'local',outcome);
-    assert.ok(f.videoRecord.push('mark','info','still-active',{}),outcome);
-    assert.match(JSON.stringify(f.exportJson()),/preserved/,outcome);
-  }
-});
-
 test('default admin diagnostics and intentional local restart work without granting local permission to a guest', async () => {
   const f=fixture(), v=await f.open({supportsRTC:false});
+  assert.equal(f.window.ScrcpyGateV2.mirrorRecord,undefined);
   assert.ok(f.videoRecord.push('fixture','info','ambient-admin',{}));
   assert.ok(f.videoRecord.startLocal());
   assert.ok(f.videoRecord.push('fixture','info','first-local',{}));
-  v.recv({type:'record_stopped',session:'another-session'});
   assert.ok(f.videoRecordRaw.push('fixture','still-local',{}));
   assert.ok(f.videoRecord.stopLocal());
   assert.equal(f.videoRecord.push('fixture','info','not-recorded',{}),null);
@@ -694,208 +461,6 @@ test('default admin diagnostics and intentional local restart work without grant
   assert.equal(guest.videoRecord.push('fixture','info','guest',{}),null);
 });
 
-
-test('a verified resumed seat is retried past eight seconds without overlapping attempts', async () => {
-  let f, released = false;
-  const claims = [], id = 'long-overlap', token = 'h'.repeat(43);
-  f = fixture({admin:false,request:async (path,{body}={}) => {
-    if (path.endsWith('/record/respond')) return {ok:true,resume_token:token};
-    if (path.endsWith('/record/attach') && body.resume_token) {
-      claims.push({time:f.now(),body});
-      return released ? {ok:true,role:'participant',session:{session:id,
-        participants:[{client_id:'next',state:'accepted'}]}}
-        : {ok:true,role:'resume_pending',expires_in_ms:120000,stopped:false};
-    }
-    return path.endsWith('/start') ? {ok:true,viewer_token:'local'} : {};
-  }});
-  const settle=()=>new Promise(resolve=>setImmediate(resolve));
-  await f.open({supportsRTC:false}); await f.mirrorRecord.respond(id,true);
-  await f.open({supportsRTC:false, clientId:'next'});
-  for (let i=0;i<6;i++) await f.mirrorRecord.attach();
-  for (let i=0;i<48;i++) { f.advance(250); await settle(); }
-  released=true;
-  for (let i=0;i<18;i++) { f.advance(250); await settle(); }
-  assert.ok(claims.some(({time})=>time>22000), 'must attempt again after 12 seconds of overlap');
-  assert.ok(claims.length<=10,'six redundant attaches must not start six polling loops');
-  assert.deepEqual(claims.map(x=>x.time), [...new Set(claims.map(x=>x.time))]);
-  assert.ok(claims.every(({body})=>body.client_id==='next' && body.resume_token===token));
-  assert.equal(f.mirrorRecord.state().session.participants[0].client_id,'next');
-});
-
-
-test('a release arriving during the last HTTP poll triggers one authorized check after the polling cap', async () => {
-  let f, released=false, lateResponse;
-  const times=[], id='late-release-hint', token='h'.repeat(43);
-  f=fixture({admin:false,request:async (path,{body}={})=>{
-    if(path.endsWith('/record/respond')) return {ok:true,resume_token:token};
-    if(path.endsWith('/record/attach') && body.resume_token){
-      times.push(f.now());
-      if(released) return {ok:true,role:'participant',session:{session:id,
-        participants:[{client_id:'replacement',state:'accepted'}]}};
-      const pending={ok:true,role:'resume_pending',expires_in_ms:120000,stopped:false};
-      if(f.now()>=52500) return new Promise(resolve=>{lateResponse=()=>resolve(pending);});
-      return pending;
-    }
-    return path.endsWith('/start')?{ok:true,viewer_token:'local'}:{};
-  }});
-  const settle=()=>new Promise(resolve=>setImmediate(resolve));
-  await f.open({supportsRTC:false}); await f.mirrorRecord.respond(id,true);
-  const ws=await f.open({supportsRTC:false,clientId:'replacement'});
-  f.raw(ws,1,true); f.state.videoEl.fire();
-  await settle();
-  for(let i=0;i<174;i++){f.advance(250);await settle();}
-  assert.equal(typeof lateResponse,'function', JSON.stringify(times));
-  const requestCount=times.length;
-  released=true;
-  ws.recv({type:'record_resume_ready',session:id,role:'participant',client_id:'replacement'});
-  ws.recv({type:'record_resume_ready',session:id,role:'participant',client_id:'replacement'});
-  assert.equal(times.length,requestCount,'no concurrent request while the old check is in flight');
-  f.advance(5500);
-  lateResponse(); await settle();
-  assert.equal(times.length,requestCount+1);
-  assert.ok(times.at(-1)>55000);
-  assert.equal(f.mirrorRecord.state().session.participants[0].client_id,'replacement');
-  f.advance(60000); await settle();
-  assert.equal(times.length,requestCount+1,'directed wake-up must not start another polling loop');
-});
-
-
-test('roster reclamation removes only the cancelled invite and applies the new invitation', async () => {
-  const session={session:'seat-notices',initiator:'tester',initiator_client_id:'client-a',
-    participants:[{client_id:'abandoned',state:'invited'},{client_id:'consenting',state:'accepted'}]};
-  const f=fixture({request:async path => {
-    if(path.endsWith('/record/start')) return {ok:true,session,resume_token:'x'.repeat(43)};
-    return path.endsWith('/start')?{ok:true,viewer_token:'local'}:{};
-  }});
-  const v=await f.open({supportsRTC:false});
-  await f.mirrorRecord.start();
-  v.recv({type:'record_participant',session:'other-session',removed_client_ids:['consenting']});
-  v.recv({type:'record_participant',session:session.session,removed_client_ids:['abandoned'],
-    participant:{client_id:'replacement',state:'invited'}});
-  assert.deepEqual(JSON.parse(JSON.stringify(f.mirrorRecord.state().session.participants)),
-    [{client_id:'consenting',state:'accepted'},{client_id:'replacement',state:'invited'}]);
-});
-
-test('late receipts for an earlier same-second session are exported only with their actual local and remote recording', async () => {
-  const a={session:'A-early',initiator:'tester',initiator_client_id:'client-a',device_id:'internal-key',
-    participants:[{client_id:'viewer-a',state:'accepted'}],created_at:20};
-  const b={...a,session:'B-later',participants:[{client_id:'viewer-b',state:'accepted'}]};
-  const sessions=[a,b], acked=[];
-  let releaseA, starts=0;
-  const f=fixture({request:async (path,{body}={}) => {
-    if(path.endsWith('/record/start')) return {ok:true,session:sessions[starts++],resume_token:'x'.repeat(43)};
-    if(path.endsWith('/record/stop')) return {ok:true,
-      session:{...sessions.find(x=>x.session===body.session),stopped:true},expires_in_ms:80000};
-    if(path.endsWith('/record/receive')){
-      const s=sessions.find(x=>x.session===body.session), upload=s.session.slice(0,1)+'-receipt';
-      const result={ok:true,session:{...s,stopped:true},expires_in_ms:80000,in_progress:!body.ack,
-        bundle:body.ack?null:{session:s.session,upload_id:upload,bytes:64,from:{username:'viewer'},
-          timeline:{device_id:'untrusted-inner-device',transport:'old-raw',entries:[{text:'remote-'+s.session}]}}};
-      if(body.ack){acked.push([body.session,body.ack]);return {...result,acknowledged:body.ack};}
-      if(s===a) return new Promise(resolve=>{releaseA=()=>resolve(result);});
-      return result;
-    }
-    return path.endsWith('/start')?{ok:true,viewer_token:'local'}:{};
-  }});
-  const snap=selection=>JSON.parse(JSON.stringify(f.mirrorRecord.bundleJson(selection)));
-  const settle=()=>new Promise(resolve=>setImmediate(resolve));
-  await f.open({supportsRTC:false});
-  await f.mirrorRecord.start(); f.videoRecord.push('fixture','info','local-A-early',{});
-  await f.mirrorRecord.stop(); f.videoRecord.clear(); f.videoRecordRaw.clear();
-  await f.mirrorRecord.start(); f.videoRecord.push('fixture','info','local-B-later',{});
-  await f.mirrorRecord.stop(); f.videoRecord.clear(); f.videoRecordRaw.clear();
-  await settle(); f.advance(0); await settle();
-  releaseA(); await settle(); f.advance(0); await settle();
-  assert.deepEqual(acked,[['B-later','B-receipt'],['A-early','A-receipt']]);
-  assert.equal(snap().session,'B-later');
-  assert.deepEqual(snap().remote.map(row=>[row.device_id,row.session,row.timeline.entries[0].text]),
-    [['A','B-later','remote-B-later']]);
-  assert.match(JSON.stringify(snap().local),/local-B-later/);
-  assert.doesNotMatch(JSON.stringify(snap()),/local-A-early|remote-A-early|viewer-a/);
-  const first=snap({device_id:'A',session:'A-early'});
-  assert.match(JSON.stringify(first.local),/local-A-early/);
-  assert.doesNotMatch(JSON.stringify(first),/local-B-later|remote-B-later|viewer-b/);
-  assert.deepEqual(first.remote.map(row=>row.session),['A-early']);
-  assert.match(f.mirrorRecord.bundleText(),/B-later/);
-  assert.doesNotMatch(f.mirrorRecord.bundleText(),/A-early|untrusted-inner-device/);
-});
-
-
-test('legacy receipt fields cannot relabel scope or break text; an explicit fresh local recording stays separate', async () => {
-  const id='known-origin';
-  const s={session:id,device_id:'db-internal-alias',initiator:'tester',initiator_client_id:'client-a',participants:[]};
-  const f=fixture({request:async path => {
-    if(path.endsWith('/record/start')) return {ok:true,session:s,resume_token:'x'.repeat(43)};
-    if(path.endsWith('/record/stop')) return {ok:true,session:{...s,stopped:true}}; // no HTTP receipt (legacy)
-    return path.endsWith('/start')?{ok:true,viewer_token:'local'}:{};
-  }});
-  const v=await f.open({supportsRTC:false});
-  await f.mirrorRecord.start();
-  f.videoRecord.push('fixture','info','old-record-local',{});
-  await f.mirrorRecord.stop();
-  const bad={toString:null,valueOf:null};
-  const valid={type:'record_bundle',session:id,from:{username:bad,client_id:'legacy-id'},
-    timeline:{device_id:'self-reported',media_route:{media:bad},entries:[null,3,{t:bad,time:'bad',text:bad,level:bad,
-      data:{malformed:bad}}, {text:'valid-raw-marker',data:{x:'y'}}]}};
-  v.recv({...valid,session:'unknown-scope'});
-  v.recv({...valid,session:''});
-  v.recv(valid); v.recv(valid);
-  let exported=f.mirrorRecord.bundleJson();
-  assert.equal(exported.remote.length,1);
-  assert.equal(exported.remote[0].device_id,'A');
-  assert.equal(exported.remote[0].session,id);
-  assert.equal(exported.remote[0].timeline.device_id,'self-reported');
-  assert.match(f.mirrorRecord.bundleText(),/valid-raw-marker/);
-  assert.doesNotMatch(f.mirrorRecord.bundleText(),/self-reported|db-internal-alias|unknown-scope/);
-
-  assert.ok(f.videoRecord.startLocal());
-  f.videoRecord.push('fixture','info','fresh-local-only',{});
-  exported=f.mirrorRecord.bundleJson();
-  assert.equal(exported.session,'');
-  assert.equal(exported.scope,'local');
-  assert.equal(exported.remote.length,0);
-  assert.ok(exported.local.entries.some(e=>e.text==='fresh-local-only'));
-  assert.doesNotMatch(JSON.stringify(exported),/old-record-local|valid-raw-marker/);
-  assert.ok(f.videoRecord.stopLocal());
-  await f.open({supportsRTC:false,deviceId:'B'});
-  assert.equal(f.mirrorRecord.bundleJson().session,'');
-  assert.equal(f.mirrorRecord.bundleJson().remote.length,0);
-  const old=f.mirrorRecord.bundleJson({device_id:'A',session:id});
-  assert.match(JSON.stringify(old),/old-record-local|valid-raw-marker/);
-  assert.doesNotMatch(JSON.stringify(old),/fresh-local-only/);
-});
-
-test('selective recording drains all pending batches in order without raw fields', async () => {
-  const session={session:'sync',initiator:'tester',initiator_client_id:'client-a',
-    participants:[],selective:true,remaining_seconds:600};
-  const batches=[];
-  const f=fixture({request:async (path,{body}={})=>{
-    if(path.endsWith('/record/start')) return {ok:true,session,resume_token:'x'.repeat(43)};
-    if(path.endsWith('/record/stop')) return {ok:true,session:{...session,stopped:true}};
-    if(path.endsWith('/record/checkpoint')) batches.push(body);
-    return path.endsWith('/start')?{ok:true,viewer_token:'local'}:{ok:true};
-  }});
-  const v=await f.open({supportsRTC:false});
-  f.raw(v,1,true);const el=f.state.videoEl;el.fire();
-  await f.mirrorRecord.start(true);
-  warmFrames(f,el);f.advance(220);el.fire();
-  const probe=cadenceRequests(v)[0];
-  v.recv({type:'video_cadence',token:probe.token,sample:{gatewayGapMs:200,gatewayGapAgeMs:22,sourcePtsGapMs:32,secret:'private'}});
-  assert.ok(f.videoRecord.markStutter());
-  for(let i=0;i<77;i++) f.videoRecord.push('fixture','info','private',{rttMs:i,sdp:'private'});
-  await f.mirrorRecord.stop();
-  await new Promise(resolve=>setImmediate(resolve));
-  const samples=batches.flatMap(b=>b.entries).filter(e=>e.kind==='fixture');
-  const events=batches.flatMap(b=>b.entries).filter(e=>['stutter_mark','frame_gap'].includes(e.kind));
-  assert.equal(events.length,2);
-  assert.equal(events[0].data.sourcePtsGapMs,32);
-  assert.equal(events[1].data.displayGapMs,220);
-  assert.doesNotMatch(JSON.stringify(events),/private|secret/);
-  assert.deepEqual(samples.map(e=>e.data.rttMs),Array.from({length:77},(_,i)=>i));
-  assert.ok(batches.every(b=>b.entries.length<=32));
-  assert.equal(batches.at(-1).status,'finished');
-  assert.doesNotMatch(JSON.stringify(samples),/private/);
-});
 
 test('a current visible RTC statistics interval is acknowledged at most once', async () => {
   const f = fixture(), v = await f.open(); f.display();
@@ -912,21 +477,14 @@ test('a current visible RTC statistics interval is acknowledged at most once', a
   f.document.hidden = false; assert.equal(probe(), null);
 });
 
-test('record picker uses the sidebar before playback and preserves each selected terminal', async () => {
-  const session={session:'multi',initiator:'tester',initiator_client_id:'client-a',
-    participants:[],selective:true,remaining_seconds:600};
-  let invited;
-  const f=fixture({request:async (path,{body}={})=>{
-    if(path.endsWith('/record/online')) return {path};
-    if(path.endsWith('/record/start')) return {ok:true,session,resume_token:'x'.repeat(43)};
-    if(path.endsWith('/record/invite')) {invited=body;return {session,delivered:0,notified:2};}
-    if(path.endsWith('/record/stop')) return {ok:true,session:{...session,stopped:true}};
-    return path.endsWith('/start')?{ok:true,viewer_token:'local'}:{ok:true};
-  }});
-  assert.equal((await f.mirrorRecord.online('sidebar-id')).path,'/api/devices/sidebar-id/mirror/record/online');
-  await f.open({supportsRTC:false});
-  await f.mirrorRecord.start(true);
-  await f.mirrorRecord.invite({session:'multi',targets:[],accounts:[],terminals:['phone','desktop']});
-  assert.deepEqual(Array.from(invited.terminals),['phone','desktop']);
-  await f.mirrorRecord.stop();
+// Existing browser storage may contain records from the retired multi-viewer feature.
+test('a local archive loads only captures from this browser', () => {
+  const source = fs.readFileSync(require.resolve('../static/shared/mirror-page.js'), 'utf8');
+  const load = source.slice(source.indexOf('function tlArchiveLoad('), source.indexOf('function tlArchivePersist('));
+  const saved = [{mode:'local', id:'kept'}, {mode:'multi', id:'old'}, {mode:'participant', id:'peer'}];
+  const rows = vm.runInNewContext(load + 'tlArchiveLoad()', {
+    TL_ARCHIVE_KEY:'archive', window:{localStorage:{getItem:() => JSON.stringify(saved)}}
+  });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, 'kept');
 });

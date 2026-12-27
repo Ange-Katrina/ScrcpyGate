@@ -87,3 +87,126 @@ func TestSecret(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+// TestUpgradeV3 checks a clean installation, an in-place upgrade and a second startup.
+func TestUpgradeV3(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	check := func(db *Store) {
+		t.Helper()
+		var version, retired int
+		if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 4 {
+			t.Fatal(version, err)
+		}
+		err := db.QueryRow(`SELECT
+    (SELECT count(*) FROM sqlite_master WHERE name IN ('login_challenges','viewer_watch_sessions','access_ip_summary','audit_alerts')) +
+    (SELECT count(*) FROM pragma_table_info('access_records') WHERE name IN ('country','geo_db_epoch')) +
+    (SELECT count(*) FROM settings WHERE key GLOB 'geo_*' OR key GLOB '_geo_*' OR key IN (
+    'session_token_hash_v1','video_adaptive','video_quality_migration_version','auto_stop_time','auto_stop_minutes',
+    'disconnect_seconds','unwatched_seconds','_access_log_last_drop_ts','_access_log_dropped_total',
+    'ui_system_name','ui_language','ui_theme_mode'))`).Scan(&retired)
+		if err != nil || retired != 0 {
+			t.Fatal("retired data", retired, err)
+		}
+	}
+	check(db)
+	public := db.PublicID("screen")
+	_, err = db.Exec(`
+   PRAGMA user_version=3;
+   DROP TABLE codec_cache;
+   CREATE TABLE login_challenges(id);
+   CREATE TABLE viewer_watch_sessions(id);
+   CREATE TABLE access_ip_summary(id);
+   CREATE TABLE audit_alerts(id);
+   ALTER TABLE access_records ADD COLUMN country TEXT NOT NULL DEFAULT '';
+   ALTER TABLE access_records ADD COLUMN geo_db_epoch INTEGER;
+   CREATE INDEX idx_access_records_country ON access_records(country, ts DESC);
+   INSERT INTO access_records(ts,source_ip,status,country) VALUES(1,'192.0.2.3',403,'DE');
+   INSERT INTO users(username,password_hash,role,created_at) VALUES('owner','hash','admin','today');
+   INSERT INTO devices(id,name,address,created_at) VALUES('screen','Demo','usb','today');
+   INSERT INTO user_devices(username,device_id) VALUES('owner','screen');
+   INSERT INTO user_alas_configs(username,config_name,device_id,updated_at) VALUES('owner','Daily','screen',1);
+   INSERT INTO login_pow_challenges(challenge_id,provider,fingerprint,expires,ip,username) VALUES('active','pow','test',1,'local','owner');
+   INSERT INTO audit_log(ts,username,action,event_hash) VALUES(1,'owner','login','original');
+   INSERT INTO settings(key,value) VALUES('session_token_hash_v1','1'),('geo_mode','observe'),('_geo_update_state','{}'),
+     ('runtime_options_v1','{"VIEWER_WATCH_RETENTION_DAYS":7,"ADB_ROTATION_POLL_INTERVAL":1,"SESSION_IDLE_HOURS":6}');
+ `)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		next, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer next.Close()
+		check(next)
+		var retained int
+		err = next.QueryRow(`SELECT count(*) FROM user_devices
+    JOIN user_alas_configs USING(username,device_id)
+    JOIN login_pow_challenges USING(username) JOIN audit_log USING(username)
+    WHERE config_name='Daily' AND can_control=1 AND event_hash='original'
+    AND EXISTS (SELECT 1 FROM access_records WHERE status=403)
+    AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='codec_cache')`).Scan(&retained)
+		if err != nil || retained != 1 || public != next.PublicID("screen") || next.Setting("runtime_options_v1", "") != `{"SESSION_IDLE_HOURS":6}` {
+			t.Fatal("lost active data", retained, err)
+		}
+		if err = next.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestUnsupportedSchema keeps unknown databases out of the migration path.
+func TestUnsupportedSchema(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("PRAGMA user_version=5"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if other, err := Open(dir); err == nil {
+		other.Close()
+		t.Fatal("opened future schema")
+	}
+}
+
+// TestUpgradeRollback keeps the old schema usable if any step of the upgrade fails.
+func TestUpgradeRollback(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.Exec(`PRAGMA user_version=3;
+ CREATE TABLE login_challenges(id);
+ ALTER TABLE access_records ADD COLUMN country TEXT;
+ ALTER TABLE access_records ADD COLUMN geo_db_epoch INTEGER;
+ INSERT INTO settings VALUES('video_adaptive','false');
+ CREATE TRIGGER fail_cleanup BEFORE DELETE ON settings BEGIN SELECT RAISE(ABORT,'stop'); END;`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other, err := Open(dir); err == nil {
+		other.Close()
+		t.Fatal("unexpected migration success")
+	}
+	var version int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 3 {
+		t.Fatal(version, err)
+	}
+	if _, err = db.Exec("SELECT country,geo_db_epoch FROM access_records; SELECT id FROM login_challenges"); err != nil {
+		t.Fatal("partial migration", err)
+	}
+}

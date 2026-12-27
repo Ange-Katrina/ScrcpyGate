@@ -74,7 +74,7 @@ func TestLogAdministration(t *testing.T) {
 				t.Fatal(f.Name, e)
 			}
 		}
-		if !names["runtime/webscrcpy.log.1"] || !names["manifest.json"] || names["audit.jsonl"] != (scope == "") || len(names) != map[bool]int{true: 6, false: 3}[scope == ""] {
+		if !names["runtime/webscrcpy.log.1"] || !names["manifest.json"] || names["audit.jsonl"] != (scope == "") || names["alerts.jsonl"] || len(names) != map[bool]int{true: 5, false: 3}[scope == ""] {
 			t.Fatal(names)
 		}
 	}

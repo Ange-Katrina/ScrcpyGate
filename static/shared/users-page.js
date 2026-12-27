@@ -60,8 +60,6 @@
       }
       function normalizeUser(u) {
         u = u || {};
-        var rawWatchStats = u.watchStats || u.watch_stats || {};
-        var rawWatchHistory = Array.isArray(u.watchHistory) ? u.watchHistory : (Array.isArray(u.watch_history) ? u.watch_history : []);
         return {
           id: u.id,
           username: u.username || u.userName || u.email || u.id || '—',
@@ -85,26 +83,6 @@
           expirationState: u.expirationState || u.expiration_state || '',
           lastLoginAt: u.lastLoginAt || u.last_login_at || null,
           lastLoginIp: u.lastLoginIp || u.last_login_ip || '',
-          watchStats: {
-            sessionCount: Number(rawWatchStats.sessionCount != null ? rawWatchStats.sessionCount : rawWatchStats.session_count) || 0,
-            totalDurationMs: Math.max(0, Number(rawWatchStats.totalDurationMs != null ? rawWatchStats.totalDurationMs : rawWatchStats.total_duration_ms) || 0),
-            lastStartedAtMs: rawWatchStats.lastStartedAtMs != null ? rawWatchStats.lastStartedAtMs : (rawWatchStats.last_started_at_ms || null),
-            lastEndedAtMs: rawWatchStats.lastEndedAtMs != null ? rawWatchStats.lastEndedAtMs : (rawWatchStats.last_ended_at_ms || null),
-            lastWatchedAtMs: rawWatchStats.lastWatchedAtMs != null ? rawWatchStats.lastWatchedAtMs : (rawWatchStats.last_watched_at_ms || null),
-            activeSessions: Number(rawWatchStats.activeSessions != null ? rawWatchStats.activeSessions : rawWatchStats.active_sessions) || 0
-          },
-          watchHistory: rawWatchHistory.map(function (item) {
-            item = item || {};
-            return {
-              id: String(item.id || ''),
-              deviceName: String(item.deviceName || item.device_name || '未知设备'),
-              startedAtMs: item.startedAtMs != null ? item.startedAtMs : item.started_at_ms,
-              endedAtMs: item.endedAtMs != null ? item.endedAtMs : item.ended_at_ms,
-              durationMs: Math.max(0, Number(item.durationMs != null ? item.durationMs : item.duration_ms) || 0),
-              endReason: String(item.endReason || item.end_reason || ''),
-              active: item.active === true
-            };
-          }),
           deviceIds: u.role === 'admin' || u.deviceIds === null ? null : (u.deviceIds || (u.devices || []).map(function (d) { return d.id || d; })),
           devicePermissions: u.role === 'admin' ? null : (u.devicePermissions || []).map(function (permission) {
             return {
@@ -176,32 +154,6 @@
         if (isNaN(date.getTime())) return String(value);
         return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0') + ' ' + String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0') + ':' + String(date.getSeconds()).padStart(2, '0');
       }
-      function formatWatchDuration(value) {
-        var seconds = Math.max(0, Math.floor(Number(value || 0) / 1000));
-        if (seconds < 60) return seconds + ' 秒';
-        var minutes = Math.floor(seconds / 60);
-        var rest = seconds % 60;
-        if (minutes < 60) return minutes + ' 分' + (rest ? ' ' + rest + ' 秒' : '');
-        var hours = Math.floor(minutes / 60);
-        var minuteRest = minutes % 60;
-        return hours + ' 小时' + (minuteRest ? ' ' + minuteRest + ' 分' : '');
-      }
-      function formatWatchAt(value) {
-        return value ? formatLoginAt(value) : '暂无记录';
-      }
-      function watchReasonLabel(reason, active) {
-        if (active) return '进行中';
-        return ({
-          client_disconnect: '主动断开',
-          disconnect: '连接结束',
-          permission_revoked: '权限撤销',
-          session_revoked: '会话失效',
-          stream_ended: '视频结束',
-          stream_terminated: '视频停止',
-          process_restart: '服务重启',
-          error: '异常结束'
-        })[reason] || '连接结束';
-      }
       function remainingChip(u) {
         if (u.role === 'admin' || u.expirationState === 'permanent' || u.remainingDays === null || isNaN(u.remainingDays)) return '<span class="expiry-chip good">长期有效</span>';
         var days = Math.max(0, Math.floor(Number(u.remainingDays)));
@@ -270,7 +222,6 @@
       var detailUserId = null;
       function openUserDetails(u) {
         detailUserId = u.id;
-        var stats = u.watchStats || {};
         function facts(items) {
           return '<dl class="user-detail-grid">' + items.map(function (pair) {
             return '<div><dt>' + esc(pair[0]) + '</dt><dd' + (pair[0] === '密码提醒' ? ' id="user-password-reminder-state"' : '') + '>' + esc(pair[1]) + '</dd></div>';
@@ -289,17 +240,14 @@
             ['角色', u.role === 'admin' ? '管理员' : '普通用户'], ['状态', statusLabel(u.status)],
             ['到期时间', u.expiry || '长期有效'], ['密码提醒', u.mustChangePassword ? '强制修改密码' : (u.passwordReminderPending ? '待下次登录提醒' : '未设置')]
           ]) + '</section>' +
-          '<section class="user-detail-block"><h4>登录与投屏</h4>' + facts([
-            ['上次登录', formatLoginAt(u.lastLoginAt)], ['登录 IP', u.lastLoginIp || '—'],
-            ['投屏次数', stats.sessionCount || 0], ['累计时长', formatWatchDuration(stats.totalDurationMs)],
-            ['上次投屏', formatWatchAt(stats.lastStartedAtMs)], ['当前连接', stats.activeSessions || 0]
+          '<section class="user-detail-block"><h4>登录</h4>' + facts([
+            ['上次登录', formatLoginAt(u.lastLoginAt)], ['登录 IP', u.lastLoginIp || '—']
           ]) + '</section>' +
           '<section class="user-detail-block"><h4>设备与配置</h4><dl class="user-detail-associations">' +
             '<div><dt>设备权限</dt><dd>' + devices + '</dd></div>' +
             '<div><dt>ALAS 配置</dt><dd>' + configs + '</dd></div></dl></section>' +
-          '<details class="user-detail-section"><summary>最近投屏记录<i data-lucide="chevron-down" aria-hidden="true"></i></summary><div class="user-detail-history">' + watchHistoryHtml(u) + '</div></details>' +
           '<details class="user-detail-section" data-login-history><summary>登录记录<i data-lucide="chevron-down" aria-hidden="true"></i></summary><div class="user-detail-history" data-login-history-list role="status">展开后加载最近登录记录</div></details>' +
-          '<p class="activity-scope-note">时间按浏览器本地时区显示；多端观看与重连分别计入投屏次数。</p>';
+          '<p class="activity-scope-note">时间按浏览器本地时区显示。</p>';
         var remove = document.getElementById('user-details-delete');
         remove.disabled = u.role === 'admin';
         remove.title = u.role === 'admin' ? '管理员账号不可删除' : '删除用户';
@@ -1082,17 +1030,6 @@
           perm.controlSnapshot = new Set(perm.controlIds);
           perm.cfgSnapshot = new Set(u.configIds || []);
         }
-      }
-      function watchHistoryHtml(u) {
-        var history = (u && Array.isArray(u.watchHistory)) ? u.watchHistory : [];
-        if (!history.length) return '<div class="watch-empty"><i data-lucide="clock-3"></i><span>暂无观看记录</span></div>';
-        return history.map(function (item) {
-          var range = formatWatchAt(item.startedAtMs) + ' - ' + (item.active ? '现在' : formatWatchAt(item.endedAtMs));
-          return '<div class="watch-history-item">'
-            + '<div class="watch-history-main"><span>' + esc(range) + '</span></div>'
-            + '<div class="watch-history-meta"><b>' + esc(formatWatchDuration(item.durationMs)) + '</b><small>' + esc(watchReasonLabel(item.endReason, item.active)) + '</small></div>'
-            + '</div>';
-        }).join('');
       }
       function renderPermDevices() {
         var u = editTarget;

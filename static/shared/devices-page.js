@@ -999,14 +999,14 @@
         var d = devById(selectedId);
         if (!d || !canOperate(d)) { return; }
         if (!d.controller) { toast('当前无人控制该设备', 'info'); return; }
-        window.ScrcpyGateApi.configured('sessions.control.release', { params: { deviceId: d.id }, method: 'POST' }).then(function () { return loadDevices(); }).then(function () { toast('控制权已释放', 'success'); }).catch(function (error) { toast(apiError(error), 'error'); });
+        window.ScrcpyGateApi.configured('devices.release', { params: { deviceId: d.id }, method: 'POST' }).then(function () { return loadDevices(); }).then(function () { toast('控制权已释放', 'success'); }).catch(function (error) { toast(apiError(error), 'error'); });
       });
       $('devStopStreamBtn').addEventListener('click', function () {
         if (!selectedId) { return; }
         var d = devById(selectedId);
         if (!d || !canOperate(d)) { return; }
         if (!d.streaming) { toast('该设备当前未投屏', 'info'); return; }
-        window.ScrcpyGateApi.configured('sessions.stop', { params: { deviceId: d.id, admin: true }, method: 'POST' }).then(function () { return loadDevices(); }).then(function () { toast('投屏会话已停止', 'success'); }).catch(function (error) { toast(apiError(error), 'error'); });
+        window.ScrcpyGateApi.configured('devices.stop', { params: { deviceId: d.id }, method: 'POST' }).then(function () { return loadDevices(); }).then(function () { toast('投屏会话已停止', 'success'); }).catch(function (error) { toast(apiError(error), 'error'); });
       });
       $('devRefreshAllBtn').addEventListener('click', refreshAll);
       $('devMasterRefreshBtn').addEventListener('click', refreshAll);

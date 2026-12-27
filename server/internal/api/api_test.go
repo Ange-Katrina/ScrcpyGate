@@ -7,6 +7,7 @@ import (
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/storage"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -39,6 +40,18 @@ func fixture(t *testing.T) (*Server, *storage.Store) {
 	}
 	t.Cleanup(s.Close)
 	return s, db
+}
+
+// TestMirrorDiagnosticsAreNotPersisted keeps obsolete mirror histories out of new stores.
+func TestMirrorDiagnosticsAreNotPersisted(t *testing.T) {
+	_, db := fixture(t)
+	if _, err := os.Stat(filepath.Join(db.Dir, "mirror-history.sqlite3")); !os.IsNotExist(err) {
+		t.Fatalf("mirror history database exists or could not be checked: %v", err)
+	}
+	var table string
+	if err := db.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name='viewer_watch_sessions'").Scan(&table); err == nil {
+		t.Fatal("viewer watch history table exists")
+	}
 }
 
 // call exercises same-origin browser requests, optionally using a session.
@@ -135,7 +148,7 @@ func TestWebLogin(t *testing.T) {
 	}
 }
 
-// TestGate checks host, origin, proxy and geo boundaries before handlers run.
+// TestGate checks host, origin, proxy and ban boundaries before handlers run.
 func TestGate(t *testing.T) {
 	s, db := fixture(t)
 	for h, v := range map[string]string{"Origin": "https://elsewhere.test", "X-Forwarded-For": "127.0.0.1"} {
@@ -150,10 +163,13 @@ func TestGate(t *testing.T) {
 	if e := db.Save(map[string]string{"geo_mode": "enforce"}); e != nil {
 		t.Fatal(e)
 	}
-	if w := call(s, "GET", "/login", "", "", ""); w.Code != 503 {
+	if w := call(s, "GET", "/login", "", "", ""); w.Code != 200 {
 		t.Fatal(w.Code)
 	}
 	if w := call(s, "GET", "/healthz", "", "", ""); w.Code != 200 {
 		t.Fatal(w.Code)
+	}
+	if w := call(s, "GET", "/api/admin/geo/status", "", "", ""); w.Code != 404 {
+		t.Fatal("removed GeoIP route", w.Code)
 	}
 }
