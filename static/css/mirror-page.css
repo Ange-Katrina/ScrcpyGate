@@ -1435,38 +1435,19 @@
     .tl-kind { display:inline-block; margin-right:6px; padding:0 5px; border-radius:4px; background:var(--c-hover); color:var(--c-text-sub); font-size:10px; vertical-align:1px; }
 
     /* ---------- 多端投屏记录：参与端 / 汇总 / 对话框 ---------- */
-    .tl-multi { margin:0 16px 6px; padding:10px; border:1px solid var(--c-border); border-radius:10px; background:var(--c-surface-hover); }
-    .tl-multi-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px; }
-    .tl-multi-head b { font-size:12.5px; color:var(--c-text-strong); }
-    .tl-multi-state { font-size:11px; color:var(--c-text-sub); font-variant-numeric:tabular-nums; }
-    .tl-multi-actions { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; }
-    .tl-participants, .tl-bundles { margin:0; padding:0; list-style:none; }
-    .tl-participant { display:flex; align-items:center; gap:8px; padding:5px 6px; border-radius:6px; font-size:12px; }
-    .tl-participant + .tl-participant { margin-top:2px; }
-    .tl-participant b { color:var(--c-text-strong); font-weight:600; }
-    .tl-participant small { color:var(--c-text-sub); font-variant-numeric:tabular-nums; }
-    .tl-participant-state { padding:1px 6px; border-radius:999px; background:var(--c-hover); font-size:10.5px; color:var(--c-text-sub); }
-    .tl-participant.accepted .tl-participant-state, .tl-participant.uploaded .tl-participant-state { background:rgba(52,199,89,.16); color:#1f8a3b; }
-    .tl-participant.declined .tl-participant-state, .tl-participant.left .tl-participant-state { background:rgba(220,38,38,.12); color:#c02b2b; }
-    .tl-participant.empty { color:var(--c-text-sub); }
-    .tl-bundle { padding:4px 6px; border-radius:6px; font-size:11.5px; color:var(--c-text); font-variant-numeric:tabular-nums; }
-    .tl-bundle + .tl-bundle { margin-top:2px; }
-    .tl-bundle.hint { color:var(--c-text-sub); }
+    .tl-record-status { margin:0 16px 6px; padding:10px; border:1px solid var(--c-border); border-radius:10px; background:var(--c-surface-hover); }
+    .tl-record-status-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px; }
+    .tl-record-status-head b { font-size:12.5px; color:var(--c-text-strong); }
+    .tl-record-status-state { font-size:11px; color:var(--c-text-sub); font-variant-numeric:tabular-nums; }
+    .tl-record-status-actions { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; }
     .tl-dialog { position:fixed; left:50%; top:50%; z-index:119; width:min(460px,calc(100vw - 32px)); max-height:calc(100dvh - 48px); overflow:auto; padding:20px; border:1px solid var(--c-border); border-radius:16px; background:var(--c-surface); box-shadow:0 24px 64px -12px var(--c-shadow); transform:translate(-50%,-46%); opacity:0; visibility:hidden; transition:opacity var(--motion-base) var(--ease-fade),transform var(--motion-base) var(--ease-standard),visibility 0s linear var(--motion-base); }
     .tl-dialog.open { opacity:1; visibility:visible; transform:translate(-50%,-50%); transition-delay:0s; }
-    #tl-mode-backdrop.open, #tl-invite-backdrop.open { z-index:118; }
     .tl-dialog-title { margin:0 0 8px; font-size:15px; color:var(--c-text-strong); }
     .tl-dialog-text { margin:0 0 6px; font-size:12.5px; line-height:1.6; color:var(--c-text); }
     .tl-dialog-note { margin:0 0 12px; font-size:11.5px; line-height:1.55; color:var(--c-text-sub); }
     .tl-dialog-actions { display:flex; flex-direction:column; gap:8px; margin-top:12px; }
     .tl-dialog-actions[hidden] { display:none; }
     .tl-dialog-actions-row { flex-direction:row; }
-    .tl-choice { display:flex; flex-direction:column; gap:2px; padding:12px 14px; border:1px solid var(--c-border); border-radius:12px; background:var(--c-surface-hover); text-align:left; cursor:pointer; transition:background-color var(--motion-fast) var(--ease-fade); }
-    .tl-choice:hover { background:var(--c-hover); }
-    .tl-choice b { font-size:13px; color:var(--c-text-strong); }
-    .tl-choice small { font-size:11.5px; color:var(--c-text-sub); }
-    .tl-choice [data-lucide] { width:16px; height:16px; color:var(--c-text-sub); }
-    .tl-dialog-cancel { align-self:flex-start; margin-top:12px; }
     /* 默认贴右下角。translate 的百分比取胶囊自身尺寸，旋屏和计数变化时自动收回屏内。 */
     .tl-float {
       --tl-left:calc(14px + env(safe-area-inset-left));
@@ -1513,9 +1494,9 @@
       #tl-panel .tl-stats { padding:6px 10px; gap:4px; }
       #tl-panel .tl-recent { margin:8px 10px 0; }
       #tl-panel .tl-toolbar { padding:6px 10px; gap:6px; }
-      #tl-panel .tl-multi { margin:0 10px 8px; }
-      #tl-panel .tl-multi-head { flex-wrap:wrap; gap:5px; }
-      #tl-panel .tl-multi-actions { margin-bottom:0; }
+      #tl-panel .tl-record-status { margin:0 10px 8px; }
+      #tl-panel .tl-record-status-head { flex-wrap:wrap; gap:5px; }
+      #tl-panel .tl-record-status-actions { margin-bottom:0; }
       .tl-float-meta { display:none; }
       .tl-float-main, .tl-float-mark, .tl-float-stop { min-height:36px; }
       .tl-float-stop { width:36px; }
@@ -1523,13 +1504,8 @@
     }
     @keyframes tl-float-pulse { 0%{box-shadow:0 0 0 0 rgba(229,72,77,.55);} 70%{box-shadow:0 0 0 7px rgba(229,72,77,0);} 100%{box-shadow:0 0 0 0 rgba(229,72,77,0);} }
     @media (prefers-reduced-motion: reduce) { html:not([data-motion="standard"]) .tl-float-dot { animation:none; } }
-    .tl-multi-role { margin:0 0 8px; font-size:11.5px; line-height:1.55; color:var(--c-text-sub); }
-    .tl-multi-role[hidden] { display:none; }
-    /* 单端 / 多端徽标：面板里一眼能看出这次记录是哪一种。 */
-    .tl-mode-chip { flex:0 0 auto; padding:1px 8px; border-radius:999px; font-size:10.5px; font-weight:600; background:var(--c-hover); color:var(--c-text-sub); }
-    .tl-mode-chip.is-local { background:rgba(0,122,255,.14); color:#0064d6; }
-    .tl-mode-chip.is-multi { background:rgba(52,199,89,.16); color:#1f8a3b; }
-    .tl-mode-chip.is-none { opacity:.7; }
+    .tl-record-status-role { margin:0 0 8px; font-size:11.5px; line-height:1.55; color:var(--c-text-sub); }
+    .tl-record-status-role[hidden] { display:none; }
     /* 侧栏「投屏记录」：只有真的在记录时才高亮 + 红点，避免"打开了就永远蓝着"。 */
     .menu-item .rec-dot { width:7px; height:7px; margin-left:auto; flex:0 0 auto; border-radius:50%; background:#e5484d; box-shadow:0 0 0 0 rgba(229,72,77,.55); animation:tl-float-pulse 1.6s infinite; }
     .menu-item .rec-dot[hidden] { display:none; }
@@ -1607,7 +1583,6 @@
     .tl-arch-stats { font-size:11px; color:var(--c-text-sub); font-variant-numeric:tabular-nums; }
     .tl-arch-chip { display:inline-block; margin-right:6px; padding:0 6px; border-radius:999px; font-size:10px; background:var(--c-hover); color:var(--c-text-sub); }
     .tl-arch-chip.local { background:rgba(0,122,255,.14); color:#0064d6; }
-    .tl-arch-chip.multi { background:rgba(52,199,89,.16); color:#1f8a3b; }
     .tl-arch-actions { display:flex; justify-content:flex-end; gap:6px; }
     .tl-arch-btn { display:inline-flex; align-items:center; gap:4px; height:26px; padding:0 9px; border:1px solid var(--c-line); border-radius:999px; background:var(--c-hover); color:var(--c-text); font:inherit; font-size:11px; cursor:pointer; }
     .tl-arch-btn:hover { background:var(--c-surface-hover); border-color:var(--c-border); color:var(--c-text-strong); }
@@ -1616,11 +1591,6 @@
     .tl-arch-btn [data-lucide] { width:12px; height:12px; }
     /* 旧记录查看器：比选择记录方式的弹窗更宽，内容自己滚动。 */
     .tl-archive-dialog { width:min(720px,calc(100vw - 32px)); }
-    /* 记录方式弹窗里的历史记录：复用同一套卡片，只加一个标题行与滚动区。 */
-    .tl-mode-history { margin-top:14px; padding-top:12px; border-top:1px solid var(--c-line); }
-    .tl-history-head { display:flex; align-items:center; gap:8px; margin-bottom:6px; font-size:12px; color:var(--c-text-strong); }
-    .tl-history-count { font-size:11px; color:var(--c-text-sub); }
-    .tl-mode-history .tl-archive-list { max-height:32dvh; padding:0; }
     .tl-archive-view-switch { display:flex; gap:6px; margin:8px 0; }
     .tl-archive-view-switch .tl-btn.active { border-color:transparent; background:#0064d6; color:#fff; }
     .tl-archive-view-list { max-height:46dvh; margin:0; padding:0 4px; overflow:auto; }
@@ -2089,33 +2059,6 @@
 .conn-actions :is(#offline-manage,#offline-pick) { min-height:38px; text-decoration:none; }
 @media(max-width:767px) { .conn-actions :is(#offline-manage,#offline-pick) { min-height:44px; } }
 
-/* Device-scoped diagnostic picker and server archive. */
-#tl-server {
-  width:min(590px,calc(100vw - 24px)); max-height:85dvh; box-sizing:border-box;
-  background:var(--c-surface); color:var(--c-text-strong); padding:18px; margin:auto;
-  border:1px solid var(--c-border); border-radius:16px; box-shadow:0 18px 65px #0004;
-  font-size:13px; line-height:1.55; overflow-wrap:anywhere;
-}
-#tl-server[open] { display:flex; flex-direction:column; gap:12px; }
-#tl-server::backdrop { background:#060c1880; }
-#tl-server .rec-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
-#tl-server .rec-row > :first-child { margin-right:auto; }
-#tl-server .rec-row strong { font-size:16px; }
-#tl-server .rec-body { overflow:auto; overscroll-behavior:contain; min-height:48px; }
-#tl-server p, #tl-server small, #tl-sync { display:block; margin:0; color:var(--c-text-sub); font-size:12px; }
-#tl-server .rec-card, #tl-server .rec-option, #tl-server .rec-event {
-  display:block; padding:10px 6px; border-bottom:1px solid var(--c-border);
-}
-#tl-server .rec-option { display:flex; gap:10px; align-items:center; cursor:pointer; }
-#tl-server .rec-option span { flex:1; }
-#tl-server .rec-option input { width:17px; height:17px; accent-color:#1677ff; }
-#tl-server .rec-option:has(:checked) { background:#1677ff14; }
-#tl-server .rec-event.warn b, #tl-server .rec-event.error b { color:var(--c-danger,#e56355); }
-#tl-server .rec-event small { font-family:monospace; }
-#tl-server button:disabled { opacity:.5; }
-#tl-sync[hidden], [data-record-history][hidden], #tl-add-viewers[hidden] { display:none; }
 @media(max-width:600px) {
-  #tl-server { padding:14px; }
-  #tl-server .tl-btn { min-height:36px; }
-  .tl-archive-head, .tl-history-head { flex-wrap:wrap; }
+  .tl-archive-head { flex-wrap:wrap; }
 }

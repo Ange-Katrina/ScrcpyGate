@@ -906,10 +906,6 @@ html, body { margin:0; height:100%; }
       .expiry-date.overdue { color:var(--btn-cut); font-weight:500; }
       .expiry-date.warned { color:var(--trend-warn); }
       .count-cell { white-space:nowrap; font-variant-numeric:tabular-nums; }
-      .watch-summary { display:flex; flex-direction:column; gap:2px; min-width:112px; line-height:1.2; font-variant-numeric:tabular-nums; }
-      .watch-summary strong { color:var(--admin-text); font-size:12px; font-weight:600; white-space:nowrap; }
-      .watch-summary small,.watch-summary em { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--admin-muted); font-size:10.5px; font-style:normal; }
-      .watch-summary em { color:var(--admin-faint); }
       .last-login,.login-ip { display:block; max-width:150px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--admin-muted); font-size:11.5px; font-variant-numeric:tabular-nums; }
       .row-btn.neutral { color:var(--admin-text); background:transparent; border:1px solid transparent; }
       .row-btn.neutral:hover { background:var(--admin-hover); }
@@ -1063,14 +1059,6 @@ html, body { margin:0; height:100%; }
       .pick-item.checked { border-color:var(--brand-border-hover); background:var(--admin-brand-soft); }
       .pick-item input { width:15px; height:15px; accent-color:var(--admin-brand); flex:0 0 auto; }
       .pick-item .status-chip { height:20px; font-size:10.5px; padding:0 8px; flex:0 0 auto; }
-      .watch-history-item { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:9px 10px; border:1px solid var(--admin-line); border-radius:var(--page-radius-sm); background:var(--admin-field); }
-      .watch-history-main { display:flex; flex-direction:column; gap:3px; min-width:0; }
-      .watch-history-main span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--admin-faint); font-size:10.5px; font-variant-numeric:tabular-nums; }
-      .watch-history-meta { display:flex; flex-direction:column; align-items:flex-end; gap:3px; flex:0 0 auto; }
-      .watch-history-meta b { color:var(--admin-text); font-size:11.5px; font-variant-numeric:tabular-nums; white-space:nowrap; }
-      .watch-history-meta small { color:var(--admin-muted); font-size:10.5px; white-space:nowrap; }
-      .watch-empty { display:flex; align-items:center; justify-content:center; gap:7px; min-height:54px; color:var(--admin-faint); font-size:12px; }
-      .watch-empty [data-lucide] { width:15px; height:15px; }
       .perm-section { margin-bottom:20px; }
       .perm-section-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px; flex-wrap:wrap; }
       .perm-section-title { display:flex; align-items:center; gap:7px; margin:0; font-size:13px; font-weight:600; color:var(--admin-text); }
@@ -1187,9 +1175,6 @@ html, body { margin:0; height:100%; }
 .user-detail-section summary svg { width:16px; height:16px; flex:0 0 16px; color:var(--admin-muted); transition:transform var(--motion-fast) var(--ease-standard); }
 .user-detail-section[open] summary svg { transform:rotate(180deg); }
 .user-detail-section summary:focus-visible { outline:2px solid var(--admin-brand); outline-offset:2px; }
-.user-detail-history { padding:0 0 8px; }
-.user-detail-history .watch-history-item { padding:10px 0; border:0; border-bottom:1px solid var(--admin-line); border-radius:0; background:transparent; }
-.user-detail-history .watch-history-main span { color:var(--admin-text); font-size:12px; white-space:normal; overflow:visible; }
 .user-login-item { display:flex; justify-content:space-between; gap:8px 14px; flex-wrap:wrap; padding:10px 0; border-bottom:1px solid var(--admin-line); font-size:12px; font-variant-numeric:tabular-nums; }
 .user-login-item time { color:var(--admin-text); }
 .user-login-item span { color:var(--admin-muted); overflow-wrap:anywhere; }
@@ -1204,7 +1189,6 @@ html, body { margin:0; height:100%; }
   .user-card .row-btn { min-height:44px; }
   .user-detail-grid { gap:16px 12px; }
   .user-detail-associations > div { grid-template-columns:minmax(0,1fr); gap:4px; }
-  .user-detail-history .watch-history-item { align-items:flex-start; flex-direction:column; gap:6px; }
   .user-details-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
   .user-details-actions > button { width:100%; min-width:0; }
 }

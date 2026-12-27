@@ -117,15 +117,6 @@ window.ScrcpyGateUsersApi = function createUsersApi({
           remainingDays: u.expires_at == null ? null : calendarDaysUntil(u.expires_at),
           lastLoginAt: u.last_login_at || null,
           lastLoginIp: u.last_login_ip || '',
-          watchStats: u.watch_stats || u.watchStats || {
-            session_count: 0,
-            total_duration_ms: 0,
-            last_started_at_ms: null,
-            last_ended_at_ms: null,
-            last_watched_at_ms: null,
-            active_sessions: 0
-          },
-          watchHistory: Array.isArray(u.watch_history) ? u.watch_history.slice() : (Array.isArray(u.watchHistory) ? u.watchHistory.slice() : []),
           deviceIds: deviceIds,
           devicePermissions: devicePermissions,
           configIds: configIds,

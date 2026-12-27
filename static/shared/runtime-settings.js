@@ -15,7 +15,7 @@
     adb: ['ADB 与设备探测', 'ADB and discovery', '下次检测生效。转屏兼容模式需要重新投屏。', 'Applies on the next check. Restart capture for rotation changes.'],
     sessions: ['会话策略', 'Session policy', '有效期和数量上限用于新登录。已有会话保留原到期时间，续期受最长时限约束。', 'These limits apply to new logins. Existing sessions keep their expiry and absolute renewal limit.'],
     login: ['登录页', 'Login page', '刷新登录页后生效。公告公开可见，请勿填写敏感信息。', 'Reload the login page to see changes. Notices are public. Keep sensitive information out.'],
-    logs: ['日志与记录', 'Logs and history', '应用日志设置立即生效。观看记录保留天数在下次清理时生效。', 'Application logging changes immediately. Watch history retention applies on the next cleanup.']
+    logs: ['日志与记录', 'Logs and history', '应用日志设置立即生效。', 'Application logging changes immediately.']
   };
   var icons = {encoder: 'video', transport: 'route', adb: 'smartphone'};
   function $(id) { return document.getElementById('runtime-' + id); }

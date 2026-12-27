@@ -23,7 +23,7 @@ These rules cover all pages in `static/pages/`. They apply the hierarchy and int
 | Mirror administration | Configure by role | Admin/user | Button-level choices stay with their settings |
 | ALAS | Manage ownership and configuration | Users/configurations | Status is shared; list filters stay in the list |
 | Security | Manage access and login | Access records / IP bans / geo restrictions / login protection / login sessions | Session limits accompany the active session list |
-| Logs | Search and maintain logs | Audit / runtime logs / storage and maintenance | Logging, rotation and retention belong in maintenance |
+| Logs | Search and maintain logs | Audit / runtime logs / storage and maintenance | Logging and rotation belong in maintenance |
 | Site settings | Manage the public login page | None | Deployment diagnostics are read-only |
 | Notifications | Configure notifications | None | Delivery tests and history stay with channel settings |
 

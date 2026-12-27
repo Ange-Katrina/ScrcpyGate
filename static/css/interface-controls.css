@@ -95,7 +95,7 @@
   vertical-align: middle;
 }
 .admin-shell :is(.role-chip, .status-chip, .panel-badge, .readonly-chip),
-.app :is(.tl-mode-chip, .mg-alas-item) {
+.app .mg-alas-item {
   box-sizing: border-box;
   max-width: 100%;
   font-variant-numeric: tabular-nums;

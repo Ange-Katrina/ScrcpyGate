@@ -82,14 +82,6 @@
     videoRecordLastRateAt: 0,
     videoRecordLastRateMbps: null,
     videoRecordLastSize: '',
-    // 多端投屏记录（管理员发起、邀请同设备的其他观看端；只经内存中继，不落盘）。
-    recordArmed: false,      // 本端是否在记录（管理员，或已同意参与的观看端）
-    recordInvite: null,      // 待响应的邀请
-    recordInviteClientId: '', // 收到邀请的那个观看端（宫格视图一页多端时必须按它响应）
-    recordSession: null,     // 当前多端记录会话（发起端与参与端都会拿到）
-    recordSessionDevice: '', // Browser-visible device from the authenticated route, not the DB key.
-    recordRole: '',          // 'initiator' = 主端（可停止）/ 'participant' = 副端（只能参与或退出）
-    recordBundles: [],       // 收到的其他端完整记录
     rawV2ConfigGeneration: 0,
     rawV2ConfigGenerationSeen: false,
     rawV2Transport: '',
@@ -256,8 +248,7 @@
     var body = opts.body;
     // Credential forms must never enter optional mirroring diagnostic exports.
     var privateForm = /^\/api\/(?:auth|account|admin\/(?:users|alas))(?:\/|\?|$)/.test(path);
-    var recordConsent = /\/mirror\/record\/(?:start|attach|respond|upload|receive)$/.test(path);
-    var recordedBody = privateForm || recordConsent || body === undefined ? null : body;
+    var recordedBody = privateForm || body === undefined ? null : body;
     return Api.request(path, {
       method: method,
       query: opts.query,
@@ -275,8 +266,8 @@
         ok: true,
         status: Number(payload && payload.status_code) || 200,
         ms: Date.now() - startedAt,
-        // 响应原文只对投屏/记录相关接口保留（设备列表之类的整页数据太占地方）。
-        response: !recordConsent && apiRawResponseWanted(path) ? truncateRaw(payload) : null
+        // 响应原文只对投屏相关接口保留（设备列表之类的整页数据太占地方）。
+        response: apiRawResponseWanted(path) ? truncateRaw(payload) : null
       });
       return payload;
     }).catch(function (error) {
@@ -288,7 +279,7 @@
         ok: false,
         status: httpStatus(error),
         ms: Date.now() - startedAt,
-        error: privateForm || recordConsent ? null : String((error && (error.message || error.detail)) || error)
+        error: privateForm ? null : String((error && (error.message || error.detail)) || error)
       });
       throw error;
     });
@@ -296,7 +287,7 @@
 
   function apiRawResponseWanted(path) {
     var text = String(path || '');
-    return text.indexOf('/mirror/') >= 0 || text.indexOf('/record') >= 0 || text.indexOf('/ws') >= 0;
+    return text.indexOf('/mirror/') >= 0 || text.indexOf('/ws') >= 0;
   }
 
   function truncateRaw(value, limit) {

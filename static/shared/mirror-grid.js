@@ -800,7 +800,7 @@
       setState(tile, 'connecting');
       var parts = [];
       if (tile.viewerToken) parts.push('viewer_token=' + encodeURIComponent(tile.viewerToken));
-      // view=grid：服务端据此知道这是宫格观看端，投屏记录不会邀请它（宫格不参与记录）。
+      // view=grid 用于区分宫格观看端与单设备观看端。
       parts.push('view=grid');
       if (global.ScrcpyGateV2 && typeof global.ScrcpyGateV2.browserDeviceId === 'function') {
         parts.push('browser_id=' + encodeURIComponent(global.ScrcpyGateV2.browserDeviceId()));
