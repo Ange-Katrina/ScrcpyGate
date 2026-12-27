@@ -83,6 +83,8 @@ func (s *Server) nativeView(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "unknown or read-only field")
 	case errors.Is(e, alas.ErrConflict):
 		fail(w, 409, "configuration changed, rejected or running")
+	case e != nil && u.Role == "admin":
+		fail(w, 502, connectionState(v.client, e))
 	case e != nil:
 		fail(w, 502, "ALAS unavailable")
 	default:
@@ -139,5 +141,8 @@ func (s *Server) alasLogs(w http.ResponseWriter, r *http.Request, c alas.Client,
 	})
 	if errors.Is(err, alas.ErrDenied) || errors.Is(context.Cause(ctx), alas.ErrDenied) {
 		_ = conn.Close(websocket.StatusPolicyViolation, "ALAS access changed")
+	} else if errors.Is(err, alas.ErrPassword) {
+		// A new connection would immediately retry the same rejected WebUI credential.
+		_ = conn.Close(4502, "ALAS unavailable")
 	}
 }

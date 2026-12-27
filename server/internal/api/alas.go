@@ -73,20 +73,27 @@ func (v alasSettingsSnapshot) public() M {
 	return M{"enabled": v.enabled, "base_url": v.base, "password_set": v.password != "" || v.keyFailed, "workbench_alas_visible": v.visible}
 }
 
-// probe checks one native WebSocket origin and never returns its credentials.
+// connectionState keeps upstream errors and credentials out of browser responses.
+func connectionState(client alas.Client, err error) string {
+	switch {
+	case err == nil:
+		return "connected"
+	case errors.Is(err, alas.ErrPassword):
+		if !client.HasPassword() {
+			return "password_required"
+		}
+		return "password_invalid"
+	case errors.Is(err, alas.ErrProtocol):
+		return "protocol_error"
+	default:
+		return "unreachable"
+	}
+}
+
+// probe checks one native WebSocket origin without returning its credentials.
 func probe(ctx context.Context, client alas.Client) M {
 	_, err := client.Discover(ctx)
-	state := "connected"
-	switch {
-	case errors.Is(err, alas.ErrPassword):
-		state = "password_invalid"
-		if !client.HasPassword() {
-			state = "password_required"
-		}
-	case err != nil:
-		state = "unreachable"
-	}
-	return M{"ok": err == nil, "state": state, "base_url": client.Base}
+	return M{"ok": err == nil, "state": connectionState(client, err), "base_url": client.Base}
 }
 
 // alasCheck only reuses a stored password on the identical normalized endpoint.
@@ -256,11 +263,19 @@ func (s *Server) alasCatalog(w http.ResponseWriter, r *http.Request) {
 
 // alasStatus whitelists the fields that can be returned to workbench users.
 func (v alasSettingsSnapshot) alasStatus(ctx context.Context, n string) M {
+	return v.statusAfterDiscovery(ctx, n, nil)
+}
+
+// statusAfterDiscovery reuses a failed catalog check instead of repeating a rejected login.
+func (v alasSettingsSnapshot) statusAfterDiscovery(ctx context.Context, n string, err error) M {
 	out := M{"ok": true, "configured": v.enabled && !v.keyFailed, "checked_at": time.Now().Unix(), "config": n, "status": "disabled", "task": ""}
 	if !v.enabled {
 		return out
 	}
-	state, task, err := v.activeClient().Status(ctx, n)
+	var state, task string
+	if err == nil {
+		state, task, err = v.activeClient().Status(ctx, n)
+	}
 	if err != nil {
 		out["ok"] = false
 		out["status"] = "disconnected"
@@ -295,12 +310,15 @@ func (s *Server) alasSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "ALAS unavailable")
 		return
 	}
-	names, _ := v.activeClient().Discover(r.Context())
+	names, discoveryErr := v.activeClient().Discover(r.Context())
 	// Only the overview can choose a displayed instance when the default is absent.
 	if !r.URL.Query().Has("config") && len(names) > 0 && !slices.Contains(names, n) {
 		n = names[0]
 	}
-	status := v.alasStatus(r.Context(), n)
+	status := v.statusAfterDiscovery(r.Context(), n, discoveryErr)
+	if v.enabled && !v.keyFailed {
+		status["connection_state"] = connectionState(v.client, discoveryErr)
+	}
 	status["configs"] = names
 	status["remote_configs"] = names
 	all, e := s.assignments(nil, "")
@@ -313,7 +331,10 @@ func (s *Server) alasSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "accounts unavailable")
 		return
 	}
-	status["config_statuses"] = s.configStatuses(r.Context(), v, status, bound, names)
+	status["config_statuses"] = []M{}
+	if discoveryErr == nil || !v.enabled {
+		status["config_statuses"] = s.configStatuses(r.Context(), v, status, bound, names)
+	}
 	status["settings"], status["enabled"], status["password_set"], status["bound_configs"] = v.public(), v.enabled, v.password != "" || v.keyFailed, bound
 	if status["error"] == nil {
 		status["error"] = ""

@@ -159,7 +159,10 @@
         $(id).setAttribute('inert', '');
         setTimeout(function () { if (!$(maskId).classList.contains('open')) $(maskId).hidden = true; }, 190);
       }
-       function apiError(error) { return tr(window.ScrcpyGateApi ? window.ScrcpyGateApi.errorMessage(error) : '数据服务不可用'); }
+       function apiError(error) {
+         return window.ScrcpyGateAlas.connectionMessage(error.detail?.payload?.detail) ||
+           tr(window.ScrcpyGateApi ? window.ScrcpyGateApi.errorMessage(error) : '数据服务不可用');
+       }
        /* 改绑到另一台设备＝移动：服务端先回 409（结构化 detail），
           取出来交给二次确认，确认后带 confirmMove 重试。 */
        function alasMoveConfirm(error) {
@@ -303,13 +306,12 @@
         };
       }
        function connChipState() {
+         var message = window.ScrcpyGateAlas.connectionMessage(connState);
+         if (message) return { cls: 'offline', text: message };
          var map = {
            unchecked: { cls: 'alas-none', text: statusText('unknown') },
            connected: { cls: 'online', text: statusText('connected') },
            timeout: { cls: 'offline', text: statusText('timeout') },
-           unreachable: { cls: 'offline', text: statusText('unreachable') },
-           password_required: { cls: 'offline', text: tr('需要 WebUI 密码') },
-           password_invalid: { cls: 'offline', text: tr('WebUI 密码错误') },
            invalid_url: { cls: 'alas-none', text: tr('地址无效') },
            http_error: { cls: 'offline', text: statusText('http_error') }
          };
@@ -1018,7 +1020,10 @@
         $('alasTasks').showModal();
         window.ScrcpyGateAlas.open(selectedCfgId);
       });
-      $('alasTasks').addEventListener('close', window.ScrcpyGateAlas.close);
+      // A queued close can arrive after the next instance has opened.
+      $('alasTasks').addEventListener('close', function () {
+        if (!this.open) window.ScrcpyGateAlas.close();
+      });
 
       function filterConflictUsers() {
         if (currentView !== 'users') { switchView('users'); }

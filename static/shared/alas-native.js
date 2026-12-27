@@ -48,6 +48,11 @@
         root.textContent = tr('访问权限已变更，请重新打开');
         return;
       }
+      if (event.code === 4502) {
+        view.socket = null;
+        view.stream.textContent = tr('日志已暂停，修正 ALAS 连接后请刷新');
+        return;
+      }
       view.stream.textContent = tr('日志连接已断开，正在重连…');
       view.timer = setTimeout(() => follow(view), view.delay);
       view.delay = Math.min(view.delay * 2, 30000);
@@ -92,6 +97,17 @@
     return row;
   }
 
+  // Only display known gateway states, never the upstream response.
+  function connectionMessage(state) {
+    switch (state) {
+      case 'password_required': return tr('需要 WebUI 密码');
+      case 'password_invalid': return tr('WebUI 密码错误');
+      case 'protocol_error': return tr('ALAS 协议异常');
+      case 'unreachable': return tr('服务不可达');
+      default: return '';
+    }
+  }
+
   // A successful PUT already contains ALAS's independently read-back values.
   async function load(view, change) {
     view.fields.disabled = view.task.disabled = true;
@@ -103,6 +119,8 @@
         query, method:change ? 'PUT' : 'GET', body:change, cache:false, coalesce:false, timeout:22000
       });
       if (view !== current) return;
+      // A successful read lets a paused stream resume with the updated WebUI credential.
+      if (!view.socket) follow(view);
       view.task.replaceChildren(...page.tasks.map(t => new Option(t.label, t.id)));
       view.task.value = page.task;
       const top = change ? view.fields.scrollTop : 0;
@@ -120,7 +138,9 @@
         return;
       }
       view.task.disabled = false;
-      view.notice.textContent = tr(status === 409 ? '配置已变化或正在运行，请刷新' : '操作失败，请刷新后核对配置');
+      view.notice.textContent = connectionMessage(error.detail?.payload?.detail) ||
+        tr(status === 409 ? '配置已变化或正在运行，请刷新' :
+          status === 502 && !change ? 'ALAS 连接失败，请联系管理员' : '操作失败，请刷新后核对配置');
     }
   }
 
@@ -148,5 +168,5 @@
   }
 
   window.addEventListener('pagehide', close);
-  window.ScrcpyGateAlas = {open, close, refresh:() => { if (current) load(current); }};
+  window.ScrcpyGateAlas = {open, close, connectionMessage, refresh:() => { if (current) load(current); }};
 })();

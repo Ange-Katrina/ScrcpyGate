@@ -13,6 +13,7 @@ import (
 )
 
 type testALAS struct {
+	prompt   M
 	password string
 	names    []string
 	state    func(string) bool
@@ -53,15 +54,19 @@ func serveALAS(t *testing.T, peer testALAS) *httptest.Server {
 		btn := func(scope, label, color, cb, style string) {
 			send("output", M{"type": "buttons", "scope": "#pywebio-scope-" + scope, "style": style, "callback_id": prefix + cb, "buttons": []M{{"label": label, "color": color, "value": 0}}})
 		}
+		if peer.visit != nil {
+			peer.visit()
+		}
 		if peer.password != "" {
 			send("run_script", M{"code": "localStorage.getItem(key)", "eval": true, "args": M{"key": "password"}})
 			if _, v := recv(); v != peer.password {
-				send("input_group", M{})
+				send("input_group", M{"label": "Please login below.", "inputs": []M{{"type": "password", "name": "data", "placeholder": "PASSWORD"}}})
 				return
 			}
 		}
-		if peer.visit != nil {
-			peer.visit()
+		if peer.prompt != nil {
+			send("input_group", peer.prompt)
+			return
 		}
 		for i, name := range peer.names {
 			btn(fmt.Sprint("alas-instance-", i), name, "aside", name, "")
@@ -123,6 +128,31 @@ func serveALAS(t *testing.T, peer testALAS) *httptest.Server {
 			}
 		}
 	}))
+}
+
+// TestALASLoginFailure distinguishes a rejected upstream credential from a revoked user or a network outage.
+func TestALASLoginFailure(t *testing.T) {
+	s, db := fixture(t)
+	admin, _ := adminSession(t, s)
+	up := serveALAS(t, testALAS{names: []string{"password"}, password: "changed"})
+	defer up.Close()
+	if err := db.Save(map[string]string{"alas_enabled": "true", "alas_base_url": up.URL}); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(s)
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	opts := &websocket.DialOptions{HTTPHeader: http.Header{"Cookie": {"wsid=" + admin}, "Origin": {server.URL}}}
+	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/api/alas/logs?config=password", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	_, _, err = c.Read(ctx)
+	if websocket.CloseStatus(err) != 4502 {
+		t.Fatal("expected a non-retryable ALAS login failure", err)
+	}
 }
 
 // TestLogRevocation checks live delivery, IP revocation, and removal of a device binding.

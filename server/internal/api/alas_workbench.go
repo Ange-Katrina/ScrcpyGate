@@ -50,9 +50,16 @@ func (s *Server) configStatuses(ctx context.Context, v alasSettingsSnapshot, sel
 			for i := range jobs {
 				if names[i] == selected["config"] {
 					out[i] = M{"config": names[i], "status": selected["status"], "task": selected["task"], "ok": selected["ok"]}
-				} else {
-					out[i] = v.alasStatus(ctx, names[i])
+					continue
 				}
+				if ctx.Err() == nil {
+					out[i] = v.alasStatus(ctx, names[i])
+					if ctx.Err() == nil || out[i]["ok"] == true {
+						continue
+					}
+				}
+				// A shared overview deadline says nothing about this instance's connectivity.
+				out[i] = M{"config": names[i], "status": "unknown", "task": "", "ok": false}
 			}
 		})
 	}

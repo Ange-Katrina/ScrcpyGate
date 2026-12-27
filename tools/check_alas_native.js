@@ -29,3 +29,46 @@ test('both ALAS entry points use the same local controls without embedding upstr
   assert.match(src,/\/api\/alas\/logs/);
   assert.match(src,/\/api\/alas\/config-fields/);
 });
+
+// Verify the same messages are used for probes, saves and opening an instance.
+test('ALAS distinguishes unexpected forms and disconnections from login failures', () => {
+  const window = {ScrcpyGateI18n:{t:s => s}, addEventListener() {}};
+  vm.runInNewContext(read('static/shared/alas-native.js'), {window, document:{getElementById() {}}});
+  const message = window.ScrcpyGateAlas.connectionMessage;
+  assert.equal(message('password_required'), '需要 WebUI 密码');
+  assert.equal(message('password_invalid'), 'WebUI 密码错误');
+  assert.equal(message('protocol_error'), 'ALAS 协议异常');
+  assert.equal(message('unreachable'), '服务不可达');
+  assert.equal(message('password'), '');
+});
+
+// The browser queues the close event, so a new instance may already own the dialog.
+test('a delayed close event cannot tear down a reopened ALAS instance', () => {
+  const src = read('static/shared/alas-page.js');
+  let closed = 0;
+  const dialog = {open:true, addEventListener(type, fn) { this[type] = fn; }};
+  const window = {ScrcpyGateAlas:{close() { closed++; }}};
+  vm.runInNewContext(src.slice(src.indexOf("$('alasTasks').addEventListener('close'"), src.indexOf('function filterConflictUsers')), {$:() => dialog, window});
+  dialog.close();
+  assert.equal(closed, 0);
+  dialog.open = false;
+  dialog.close();
+  assert.equal(closed, 1);
+});
+
+// An upstream login failure needs an administrator, while a network outage should retry.
+test('ALAS retries transport failures but pauses logs on rejected WebUI credentials', () => {
+  const src = read('static/shared/alas-native.js');
+  const view = {query:{config:'password'}, stream:{}, delay:1500};
+  let retries = 0;
+  const ctx = {current:view, URL, URLSearchParams, location:new URL('https://gateway.test/alas'),
+    WebSocket:class {}, tr:text => text, setTimeout() { retries++; }};
+  vm.runInNewContext(src.slice(src.indexOf('function follow('), src.indexOf('function fieldRow(')), ctx);
+  ctx.follow(view);
+  view.socket.onclose({code:4502});
+  assert.equal(retries, 0);
+  assert.equal(view.socket, null);
+  ctx.follow(view);
+  view.socket.onclose({code:1006});
+  assert.equal(retries, 1);
+});
