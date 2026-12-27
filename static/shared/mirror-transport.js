@@ -1524,7 +1524,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
           // 画面（含中断后的重连）一旦握手成功，就核对一次控制权是否还在自己手上。
           linkViewerControl();
           revalidateControlOwnership();
-          // 多端投屏记录：握手后对齐会话（晚到者补邀请、发起端刷新页面后拿回主导权）。
           if (msg.session && msg.session.video) {
             var v = msg.session.video;
             // Open the local MSE source while the encoder prepares its IDR.
@@ -2061,7 +2060,7 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
 
   function videoRecordJson() {
     var deviceId = localRecordDeviceId();
-    if (!liveRecordMatchesDevice()) return emptyLocalRecord(deviceId, '');
+    if (!liveRecordMatchesDevice()) return emptyLocalRecord(deviceId);
     var route = mediaRouteSnapshot();
     return {
       device_id: deviceId,
@@ -3230,7 +3229,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
       entryLimit: RAW_ENTRY_LIMIT,
       byteLimit: RAW_BYTE_LIMIT
     },
-    // 多端投屏记录：发起/响应/停止 + 本端与参与端的完整记录汇总。
 
     suspendWatchForSwitch: resetWatchBinding,
     setVideoRotation: setVideoRotation,

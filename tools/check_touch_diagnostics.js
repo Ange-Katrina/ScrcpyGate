@@ -476,3 +476,15 @@ test('a current visible RTC statistics interval is acknowledged at most once', a
   rate(); f.document.hidden = true; assert.equal(probe(), null);
   f.document.hidden = false; assert.equal(probe(), null);
 });
+
+// Existing browser storage may contain records from the retired multi-viewer feature.
+test('a local archive loads only captures from this browser', () => {
+  const source = fs.readFileSync(require.resolve('../static/shared/mirror-page.js'), 'utf8');
+  const load = source.slice(source.indexOf('function tlArchiveLoad('), source.indexOf('function tlArchivePersist('));
+  const saved = [{mode:'local', id:'kept'}, {mode:'multi', id:'old'}, {mode:'participant', id:'peer'}];
+  const rows = vm.runInNewContext(load + 'tlArchiveLoad()', {
+    TL_ARCHIVE_KEY:'archive', window:{localStorage:{getItem:() => JSON.stringify(saved)}}
+  });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, 'kept');
+});

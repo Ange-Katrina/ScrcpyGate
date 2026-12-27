@@ -644,11 +644,6 @@
       return true;
     }
 
-    /* ---------------- 多端投屏记录：宫格**不参与** ----------------
-       用户要求：宫格视图不参与投屏记录（宫格一路多端，混进单画面的时间线只会互相干扰）。
-       做法是让服务端认得出这是宫格连接（URL 带 view=grid，见 openSocket），
-       邀请/接入对齐都跳过它；这里也不再把宫格事件喂进记录时间线。 */
-
     // 保留上一帧并按观看端限频，避免宫格遇到断帧后一直等待自然关键帧。
     function requestKeyframe(tile) {
       tile.awaitingKeyframe = true;
@@ -844,7 +839,6 @@
             resetStreamState(tile);
             setState(tile, 'connecting');
           }
-          // 多端投屏记录的邀请/上传请求等控制面通知在宫格里**一律忽略**（宫格不参与记录）。
           return;
         }
         feedPacket(tile, event.data);
