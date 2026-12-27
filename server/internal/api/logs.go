@@ -447,7 +447,7 @@ func (s *Server) logStorage(w http.ResponseWriter, r *http.Request) {
 	}
 	var audit, access any
 	_ = s.db.QueryRow(`SELECT sum(CASE WHEN s.tbl_name NOT LIKE 'access_%' THEN d.pgsize ELSE 0 END),sum(CASE WHEN s.tbl_name LIKE 'access_%' THEN d.pgsize ELSE 0 END)
-    FROM sqlite_master s JOIN dbstat d ON d.name=s.name WHERE s.tbl_name IN ('audit_log','audit_alerts','audit_integrity_state','access_records','access_ip_summary')`).Scan(&audit, &access)
+    FROM sqlite_master s JOIN dbstat d ON d.name=s.name WHERE s.tbl_name IN ('audit_log','audit_integrity_state','access_records')`).Scan(&audit, &access)
 	report["audit_bytes"], report["access_bytes"], report["video_bytes"], report["alas_bytes"] = audit, access, s.mirrors.CacheBytes(), 0
 	reply(w, 200, report)
 }

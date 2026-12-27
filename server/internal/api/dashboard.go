@@ -21,10 +21,10 @@ func (s *Server) adminReports(r chi.Router) {
 	for _, path := range []string{"overview", "overview/alas", "dashboard/snapshot"} {
 		r.Get("/api/admin/"+path, s.dashboard)
 	}
-	for _, path := range []string{"logs", "logs/facets", "logs/{event_id}", "alerts"} {
+	for _, path := range []string{"logs", "logs/facets", "logs/{event_id}"} {
 		r.Get("/api/admin/"+path, s.auditRequest)
 	}
-	for _, path := range []string{"logs/integrity-check", "logs/export", "alerts/{event_id}/resolve"} {
+	for _, path := range []string{"logs/integrity-check", "logs/export"} {
 		r.Post("/api/admin/"+path, s.auditRequest)
 	}
 }
@@ -131,26 +131,8 @@ func auditRows(rows []M) []M {
 		}
 		r["metadata"] = m
 		delete(r, "metadata_json")
-		if _, ok := r["handled_at"]; ok {
-			r["handled"] = r["handled_at"] != nil
-			r["dashboard_visible"] = r["dashboard_visible"] == int64(1)
-			if r["summary"] == "" {
-				r["summary"] = r["detail"]
-			}
-		}
 	}
 	return rows
-}
-
-// alertPage includes durable unresolved events independently of the filtered audit page.
-func (s *Server) alertPage(limit int, handled bool) (M, error) {
-	rows, e := storage.Rows(s.db, "SELECT * FROM audit_alerts WHERE dashboard_visible=1 AND (? OR handled_at IS NULL) ORDER BY ts DESC,audit_id DESC LIMIT ?", handled, limit)
-	if e != nil {
-		return nil, e
-	}
-	var pending, total int
-	e = s.db.QueryRow("SELECT count(*) FILTER (WHERE handled_at IS NULL),count(*) FROM audit_alerts WHERE dashboard_visible=1").Scan(&pending, &total)
-	return M{"items": auditRows(rows), "alerts": rows, "pending_count": pending, "total": total}, e
 }
 
 // attention derives transient problems from current state instead of writing new alerts on each poll.
@@ -212,23 +194,12 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	for _, v := range viewers {
 		v["controller"] = v["has_control"]
 	}
-	alerts, e := s.alertPage(20, false)
-	if e != nil {
-		fail(w, 503, "alerts unavailable")
-		return
-	}
 	activities, e := storage.Rows(s.db, `SELECT event_id,ts,username,actor_role,action,action AS action_code,target_type,target_id,outcome,outcome AS result,reason,severity,severity AS level,request_id,source_ip,detail,detail AS summary,metadata_json FROM audit_log WHERE action NOT IN ('authentication','admin_access','http_boundary','csrf_validation') AND NOT (action='http_operation' AND reason IN ('http_404','http_405')) ORDER BY id DESC LIMIT 12`)
 	if e != nil {
 		fail(w, 503, "audit unavailable")
 		return
 	}
-	items := alerts["items"].([]M)
-	for _, row := range items {
-		row["alert_id"], row["alertId"], row["alertType"], row["logUrl"] = row["event_id"], row["event_id"], row["alert_type"], row["log_url"]
-		row["handledAt"], row["handledBy"] = row["handled_at"], row["handled_by"]
-		row["action_code"], row["level"], row["result"] = row["action"], row["severity"], row["outcome"]
-	}
-	for _, row := range slices.Concat(activities, items) {
+	for _, row := range activities {
 		row["action_label"], row["device_id"], row["device_name"] = row["action"], "", ""
 		if row["action"] == "http_operation" {
 			row["action_label"] = "HTTP 请求失败"
@@ -240,5 +211,5 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	reply(w, 200, M{"user": u.Public(), "devices": devices, "sessions": deviceSessions(devices), "active_sessions": viewers, "users": users, "alas": alas, "alerts": alerts, "attention": attention(users, devices, alas), "recent_activities": auditRows(activities), "logging_health": s.logs.health(), "updated_at": time.Now().Unix()})
+	reply(w, 200, M{"user": u.Public(), "devices": devices, "sessions": deviceSessions(devices), "active_sessions": viewers, "users": users, "alas": alas, "attention": attention(users, devices, alas), "recent_activities": auditRows(activities), "logging_health": s.logs.health(), "updated_at": time.Now().Unix()})
 }

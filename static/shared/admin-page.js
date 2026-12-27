@@ -238,7 +238,6 @@
       dashDetailCurrent = { entry: entry, alert: !!alert };
       var grid = document.getElementById('dash-detail-grid');
       var title = document.getElementById('dash-detail-title');
-      var resolve = document.getElementById('dash-detail-resolve');
       var logLink = document.getElementById('dash-detail-log');
       var eventId = entry.eventId || entry.event_id || entry.alertId || '';
       var logUrl = entry.logUrl || entry.log_url || (eventId ? '/logs?event_id=' + encodeURIComponent(eventId) : '/logs');
@@ -259,7 +258,6 @@
         logLink.href = logUrl;
         logLink.hidden = !eventId;
       }
-      if (resolve) { resolve.hidden = !alert || !!entry.handled; resolve.disabled = false; }
       var mask = document.getElementById('dash-detail-mask');
       if (mask) {
         mask.classList.add('open');
@@ -979,8 +977,6 @@
       renderDashAlasStatus(dashLastSnapshot.alas || {});
       renderDashActivities({ recent_activities: dashLastSnapshot.activities || [] });
       renderDashAttention(dashLastSnapshot.attention || []);
-      renderDashAlerts(dashLastSnapshot.alerts || { items: [], pending_count: 0 });
-      syncDashAlertView();
       renderDashLoggingHealth(dashLastSnapshot.logging || {});
       setDashRefreshState(dashLastSnapshot.refreshState || 'ready', dashRefreshMessage(dashLastSnapshot.refreshState || 'ready', dashLastSnapshot.updatedAt));
       if (window.lucide) lucide.createIcons();
@@ -1027,14 +1023,11 @@
         var sessionRows = liveSessions.length ? liveSessions : (p.sessions || dashSessionsFromDevices(devices));
         var alasPayload = p.alas || {};
         var activityRows = p.recent_activities || [];
-        var alertPayload = p.alerts || { items: [], pending_count: 0 };
         renderDashDevices(devices);
         renderDashSessions(sessionRows);
         renderDashAlasStatus(alasPayload);
         renderDashActivities({ recent_activities: activityRows });
         renderDashAttention(p.attention || []);
-        renderDashAlerts(alertPayload);
-        syncDashAlertView();
         renderDashLoggingHealth(p);
         dashDashboardHasData = true;
         dashDashboardRefreshPending = false;
@@ -1044,7 +1037,6 @@
           sessions: sessionRows,
           alas: alasPayload,
           activities: activityRows,
-          alerts: alertPayload,
           attention: Array.isArray(p.attention) ? p.attention : [],
           logging: p,
           refreshState: 'ready',
@@ -1179,26 +1171,6 @@
       event.preventDefault();
       next.focus();
     });
-    var dashResolve = document.getElementById('dash-detail-resolve');
-    if (dashResolve) dashResolve.addEventListener('click', function () {
-      if (!dashDetailCurrent || !dashDetailCurrent.alert) return;
-      var entry = dashDetailCurrent.entry || {};
-      var id = entry.alertId || entry.eventId || entry.event_id;
-      if (!id) return;
-      dashResolve.disabled = true;
-      window.ScrcpyGateApi.configured('alerts.resolve', { params: { id: id }, method: 'POST', body: {} }).then(function () {
-        closeDashDetail();
-        // Resolving an alert changes the dashboard read model. Reuse the
-        // guarded refresh path so devices, activity and log health stay in
-        // sync with the updated pending count.
-        return loadDashboard({ force: true, runtime: true, manual: true });
-      }).catch(function (error) {
-        dashResolve.disabled = false;
-        var message = window.ScrcpyGateApi.errorMessage ? window.ScrcpyGateApi.errorMessage(error) : '告警处理失败';
-        if (window.ScrcpyGateUi && window.ScrcpyGateUi.toast) window.ScrcpyGateUi.toast(message, 'error');
-      });
-    });
-
     var tabs = document.querySelectorAll('.filter-tab');
     tabs.forEach(function (tab) {
       tab.addEventListener('click', function () {
@@ -1230,32 +1202,9 @@
         if (empty) { empty.classList.toggle('is-hidden', shown > 0); }
       });
     });
-    bindDashDetailList('dash-alert-list');
     bindDashDetailList('dash-activity-list');
 
     // 分段控件：点击切换，左右方向键在两组之间移动焦点并切换（roving tabindex）。
-    var dashAlertSeg = document.getElementById('dash-alert-seg');
-    if (dashAlertSeg) {
-      var dashAlertTabs = Array.prototype.slice.call(dashAlertSeg.querySelectorAll('[data-alert-view]'));
-      var selectDashAlertView = function (tab, focus) {
-        var view = tab.getAttribute('data-alert-view');
-        dashAlertViewPinned = true;
-        setDashAlertView(view);
-        if (focus) tab.focus();
-      };
-      dashAlertTabs.forEach(function (tab) {
-        tab.addEventListener('click', function () { selectDashAlertView(tab, false); });
-        tab.addEventListener('keydown', function (event) {
-          var step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1
-            : (event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0);
-          if (!step) return;
-          event.preventDefault();
-          var index = dashAlertTabs.indexOf(tab);
-          var next = dashAlertTabs[(index + step + dashAlertTabs.length) % dashAlertTabs.length];
-          if (next) selectDashAlertView(next, true);
-        });
-      });
-    }
     if (window.ScrcpyGateI18n && typeof window.ScrcpyGateI18n.on === 'function') {
       window.ScrcpyGateI18n.on(function () {
         // Re-render every data-backed region from the last snapshot.  The

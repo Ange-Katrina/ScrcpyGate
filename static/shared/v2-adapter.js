@@ -1071,7 +1071,6 @@
     if (!serverLogs.length && Array.isArray(payload.audits)) serverLogs = payload.audits.slice().reverse();
     if (!serverLogs.length && Array.isArray(payload.items)) serverLogs = payload.items.slice().reverse();
     var pageInfo = payload.page || payload.pagination || {};
-    var summary = payload.summary || {};
     var filtered = serverLogs.map(adaptAuditRecord);
     var actors = {};
     filtered.forEach(function (a) {
@@ -1081,12 +1080,7 @@
       audits: filtered,
       logs: filtered,
       total: pageInfo.total,
-      totalAll: summary.total != null ? summary.total : filtered.length,
-      auditTotal: summary.total != null ? summary.total : filtered.length,
-      abnormalCount: summary.high_risk != null ? summary.high_risk : undefined,
-      summary: summary,
-      byOutcome: summary.by_outcome || {},
-      bySeverity: summary.by_severity || {},
+      totalAll: filtered.length,
       hasMore: !!pageInfo.has_more,
       nextCursor: pageInfo.next_cursor,
       facets: payload.facets || { actors: Object.keys(actors).map(function (k) { return actors[k]; }) },
@@ -1764,38 +1758,6 @@
     });
   }
 
-  function handlerAdminAlerts(opts) {
-    opts = opts || {};
-    var query = opts.query || {};
-    var includeHandled = query.include_handled === true || query.includeHandled === true;
-    return apiGet('/api/admin/alerts', includeHandled ? { include_handled: true } : undefined).then(function (payload) {
-      var data = payload || {};
-      var raw = Array.isArray(data.alerts) ? data.alerts : (Array.isArray(data.items) ? data.items : []);
-      var items = raw.map(adaptAlertRecord);
-      return {
-        items: items,
-        alerts: items,
-        pendingCount: Number(data.pending_count != null ? data.pending_count : items.filter(function (item) { return !item.handled; }).length),
-        total: Number(data.total != null ? data.total : items.length)
-      };
-    });
-  }
-
-  function handlerAdminAlertResolve(opts) {
-    opts = opts || {};
-    var params = opts.params || {};
-    var eventId = params.id || params.eventId || (opts.body && (opts.body.event_id || opts.body.eventId));
-    if (!eventId) return Promise.reject(new Error('缺少告警事件 ID'));
-    return apiPost('/api/admin/alerts/' + encodeURIComponent(eventId) + '/resolve', {})
-      .then(function (payload) {
-        var result = payload || {};
-        return Object.assign({}, result, {
-          alert: result.alert ? adaptAlertRecord(result.alert) : null,
-          pendingCount: Number(result.pending_count != null ? result.pending_count : 0)
-        });
-      });
-  }
-
   function auditCsvCell(value) {
     if (value && typeof value === 'object') {
       try { value = JSON.stringify(value); } catch (e) { value = String(value); }
@@ -2194,8 +2156,7 @@
       .then(function (payload) { return logRetentionPayload(payload); });
   }
 
-  /* 访问记录（VIS）：IP 汇总 + 明细 + 线索 + 观测健康 + 导出。
-     服务端已在写入时脱敏（无 query/Referer/body），这里只做形状归一化。 */
+  /* 访问明细在服务端写入时脱敏，这里只归一化分页结果。 */
   function accessPayload(payload) {
     var data = (payload && payload.data && typeof payload.data === 'object') ? payload.data : (payload || {});
     var page = data.page || {};
@@ -2206,99 +2167,14 @@
       nextBeforeId: page.nextBeforeId != null ? page.nextBeforeId : (page.next_before_id != null ? page.next_before_id : null),
       offset: Number(page.offset) || 0,
       window: data.window || {},
-      stats: data.stats || {},
-      hints: data.hints || null,
-      observation: data.observation || null,
-      settings: data.settings || null
+      enabled: data.enabled,
+      retentionDays: data.retention_days
     };
-  }
-
-  function handlerAccessSummary(opts) {
-    var query = (opts && opts.query) || {};
-    return apiGet('/api/admin/access/summary', query).then(function (payload) { return accessPayload(payload); });
   }
 
   function handlerAccessRecords(opts) {
     var query = (opts && opts.query) || {};
     return apiGet('/api/admin/access/records', query).then(function (payload) { return accessPayload(payload); });
-  }
-
-  function handlerAccessHints(opts) {
-    var query = (opts && opts.query) || {};
-    return apiGet('/api/admin/access/hints', query).then(function (payload) {
-      var data = (payload && payload.data && typeof payload.data === 'object') ? payload.data : (payload || {});
-      return {
-        hints: Array.isArray(data.hints) ? data.hints : [],
-        window: data.window || {},
-        thresholds: data.thresholds || {},
-        note: String(data.note || '')
-      };
-    });
-  }
-
-  function handlerAccessStatus(opts) {
-    return apiGet('/api/admin/access/status', {}).then(function (payload) {
-      var data = (payload && payload.data && typeof payload.data === 'object') ? payload.data : (payload || {});
-      return {
-        enabled: data.enabled !== false,
-        writer: data.writer || {},
-        retentionDays: data.retentionDays != null ? data.retentionDays : (data.retention_days != null ? data.retention_days : null),
-        rowCap: data.rowCap != null ? data.rowCap : (data.row_cap != null ? data.row_cap : null),
-        dropped: data.dropped || {},
-        degraded: data.degraded === true
-      };
-    });
-  }
-
-  /* 访问记录导出：与审计日志导出同样只取 JSON 分支，再由客户端合成目标格式。
-     服务端确实有 text/csv 分支，但附件响应在个别浏览器（headless Chrome）会被
-     吞成空响应，且 api.js 对非 JSON 响应只保留前 240 字符。 */
-  var ACCESS_CSV_COLUMNS = ['ts', 'source_ip', 'ip_version', 'country', 'identity', 'account', 'method',
-    'kind', 'route_template', 'path_sample', 'status', 'duration_ms', 'decision', 'request_id', 'user_agent'];
-
-  function accessCsvCell(value) {
-    if (value === null || value === undefined) return '';
-    var text = String(value);
-    // 防表格公式注入：与审计日志导出一致的处理。
-    if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
-    return text;
-  }
-
-  function accessCsvEscape(text) {
-    return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
-  }
-
-  function accessToCsv(records) {
-    var rows = [ACCESS_CSV_COLUMNS.join(',')];
-    (records || []).forEach(function (item) {
-      rows.push(ACCESS_CSV_COLUMNS.map(function (column) {
-        return accessCsvEscape(accessCsvCell(item[column]));
-      }).join(','));
-    });
-    return '\ufeff' + rows.join('\r\n');
-  }
-
-  function handlerAccessExport(opts) {
-    var body = (opts && opts.body) || {};
-    var format = body.format === 'json' ? 'json' : 'csv';
-    var reqBody = { format: 'json' };
-    ['from_ts', 'to_ts', 'source_ip', 'country', 'ban_state', 'identity', 'status', 'status_class',
-      'decision', 'kind', 'account', 'request_id', 'q', 'include_admin_poll'].forEach(function (key) {
-        if (body[key] !== undefined && body[key] !== null && body[key] !== '') reqBody[key] = body[key];
-      });
-    return apiPost('/api/admin/access/export', reqBody).then(function (payload) {
-      var records = (payload && Array.isArray(payload.records)) ? payload.records : [];
-      var truncated = !!(payload && payload.truncated);
-      if (format === 'json') {
-        return {
-          content: JSON.stringify({ records: records, exported_count: records.length, truncated: truncated }, null, 2),
-          filename: 'scrcpygate-access.json',
-          count: records.length,
-          truncated: truncated
-        };
-      }
-      return { content: accessToCsv(records), filename: 'scrcpygate-access.csv', count: records.length, truncated: truncated };
-    });
   }
 
   /* 访问记录设置（采集开关 + 保留档位）：走 /api/admin/settings，与日志保留同一通道。
@@ -2443,11 +2319,7 @@
     'account.policy.update': handlerAccountPolicyUpdate,
     'logs.retention': handlerLogRetention,
     'logs.retention.update': handlerLogRetentionUpdate,
-    'access.summary': handlerAccessSummary,
     'access.records': handlerAccessRecords,
-    'access.hints': handlerAccessHints,
-    'access.status': handlerAccessStatus,
-    'access.export': handlerAccessExport,
     'access.settings.update': handlerAccessSettingsUpdate,
     'ban.list': handlerBanList,
     'ban.create': handlerBanCreate,
@@ -2474,8 +2346,6 @@
     'logs.list': handlerLogsList,
     'logs.audit': handlerLogsAudit,
     'logs.audit.detail': handlerLogsAuditDetail,
-    'alerts.list': handlerAdminAlerts,
-    'alerts.resolve': handlerAdminAlertResolve,
     'logs.export': handlerLogsExport,
     'logs.storage': function () {
       return Api.request('/api/admin/logs/storage', { method: 'GET', force: true, cache: false });

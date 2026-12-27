@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta name="color-scheme" content="light dark"/>
@@ -132,367 +132,40 @@
  <div aria-labelledby="sec-tab-access" class="sec-tab-panel" id="sec-panel-access" role="tabpanel" tabindex="0">
   <section aria-labelledby="vis-title" class="panel sec-card vis-card" data-card="access-log">
    <div class="panel-header">
-    <h2 class="panel-title" id="vis-title">
-     访问记录
-     <span class="panel-subtitle" id="vis-health">
-      加载中…
-     </span>
-    </h2>
-    <div aria-label="访问记录操作" class="guard-presets vis-actions" role="group">
-     <button class="guard-preset" id="vis-refresh" type="button">
-      刷新
-     </button>
-     <details class="sec-export">
-      <summary>导出<i data-lucide="chevron-down" aria-hidden="true"></i></summary>
-      <div class="sec-export-options">
-       <button class="guard-preset" id="vis-export-csv" type="button">导出 CSV</button>
-       <button class="guard-preset" id="vis-export-json" type="button">导出 JSON</button>
-      </div>
-     </details>
-    </div>
+    <h2 class="panel-title" id="vis-title">访问明细</h2>
+    <button class="guard-preset" id="vis-refresh" type="button">刷新</button>
    </div>
    <div class="guard-body">
-    <span aria-live="polite" class="guard-status vis-status" id="vis-status" role="status">
-    </span>
-    <p aria-live="polite" class="sec-observation-note" id="vis-note" role="status">
-     加载中…
-    </p>
+    <span aria-live="polite" class="guard-status vis-status" id="vis-status" role="status"></span>
     <details class="sec-disclosure" id="vis-settings">
-     <summary>
-      采集与保留设置
-      <i aria-hidden="true" data-lucide="chevron-down">
-      </i>
-     </summary>
-     <p class="sec-hint">
-      这里的更改自动保存。关闭采集不会停止 IP 封禁。
-     </p>
+     <summary>采集与保留设置<i aria-hidden="true" data-lucide="chevron-down"></i></summary>
+     <p class="sec-hint">访问明细默认关闭。开启后保存脱敏后的请求记录。</p>
      <div class="guard-row" data-field="access_log_enabled">
-      <div class="guard-copy">
-       <b>
-        记录访问
-       </b>
-       <span>
-        包含未登录访客；不记录查询参数、正文或 Cookie。
-       </span>
-      </div>
-      <button aria-checked="false" aria-label="记录访问" class="guard-switch sg-switch" data-field="access_log_enabled" id="vis-enabled" role="switch" type="button">
-       <i>
-       </i>
-      </button>
+      <div class="guard-copy"><b>记录访问</b><span>不记录查询参数、正文或 Cookie。</span></div>
+      <button aria-checked="false" aria-label="记录访问" class="guard-switch sg-switch" data-field="access_log_enabled" id="vis-enabled" role="switch" type="button"><i></i></button>
      </div>
      <div class="guard-row" data-field="access_retention_days">
-      <div class="guard-copy">
-       <b>
-        记录保留时长
-       </b>
-       <span>
-        过期记录自动清理；选择不清理时仍受总行数上限保护。
-       </span>
-      </div>
-      <div class="guard-field">
-       <select aria-label="访问记录保留天数" data-field="access_retention_days" id="vis-retention">
-        <option value="0">
-         不清理
-        </option>
-        <option value="1">
-         1 天
-        </option>
-        <option value="3">
-         3 天
-        </option>
-        <option value="7">
-         7 天
-        </option>
-        <option value="15">
-         15 天
-        </option>
-        <option value="30">
-         30 天
-        </option>
-       </select>
-      </div>
+      <div class="guard-copy"><b>记录保留时长</b><span>过期记录自动清理。</span></div>
+      <div class="guard-field"><select aria-label="访问记录保留天数" data-field="access_retention_days" id="vis-retention">
+       <option value="0">不清理</option><option value="1">1 天</option><option value="3">3 天</option><option value="7" selected>7 天</option><option value="15">15 天</option><option value="30">30 天</option>
+      </select></div>
      </div>
     </details>
-    <details class="sec-disclosure" id="vis-analysis" data-start-closed>
-     <summary>访问统计与线索<i aria-hidden="true" data-lucide="chevron-down"></i></summary>
-     <ul aria-label="访问统计" class="vis-stats" id="vis-stats">
-     </ul>
-     <div class="vis-hints" hidden="" id="vis-hints">
-      <div class="vis-hints-head">
-       <i data-lucide="scan-search">
-       </i>
-       <b>
-        可疑访问线索
-       </b>
-       <span id="vis-hints-note">
-       </span>
-      </div>
-      <ul id="vis-hints-list">
-      </ul>
-     </div>
-    </details>
-    <div aria-label="访问记录筛选" class="vis-filters" role="group">
-     <label class="vis-filter">
-      <span>
-       来源 IP
-      </span>
-      <input aria-label="按来源 IP 筛选" id="vis-filter-ip" placeholder="IPv4 或 IPv6 地址" type="text"/>
-     </label>
-
-     <label class="vis-filter">
-      <span>
-       时间范围
-      </span>
-      <select aria-label="按时间范围筛选" id="vis-filter-window">
-       <option value="3600">
-        最近 1 小时
-       </option>
-       <option value="21600">
-        最近 6 小时
-       </option>
-       <option selected="" value="86400">
-        最近 24 小时
-       </option>
-       <option value="604800">
-        最近 7 天
-       </option>
-       <option value="2678400">
-        最近 31 天
-       </option>
-      </select>
-     </label>
-     <button class="guard-preset" id="vis-apply" type="button">
-      应用筛选
-     </button>
-     <button class="guard-btn ghost" hidden="" id="vis-reset-filters" type="button">
-      清除筛选
-     </button>
+    <div aria-label="访问明细筛选" class="vis-filters" role="group">
+     <label class="vis-filter"><span>来源 IP</span><input aria-label="按来源 IP 筛选" id="vis-filter-ip" placeholder="IPv4 或 IPv6 地址" type="text"/></label>
+     <label class="vis-filter"><span>时间范围</span><select aria-label="按时间范围筛选" id="vis-filter-window"><option value="3600">最近 1 小时</option><option value="21600">最近 6 小时</option><option selected value="86400">最近 24 小时</option><option value="604800">最近 7 天</option><option value="2678400">最近 31 天</option></select></label>
+     <label class="vis-filter"><span>状态</span><select aria-label="按状态筛选" id="vis-filter-status"><option value="">全部</option><option value="4xx">仅 4xx</option><option value="5xx">仅 5xx</option></select></label>
+     <label class="vis-filter"><span>状态码</span><input aria-label="精确状态码" id="vis-filter-code" max="599" min="100" type="number"/></label>
+     <label class="vis-check"><input id="vis-filter-admin-poll" type="checkbox"/><span>包含后台自动轮询</span></label>
+     <button class="guard-preset" id="vis-apply" type="button">应用筛选</button>
     </div>
-    <span aria-live="polite" class="sec-filter-feedback" hidden="" id="vis-filter-feedback" role="status">
-    </span>
-    <details class="sec-disclosure sec-filter-extra" id="vis-extra-filters">
-     <summary>
-      更多筛选
-      <i aria-hidden="true" data-lucide="chevron-down">
-      </i>
-     </summary>
-     <div class="vis-extra-grid">
-    <label class="vis-filter">
-      <span>
-       状态
-      </span>
-      <select aria-label="按状态筛选" id="vis-filter-status">
-       <option value="">
-        全部
-       </option>
-       <option value="4xx">
-        仅 4xx
-       </option>
-       <option value="5xx">
-        仅 5xx
-       </option>
-      </select>
-     </label>
-      <label class="vis-filter">
-       <span>
-        国家/地区
-       </span>
-       <input aria-label="国家/地区代码" id="vis-filter-country" maxlength="2" placeholder="CN"/>
-      </label>
-      <label class="vis-filter">
-       <span>
-        状态码
-       </span>
-       <input aria-label="精确状态码" id="vis-filter-code" max="599" min="100" placeholder="403" type="number"/>
-      </label>
-      <label class="vis-filter">
-       <span>
-        拦截原因
-       </span>
-       <select id="vis-filter-decision">
-        <option value="">
-         全部
-        </option>
-        <option value="deny_ban">
-         IP 封禁
-        </option>
-        <option value="deny_geo">
-         地域限制
-        </option>
-        <option value="db_unavailable">
-         地区库不可用
-        </option>
-       </select>
-      </label>
-      <label class="vis-filter">
-       <span>
-        封禁状态
-       </span>
-       <select id="vis-filter-ban">
-        <option value="">
-         全部
-        </option>
-        <option value="active">
-         生效中
-        </option>
-        <option value="clear">
-         未封禁
-        </option>
-       </select>
-      </label>
-      <label class="vis-check">
-       <input id="vis-filter-admin-poll" type="checkbox"/>
-       <span>
-        包含后台自动轮询
-       </span>
-      </label>
-     </div>
-    </details>
-    <p class="sec-table-hint">
-     按来源 IP 汇总。选择明细查看请求，或直接管理封禁。
-    </p>
-    <p class="sec-hint">国家筛选、明细与导出保留访问当时的记录。IP 地址与访问时间以请求记录为准。</p>
-    <div aria-label="访问记录表格" class="vis-table-wrap sec-scroll-table" role="region" tabindex="0">
-     <table class="vis-table">
-      <caption class="sr-only">
-       按来源 IP 汇总；点「明细」查看该地址的逐条记录
-      </caption>
-      <thead>
-       <tr>
-        <th scope="col">
-         来源 IP
-        </th>
-        <th scope="col">
-         归属
-        </th>
-        <th scope="col">
-         请求
-        </th>
-        <th scope="col">
-         4xx
-        </th>
-        <th scope="col">
-         5xx
-        </th>
-        <th scope="col">
-         拦截
-        </th>
-        <th scope="col">
-         首次
-        </th>
-        <th scope="col">
-         最近
-        </th>
-        <th scope="col">
-         操作
-        </th>
-       </tr>
-      </thead>
-      <tbody id="vis-ip-rows">
-       <tr>
-        <td class="table-empty" colspan="9">
-         <i data-lucide="inbox">
-         </i>
-         <span>
-          加载中…
-         </span>
-        </td>
-       </tr>
-      </tbody>
+    <p class="sec-table-hint">逐条显示已保存的请求记录。</p>
+    <div aria-label="访问明细表格" class="vis-table-wrap sec-scroll-table" role="region" tabindex="0">
+     <table class="vis-table"><thead><tr><th scope="col">时间</th><th scope="col">来源 IP</th><th scope="col">方法</th><th scope="col">路径</th><th scope="col">状态</th><th scope="col">身份</th><th scope="col">操作</th></tr></thead>
+      <tbody id="vis-ip-rows"><tr><td class="table-empty" colspan="7"><span>加载中…</span></td></tr></tbody>
      </table>
     </div>
-    <button class="guard-btn ghost" hidden="" id="vis-more" type="button">
-     加载更多来源
-    </button>
-    <div class="vis-detail" hidden="" id="vis-detail">
-     <div class="vis-detail-head">
-      <b id="vis-detail-title" tabindex="-1">
-       明细
-      </b>
-      <label class="vis-filter">
-       <span>
-        身份
-       </span>
-       <select aria-label="按身份筛选明细" id="vis-filter-identity">
-        <option value="">
-         全部
-        </option>
-        <option value="admin">
-         管理员
-        </option>
-        <option value="account">
-         已登录账户
-        </option>
-        <option value="anonymous">
-         未登录
-        </option>
-       </select>
-      </label>
-      <label class="vis-filter">
-       <span>
-        类型
-       </span>
-       <select aria-label="按请求类型筛选明细" id="vis-filter-kind">
-        <option value="">
-         全部
-        </option>
-        <option value="page">
-         页面
-        </option>
-        <option value="api">
-         接口
-        </option>
-        <option value="static">
-         静态资源
-        </option>
-        <option value="websocket">
-         长连接
-        </option>
-       </select>
-      </label>
-      <button class="guard-btn ghost" id="vis-detail-apply" type="button">
-       应用
-      </button>
-      <button class="guard-btn ghost" id="vis-detail-close" type="button">
-       关闭明细
-      </button>
-     </div>
-     <div aria-label="访问记录表格" class="vis-table-wrap sec-scroll-table" role="region" tabindex="0">
-      <table class="vis-table">
-       <thead>
-        <tr>
-         <th scope="col">
-          时间
-         </th>
-         <th scope="col">
-          方法
-         </th>
-         <th scope="col">
-          路径
-         </th>
-         <th scope="col">
-          状态
-         </th>
-         <th scope="col">
-          身份
-         </th>
-         <th scope="col">
-          耗时
-         </th>
-         <th scope="col">
-          客户端
-         </th>
-        </tr>
-       </thead>
-       <tbody id="vis-detail-rows">
-       </tbody>
-      </table>
-     </div>
-     <button class="guard-btn ghost" hidden="" id="vis-detail-more" type="button">
-      加载更多记录
-     </button>
-    </div>
-
+    <button class="guard-btn ghost" hidden id="vis-more" type="button">加载更多记录</button>
    </div>
   </section>
  </div>

@@ -65,36 +65,6 @@ func auditFilter(q url.Values) (string, []any, bool) {
 	return where, args, true
 }
 
-// auditSummary uses the full day, independently of the current result filters.
-func auditSummary(tx *sql.Tx) (M, error) {
-	const from = " FROM audit_log WHERE ts BETWEEN unixepoch()-86400 AND unixepoch()"
-	rows, e := storage.Rows(tx, "SELECT count(*) total,coalesce(max(id),0) latest_id,coalesce(sum(outcome='denied' OR severity IN ('error','critical')),0) high_risk"+from)
-	if e != nil {
-		return nil, e
-	}
-	out := rows[0]
-	for _, col := range []string{"outcome", "severity", "action"} {
-		group := " GROUP BY " + col
-		if col == "action" {
-			group += " ORDER BY count DESC,action LIMIT 10"
-		}
-		items, e := storage.Rows(tx, "SELECT "+col+",count(*) count"+from+group)
-		if e != nil {
-			return nil, e
-		}
-		if col == "action" {
-			out["top_actions"] = items
-			continue
-		}
-		totals := M{}
-		for _, row := range items {
-			totals[row[col].(string)] = row["count"]
-		}
-		out["by_"+col] = totals
-	}
-	return out, nil
-}
-
 // csvCell prevents a spreadsheet from interpreting log fields as formulas.
 func csvCell(v any) string {
 	if v == nil {
@@ -203,11 +173,7 @@ func (s *Server) auditPage(w http.ResponseWriter, r *http.Request, limit int) {
 		fail(w, 503, "audit unavailable")
 		return
 	}
-	var summary M
-	if format == "" {
-		summary, e = auditSummary(tx)
-	}
-	if e != nil || tx.Commit() != nil {
+	if tx.Commit() != nil {
 		fail(w, 503, "audit unavailable")
 		return
 	}
@@ -232,7 +198,7 @@ func (s *Server) auditPage(w http.ResponseWriter, r *http.Request, limit int) {
 		}
 		return
 	}
-	reply(w, 200, M{"logs": rows, "page": M{"total": total, "has_more": more, "next_cursor": next}, "summary": summary})
+	reply(w, 200, M{"logs": rows, "page": M{"total": total, "has_more": more, "next_cursor": next}})
 }
 
 // auditRequest flushes queued writes before reading alerts, history or the integrity chain.
@@ -267,22 +233,14 @@ func (s *Server) auditRequest(w http.ResponseWriter, r *http.Request) {
 		var devices []M
 		devices, e = storage.Rows(s.db, `SELECT id,name FROM devices UNION SELECT DISTINCT target_id,target_id FROM audit_log WHERE target_type='device' AND target_id NOT IN (SELECT id FROM devices) ORDER BY name LIMIT 500`)
 		out = M{"actors": actors, "devices": devices}
-	case "alerts":
-		include, _ := strconv.ParseBool(r.URL.Query().Get("include_handled"))
-		out, e = s.alertPage(limit, include)
 	default:
 		id := chi.URLParam(r, "event_id")
-		var rows []M
-		if r.Method == "POST" {
-			rows, e = storage.Rows(s.db, "UPDATE audit_alerts SET handled_by=CASE WHEN handled_at IS NULL THEN ? ELSE handled_by END, handled_at=coalesce(handled_at,unixepoch()) WHERE event_id=? RETURNING *", current(r).Name, id)
-			current(r).action = "alert_resolve"
-		} else {
-			col := "event_id"
-			if _, err := strconv.ParseInt(id, 10, 64); err == nil {
-				col = "id"
-			}
-			rows, e = storage.Rows(s.db, "SELECT * FROM audit_log WHERE "+col+"=?", id)
+		col := "event_id"
+		if _, err := strconv.ParseInt(id, 10, 64); err == nil {
+			col = "id"
 		}
+		var rows []M
+		rows, e = storage.Rows(s.db, "SELECT * FROM audit_log WHERE "+col+"=?", id)
 		if e == nil {
 			if len(rows) == 0 {
 				fail(w, 404, "event not found")
@@ -290,11 +248,6 @@ func (s *Server) auditRequest(w http.ResponseWriter, r *http.Request) {
 			}
 			event := auditRows(rows)[0]
 			out = M{"event": event}
-			if r.Method == "POST" {
-				var pending int
-				e = s.db.QueryRow("SELECT count(*) FROM audit_alerts WHERE dashboard_visible=1 AND handled_at IS NULL").Scan(&pending)
-				out = M{"ok": true, "alert": event, "pending_count": pending}
-			}
 		}
 	}
 	if e != nil {

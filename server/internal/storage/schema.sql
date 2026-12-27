@@ -93,21 +93,6 @@ CREATE TABLE IF NOT EXISTS access_records (
             request_id TEXT NOT NULL DEFAULT '',
             user_agent TEXT NOT NULL DEFAULT ''
         );
-CREATE TABLE IF NOT EXISTS access_ip_summary (
-            bucket_ts INTEGER NOT NULL,
-            source_ip TEXT NOT NULL,
-            country TEXT NOT NULL DEFAULT '',
-            first_seen_ts INTEGER NOT NULL,
-            last_seen_ts INTEGER NOT NULL,
-            requests INTEGER NOT NULL DEFAULT 0,
-            errors_4xx INTEGER NOT NULL DEFAULT 0,
-            errors_5xx INTEGER NOT NULL DEFAULT 0,
-            denied_ban INTEGER NOT NULL DEFAULT 0,
-            denied_geo INTEGER NOT NULL DEFAULT 0,
-            observe_geo INTEGER NOT NULL DEFAULT 0,
-            dropped INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (bucket_ts, source_ip)
-        );
 CREATE TABLE IF NOT EXISTS ip_bans (
             ip TEXT PRIMARY KEY,
             created_ts INTEGER NOT NULL,
@@ -196,30 +181,6 @@ CREATE TABLE IF NOT EXISTS sessions (
             user_agent TEXT,
             device_id TEXT
 );
-CREATE TABLE IF NOT EXISTS audit_alerts (
-            event_id TEXT PRIMARY KEY,
-            audit_id INTEGER NOT NULL,
-            ts INTEGER NOT NULL,
-            username TEXT NOT NULL DEFAULT '',
-            actor_role TEXT NOT NULL DEFAULT 'unknown',
-            action TEXT NOT NULL DEFAULT 'event',
-            target_type TEXT NOT NULL DEFAULT '',
-            target_id TEXT NOT NULL DEFAULT '',
-            outcome TEXT NOT NULL DEFAULT 'unknown',
-            reason TEXT NOT NULL DEFAULT '',
-            severity TEXT NOT NULL DEFAULT 'warning',
-            request_id TEXT NOT NULL DEFAULT '',
-            source_ip TEXT NOT NULL DEFAULT '',
-            detail TEXT NOT NULL DEFAULT '',
-            metadata_json TEXT NOT NULL DEFAULT '{}',
-            alert_type TEXT NOT NULL DEFAULT 'service_failure',
-            title TEXT NOT NULL DEFAULT '系统异常',
-            summary TEXT NOT NULL DEFAULT '',
-            log_url TEXT NOT NULL DEFAULT '/logs',
-            dashboard_visible INTEGER NOT NULL DEFAULT 1 CHECK(dashboard_visible IN (0, 1)),
-            handled_at INTEGER,
-            handled_by TEXT NOT NULL DEFAULT ''
-);
 CREATE TABLE IF NOT EXISTS audit_integrity_state (
             singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
             head_event_id INTEGER NOT NULL DEFAULT 0,
@@ -233,9 +194,6 @@ CREATE INDEX IF NOT EXISTS idx_login_pow_ip ON login_pow_challenges(ip);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_user_alas_configs_one_default ON user_alas_configs(username) WHERE is_default=1;
 CREATE UNIQUE INDEX IF NOT EXISTS ux_user_alas_configs_key_username ON user_alas_configs(config_key, username);
 CREATE INDEX IF NOT EXISTS idx_user_alas_configs_device ON user_alas_configs(device_id);
-CREATE INDEX IF NOT EXISTS idx_audit_alerts_pending ON audit_alerts(handled_at, ts DESC, audit_id DESC);
-CREATE INDEX IF NOT EXISTS idx_audit_alerts_ts ON audit_alerts(ts DESC, audit_id DESC);
-CREATE INDEX IF NOT EXISTS idx_audit_alerts_audit_id ON audit_alerts(audit_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_audit_event_id ON audit_log(event_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_audit_dedupe_key
         ON audit_log(dedupe_key) WHERE dedupe_key IS NOT NULL AND dedupe_key != '';
@@ -257,12 +215,9 @@ CREATE INDEX IF NOT EXISTS idx_access_records_ts_id ON access_records(ts DESC, i
 CREATE INDEX IF NOT EXISTS idx_access_records_ip_ts ON access_records(source_ip, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_access_records_status ON access_records(status, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_access_records_country ON access_records(country, ts DESC);
-CREATE INDEX IF NOT EXISTS idx_access_summary_ip ON access_ip_summary(source_ip, bucket_ts DESC);
 CREATE INDEX IF NOT EXISTS idx_ip_bans_expires ON ip_bans(expires_ts) WHERE expires_ts IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_ip_ban_events_ip ON ip_ban_events(ip, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_ip_ban_events_ts ON ip_ban_events(ts DESC);
-INSERT OR IGNORE INTO settings(key,value) VALUES('_access_log_dropped_total','0');
-INSERT OR IGNORE INTO settings(key,value) VALUES('_access_log_last_drop_ts','0');
 INSERT OR IGNORE INTO settings(key,value) VALUES('access_log_enabled','false');
 INSERT OR IGNORE INTO settings(key,value) VALUES('access_retention_days','7');
 INSERT OR IGNORE INTO settings(key,value) VALUES('alas_base_url','http://127.0.0.1:22267');

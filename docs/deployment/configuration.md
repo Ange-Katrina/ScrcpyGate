@@ -36,7 +36,7 @@ On upgrade, GeoIP region restrictions are removed. If `geo_mode=enforce` was ena
 
 - **Devices** accepts an ADB address. Check the connection again after network changes.
 - **ALAS management** controls the optional service, WebUI password, workbench entry and user bindings. Standalone installations start with ALAS disabled. See [full project setup](guide.md#first-boot-of-the-full-project) for automatic initialization.
-- **Security** manages sign-in, sessions and access logging. Audit events cover authentication, permissions, devices, control ownership and admin actions. Routine access logging defaults to off. Expand the overview, advanced filters or statistics when needed. Existing preferences are preserved.
+- **Security** manages sign-in, sessions, IP bans and optional access details. Audit events cover authentication, permissions, devices, control ownership and admin actions. Access detail collection defaults to off and can be enabled for direct record lookup.
 - **Quality & transfer** manages device and global settings. Device overrides take precedence over global settings, then environment variables, legacy YAML and built-in defaults. Choose **Inherit** to clear an override.
 - **[Notifications](notifications.md)** offers all 18 OnePush providers. Use the channel-specific fields and test with a designated recipient.
 
