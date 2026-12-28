@@ -104,12 +104,92 @@ def check_grid_layout(browser):
     page.close()
 
 
+def check_linked_workbench(browser):
+    """Resize the linked view with a live native editor and reorder the sidebar offline."""
+    static = Path(__file__).resolve().parents[1] / "static"
+    page = browser.new_page(has_touch=True, viewport={"width": 1440, "height": 960})
+    # A non-opaque origin exercises localStorage rather than the in-memory fallback.
+    page.route("**/*", lambda route: route.fulfill(body="<!doctype html>", content_type="text/html"))
+    page.goto("http://localhost/mirror")
+    for style in ("mirror-page.css", "alas-native.css", "mirror-order.css", "mirror-linked.css"):
+        page.add_style_tag(path=str(static / "css" / style))
+    page.evaluate("""html => {
+      const app = new DOMParser().parseFromString(html, 'text/html').querySelector('.app');
+      document.body.append(app);
+      app.classList.add('is-grid', 'is-linked');
+      document.getElementById('mirror-grid').hidden = document.getElementById('alas-inline').hidden = false;
+      window.ScrcpyGateI18n = {t:String};
+      window.ScrcpyGateApi = {request:async (path, {query}) => ({
+        task:'Main', tasks:[{id:'Main',label:'Main'}], can_edit:true,
+        fields:[{name:'Main_Test',type:'text',value:query.config}]
+      })};
+    }""", (static / "pages/mirror.html").read_text(encoding="utf-8"))
+    for script in ("mirror-order.js", "mirror-instances.js", "alas-native.js", "mirror-linked-layout.js"):
+        page.add_script_tag(path=str(static / "shared" / script))
+    page.evaluate("""() => {
+      ScrcpyGateLinkedLayout.create({app:document.querySelector('.app'),
+        workspace:document.getElementById('workspace'), handle:document.getElementById('linked-resize')});
+      let user;
+      const instances = ScrcpyGateMirrorInstances.create({tr:String, username:() => user,
+        open:ScrcpyGateAlas.openInline, removed:ScrcpyGateAlas.closeInline});
+      window.showAccount = (name, device) => {
+        user = name;
+        instances.sync(device);
+        instances.assigned(device, ['A', 'B']);
+      };
+      showAccount('one', 'd1');
+    }""")
+
+    # Real pointer capture, including when the finger moves beyond the grip.
+    cdp = page.context.new_cdp_session(page)
+
+    def drag(handle, dx=0, dy=0):
+        handle.tap(trial=True)  # Wait for a stable, unobstructed target before using viewport coordinates.
+        box = handle.bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": x + dx, "y": y + dy}]})
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+
+    grips = page.locator("#mg-alas-list .mirror-order-handle")
+    names = page.locator("#mg-alas-list .mg-alas-name")
+    drag(grips.first, dy=grips.last.bounding_box()["y"] - grips.first.bounding_box()["y"])
+    assert names.all_text_contents() == ["B", "A"], "grip drag did not reorder the sidebar"
+    for account, device, expected in [
+        ("two", "d1", ["A", "B"]), ("one", "d2", ["A", "B"]), ("one", "d1", ["B", "A"]),
+    ]:
+        page.evaluate("args => showAccount(...args)", [account, device])
+        assert names.all_text_contents() == expected, (account, device)
+
+    page.locator("#mg-alas-list .mg-alas-item").first.click()
+    field = page.locator("#alas-inline-native input")
+    assert field.input_value() == "B" and not page.locator("#alas-inline iframe").count()
+    field.fill("unsaved")
+    divider = page.locator("#linked-resize")
+    pane = page.locator("#mirror-pane")
+    width = pane.bounding_box()["width"]
+    drag(divider, dx=80)
+    assert pane.bounding_box()["width"] > width, "split drag did not resize the viewer"
+    divider.dblclick()
+    assert pane.bounding_box()["width"] == width, "double click did not restore automatic sizing"
+
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.locator('#linked-resize[aria-orientation="horizontal"]').wait_for()
+    viewer, editor = pane.bounding_box(), page.locator("#alas-inline").bounding_box()
+    assert viewer["y"] + viewer["height"] <= editor["y"] and editor["x"] + editor["width"] <= 390
+    drag(divider, dy=60)
+    assert pane.bounding_box()["height"] > viewer["height"], "stacked divider ignored vertical touch"
+    assert field.input_value() == "unsaved", "resizing discarded the pending edit"
+    page.close()
+
+
 def main():
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=shutil.which("chromium"))
         check_grid_layout(browser)
+        check_linked_workbench(browser)
         page = browser.new_page()
         page.route("http://localhost/**", lambda route: route.fulfill(body="<html></html>", content_type="text/html"))
         page.goto("http://localhost/mirror")

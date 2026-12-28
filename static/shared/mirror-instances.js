@@ -10,6 +10,7 @@
     const list = document.getElementById('mg-alas-list');
     const count = document.getElementById('mg-alas-count');
     const summary = document.getElementById('mg-alas-summary');
+    const linked = document.getElementById('view-linked');
     let active = false, timer = null, pending = null, generation = 0, lastAttempt = 0;
     // null: hidden; empty string: admin overview; otherwise a single public device ID.
     let scope = null, selected = '', names = new Set();
@@ -28,6 +29,7 @@
 
     function clear() {
       names.clear();
+      linked.hidden = true;
       list.replaceChildren();
       order.sync();
       count.textContent = '';
@@ -93,6 +95,7 @@
     function render(data) {
       const items = (data.config_statuses || []).filter(item => item && item.config);
       names = new Set(items.map(item => item.config));
+      linked.hidden = !names.size;
       const rows = order.sort(items, item => item.config).map((item, index) => {
         if (!list.children[index]) list.append(document.createElement('div'));
         return card(item, list.children[index]);
@@ -159,7 +162,11 @@
         timer = setInterval(refresh, 30000);
       }
     }
-    return {sync, refresh, assigned, select, allowed};
+    function link() {
+      const name = selected || list.firstElementChild?.dataset.orderId;
+      if (name && allowed(name, scope)) open(name, scope, true);
+    }
+    return {sync, refresh, assigned, select, allowed, link};
   }
   global.ScrcpyGateMirrorInstances = {create};
 })(window);

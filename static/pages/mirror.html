@@ -132,6 +132,7 @@
         <section class="mg-alas" id="mg-alas" aria-labelledby="mg-alas-title" hidden>
           <div class="device-head">
             <div class="device-title"><b id="mg-alas-title">ALAS 实例</b><span id="mg-alas-count"></span></div>
+            <button type="button" id="view-linked" aria-controls="mirror-pane alas-inline" aria-pressed="false" hidden>联动模式</button>
           </div>
           <div class="mg-alas-list" id="mg-alas-list" role="list" aria-label="ALAS 运行状态" data-i18n-skip></div>
           <span id="mg-alas-summary" role="status" hidden></span>
@@ -171,6 +172,7 @@
     <div id="sidebar-resize" role="separator" aria-controls="sidebar" aria-orientation="vertical" tabindex="0" aria-label="调整侧栏宽度" title="拖动调整侧栏宽度，双击恢复默认"></div>
     <div class="mobile-scrim" id="mobile-scrim" aria-hidden="true"></div>
     <div class="workspace overflow-y-auto" id="workspace" data-scroll-region="primary">
+      <div id="mirror-pane">
       <div class="control-loss-notice" id="control-loss-notice" hidden>
         <span id="control-loss-text" role="status" aria-live="polite" aria-atomic="true"></span>
         <button id="control-loss-dismiss" type="button" aria-label="关闭提示" title="关闭提示"><i data-lucide="x" aria-hidden="true"></i></button>
@@ -292,6 +294,8 @@
           </div>
       </div>
       <button class="fullscreen-dock-toggle" id="fullscreen-dock-toggle" type="button" aria-label="收起菜单" title="收起菜单" aria-controls="ctrl-dock" aria-expanded="true" aria-hidden="true" tabindex="-1"><i data-lucide="chevron-down"></i></button>
+      </div>
+      <div id="linked-resize" role="separator" aria-controls="mirror-pane alas-inline" aria-orientation="vertical" tabindex="0" aria-label="调整投屏区域" title="拖动调整投屏区域，双击恢复自动布局"></div>
       <section id="alas-inline" aria-labelledby="alas-inline-title" hidden>
         <h2 id="alas-inline-title" data-i18n-skip></h2>
         <div class="alas-native" id="alas-inline-native"></div>
