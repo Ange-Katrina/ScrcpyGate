@@ -48,11 +48,15 @@ The Auto preset shares one encoder per device. `SG_AUTO_UPLINK_MBPS` defaults to
 
 Set deployment and automated runtime values with environment variables in `.env`. Use the admin editor for interactive runtime tuning, which is stored in SQLite. Existing runtime YAML remains readable for compatibility by mounting it read-only and setting `SCRCPYGATE_CONFIG_FILE` to its container path. The limit is 64 KiB. Supported groups are `encoder`, `adb`, `transport`, `logs`, `sessions` and `login`. See the [runtime catalog](../../server/internal/config/runtime.json) for keys. Runtime YAML is being phased out and is not recommended for new deployments. Keep secrets and deployment ports outside runtime settings.
 
+Before upgrading, remove `ADB_ROTATION_RESTART_FALLBACK` and `ADB_ROTATION_POLL_INTERVAL` from `adb` and `VIEWER_WATCH_RETENTION_DAYS` from `logs` in the old YAML file. These obsolete keys prevent startup. The database migration removes the corresponding stored settings automatically.
+
 Set the `admin` password on the login page before publishing the gateway. For unattended deployments, an explicitly supplied `INITIAL_ADMIN_PASSWORD_FILE` still works on an empty database. The gateway never writes a plaintext password file.
 
 The ALAS and OnePush encryption key lives in `.alas-token-encryption-key` in the data volume by default. Use `ALAS_TOKEN_ENCRYPTION_KEY_FILE` for an external key file. [Back up](guide.md#backups-and-recovery) before rotating keys.
 
 ## Automatic stream cleanup
+
+Common controls cover idle control release, stopping playback after leaving the page and advance warnings. The last-viewer shortcut opens the disconnect grace period.
 
 Open **Admin → Quality & transport → Auto-stop**. Settings are stored in SQLite. No Compose changes are needed.
 
@@ -64,7 +68,7 @@ When all viewers have left or disconnected and no reservations remain, the encod
 
 ## ALAS instance guard
 
-The gateway enables recovery when it observes an instance running. The proxied native WebUI reports scheduler changes directly. For a task started outside the gateway, refresh the directory to detect it. The background check polls enabled instances every 30 seconds. Stopping a task in the gateway clears its active guard. An explicit opt-out in the config directory survives restarts. Dashboard polling reuses each instance's latest status for up to 30 seconds and shows when it was checked. Opening the dashboard and choosing Refresh checks ALAS live.
+The gateway enables recovery when it observes an instance running. The proxied native WebUI reports scheduler changes directly. For a task started outside the gateway, refresh the directory to detect it. The background check polls enabled instances every 30 seconds. Stopping a task in the gateway clears its active guard. An explicit opt-out in the config directory survives restarts. Opening the dashboard or mirror grid and manually refreshing either view queries ALAS live. Automatic updates show the last check time and reuse existing results. A result older than 90 seconds appears as unknown.
 
 Recovery requires a confirmed failure and valid run permissions. Idle, authentication errors, disconnections and unknown status never trigger recovery. After the first attempt the next two attempts must wait at least 30 seconds and 2 minutes respectively. After three attempts the administrator must re-enable recovery. Failed requests are audited and an administrator is notified.
 

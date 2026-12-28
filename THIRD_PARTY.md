@@ -92,13 +92,13 @@ upstream checkout, Android SDK and JDK, run
 `python tools/build_auto_server.py <scrcpy-repo> <sdk-platform-dir> <build-tools-dir>`.
 The upstream checkout must contain the pinned v5.1 commit.
 
-## Go preview
+## Go gateway
 
-The optional Go service uses chi for routing, coder/websocket for browser streams,
-maxminddb-golang for local IP metadata, go.yaml.in/yaml for configuration,
+The Go gateway uses chi for routing, coder/websocket for browser streams,
+go.yaml.in/yaml for configuration,
 golang.org/x/crypto and x/net for credentials and HTML parsing, and modernc.org/sqlite
 for local storage. See [server/go.mod](server/go.mod) and [server/go.sum](server/go.sum)
-for the complete module versions and checksums. The preview image and Windows archive
+for the complete module versions and checksums. The gateway image and Windows archive
 include the corresponding Go and module notices under `licenses/`. The Python delivery
 worker retains OnePush 1.10.0. The Go gateway connects to the built-in ALAS PyWebIO WebSocket. The optional companion image bundles [AzurLaneAutoScript](https://github.com/LmeSzinc/AzurLaneAutoScript/tree/c2905a574e1be21d385e7d92aed2fc98d7dbb3b2) (GPL-3.0) with [NEANC’s Pixi Docker environment](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker). The [image recipe](Dockerfile.alas) preserves leading zeros in WebUI passwords and disables built-in updates by default. Its [entrypoint](docker/alas.sh) initializes profiles on a persistent volume.
 
