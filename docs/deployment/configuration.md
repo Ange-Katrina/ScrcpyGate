@@ -60,7 +60,7 @@ Common controls cover idle control release, stopping playback after leaving the 
 
 Open **Admin → Quality & transport → Auto-stop**. Settings are stored in SQLite. No Compose changes are needed.
 
-New installations release control after 5 minutes without a successful device command. Viewing continues. With focus mode turned off, the workbench stops watching after 30 minutes without interaction or 5 minutes in a hidden tab, whichever occurs first. Focus loss is optional. Switching tabs does not restart a running focus timer. Grid view can opt out of inactivity only.
+New installations release control after 5 minutes without a successful device command. Viewing continues. With focus mode turned off, the workbench stops watching after 30 minutes without interaction or 5 minutes in a hidden tab, whichever occurs first. Focus loss is optional. Switching tabs does not restart a running focus timer. Only the inactivity timeout can be disabled separately for [Console](multiview.md) previews.
 
 The 60-second warning is included in the timeout. Clicks, drags, scrolling and keyboard input count as activity. Heartbeats, pointer movement without dragging, automatic reconnects and incoming frames do not. Keep watching resets inactivity only. Restart stopped views manually. The server checks deadlines using the latest browser reports. Frozen tabs may miss warnings.
 
@@ -68,7 +68,7 @@ When all viewers have left or disconnected and no reservations remain, the encod
 
 ## ALAS instance guard
 
-The gateway enables recovery when it observes an instance running. The proxied native WebUI reports scheduler changes directly. For a task started outside the gateway, refresh the directory to detect it. The background check polls enabled instances every 30 seconds. Stopping a task in the gateway clears its active guard. An explicit opt-out in the config directory survives restarts. The dashboard, mirror grid and ALAS management page query ALAS on first load and manual refresh. Automatic updates reuse cached results. Refresh the directory to see new configurations. Saving menu visibility does not contact ALAS. A result older than 90 seconds appears as unknown.
+The gateway enables recovery when it observes an instance running. The proxied native WebUI reports scheduler changes directly. For a task started outside the gateway, refresh the directory to detect it. The background check polls enabled instances every 30 seconds. Stopping a task in the gateway clears its active guard. An explicit opt-out in the config directory survives restarts. The dashboard, Console and ALAS management page query ALAS on first load and manual refresh. Automatic updates reuse cached results. Refresh the directory to see new configurations. Saving menu visibility does not contact ALAS. A result older than 90 seconds appears as unknown.
 
 Recovery requires a confirmed failure and valid run permissions. Idle, authentication errors, disconnections and unknown status never trigger recovery. After the first attempt the next two attempts must wait at least 30 seconds and 2 minutes respectively. After three attempts the administrator must re-enable recovery. Failed requests are audited and an administrator is notified.
 

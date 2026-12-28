@@ -44,3 +44,18 @@
   .alas-native-row :is(input:not([type=checkbox]),textarea,select) { width:100%; }
   .alas-native-row { align-items:flex-end; }
 }
+
+/* A split workbench can be narrow even on a wide screen. */
+#alas-inline-native {
+  min-width:0;
+  grid-template-columns:minmax(0,1fr);
+  overflow:auto;
+  container-type:inline-size;
+}
+#alas-inline-native .alas-native-bar select { min-width:0; max-width:100%; }
+#alas-inline-native .alas-native-bar span { overflow-wrap:anywhere; }
+@container (max-width:480px) {
+  #alas-inline-native .alas-native-row label { flex-direction:column; align-items:flex-start; gap:6px; }
+  #alas-inline-native .alas-native-row :is(input:not([type=checkbox]),textarea,select) { width:100%; }
+  #alas-inline-native .alas-native-row { align-items:flex-end; }
+}
