@@ -62,6 +62,8 @@ Replace the example pairing and connection ports with the two ports shown on the
 
 ### Workbench controls
 
+Select a device in the sidebar for a single stream. Administrators can also use **Console** to preview and control several devices. See [Console and linked view](multiview.md) for layout, synchronized input and phone controls.
+
 | Action | How it works |
 | --- | --- |
 | Navigate | Right-click for Back or wake, middle-click for Home. Use the toolbar on touch screens. |
@@ -91,7 +93,7 @@ The full stack already connects to ALAS. The standalone gateway starts with ALAS
 
 ### Profile settings and native WebUI
 
-Choose an assigned profile in the workbench. Stop the task before editing a field. The gateway reads it back in a fresh session. After a conflict or a disconnect, refresh before retrying. Instance-wide settings require an administrator.
+Select an authorized instance in the sidebar to edit its profile in the workbench. To keep the stream visible, turn on [Linked view](multiview.md#use-alas-alongside-the-streams) first. Stop the task before editing a permitted field. The gateway reads it back in a fresh session. After a conflict or a disconnect, refresh before retrying. Instance-wide settings require an administrator.
 
 Administrators can open **ALAS management → Native WebUI** to access every instance and its logs. This page carries full ALAS privileges. The gateway serves it in an isolated browser context and revokes access on logout. Use local WebUI assets (`CDN: false`). The gateway has no separate live log feed.
 

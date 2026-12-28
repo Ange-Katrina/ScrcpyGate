@@ -58,14 +58,14 @@ docker compose -f compose.full.yaml up -d --wait
 
 ## 界面预览
 
-| 宫格投屏 | 设备管理 |
+| 多设备预览 | 设备管理 |
 | :---: | :---: |
 | ![宫格中同时查看四路测试视频](docs/assets/screenshots/zh-CN-grid.webp) | ![查看设备连接状态和当前投屏参数](docs/assets/screenshots/zh-CN-devices.webp) |
 | **画质与传输** | **投屏管理** |
 | ![调整分辨率、帧率上限和目标码率](docs/assets/screenshots/zh-CN-quality.webp) | ![按角色配置工具栏和顶部状态栏](docs/assets/screenshots/zh-CN-mirror-admin.webp) |
 
 - **一起看，轮流操作。** 在「用户与权限」中按设备分配观看和控制权限，设置账号有效期。其他人可以在操作期间继续观看。
-- **从多台设备中找到需要关注的一台。** 在宫格中查看实时画面和连接状态，打开单画面即可申请控制。
+- **同时操作多台设备。** 管理员可在「总控台」逐窗操作，也可在已获取控制权的设备之间同步操作。
 - **按网络和用途选择画质。** 调整画质预设和全屏偏好。静止画面下实际帧率可能远低于设定上限。
 - **管理自动化任务。** 工作台可查看已授权 [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) 实例的状态、启停任务和修改配置。管理员可在原生 WebUI 查看日志。
 
@@ -104,7 +104,7 @@ flowchart LR
 | 我想…… | 查看 |
 | --- | --- |
 | 安装和连接设备 | [部署与使用指南](docs/deployment/guide.zh.md) · [Docker Compose](docs/deployment/guide.zh.md#docker-compose) · [独立 Docker 部署](docs/deployment/docker-run.zh.md) |
-| 了解投屏操作 | [键盘、鼠标和画面方向](docs/deployment/guide.zh.md#工作台操作) · [界面布局](docs/contributing/ui-layout.zh.md) |
+| 了解投屏操作 | [总控台与联动模式](docs/deployment/multiview.zh.md) · [键盘、鼠标和画面方向](docs/deployment/guide.zh.md#工作台操作) · [界面布局](docs/contributing/ui-layout.zh.md) |
 | 配置服务 | [可选配置](docs/deployment/configuration.zh.md) · [反向代理](docs/deployment/guide.zh.md#安全与反向代理) |
 | 维护已有实例 | [备份与恢复](docs/deployment/guide.zh.md#备份与恢复) · [版本更新](docs/deployment/guide.zh.md#更新版本) · [常见问题](docs/deployment/guide.zh.md#常见问题) |
 | 参与开发 | [本地运行](docs/deployment/guide.zh.md#本地开发) · [贡献指南](CONTRIBUTING.md) · [持续集成与发布](docs/deployment/ci-cd.zh.md) |

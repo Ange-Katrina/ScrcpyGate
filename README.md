@@ -58,14 +58,14 @@ Proxy HTTPS and WebSockets to `127.0.0.1:5000`. Set `PUBLIC_BASE_URL=https://gat
 
 ## Screenshots
 
-| Grid view | Device management |
+| Multi-device previews | Device management |
 | :---: | :---: |
 | ![Four test streams in the grid](docs/assets/screenshots/en-US-grid.webp) | ![Connection status and streaming parameters for a device](docs/assets/screenshots/en-US-devices.webp) |
 | **Quality and transport** | **Workbench layout** |
 | ![Resolution, frame rate and bitrate controls](docs/assets/screenshots/en-US-quality.webp) | ![Toolbar and status bar settings by role](docs/assets/screenshots/en-US-mirror-admin.webp) |
 
 - **Watch together and take turns.** Grant view and control permissions separately for each device and set account expiry dates. Other viewers stay connected while one person interacts.
-- **Find the device that needs attention.** Check live screens and connection status in the grid, then open a single view to take control.
+- **Operate several devices.** In **Console**, administrators can control each preview independently or synchronize input across devices they control.
 - **Match quality to your connection.** Pick a preset and a fullscreen preference. A still screen can stream well below the configured frame rate cap.
 - **Manage automation.** Check status, start or stop an assigned [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) instance and edit its settings. Administrators can open the native WebUI for logs and advanced controls.
 
@@ -124,7 +124,7 @@ bitrate on the next stream. Go raw streams and Go WebRTC keep keyframe requests 
 | Task | Guides |
 | --- | --- |
 | Deploy and connect | [Installation guide](docs/deployment/guide.md) · [Docker Compose](docs/deployment/guide.md#docker-compose) · [Standalone Docker](docs/deployment/docker-run.md) |
-| Use the workbench | [Keyboard, mouse and rotation](docs/deployment/guide.md#workbench-controls) · [UI layout](docs/contributing/ui-layout.md) |
+| Use the workbench | [Console and linked view](docs/deployment/multiview.md) · [Keyboard, mouse and rotation](docs/deployment/guide.md#workbench-controls) · [UI layout](docs/contributing/ui-layout.md) |
 | Configure access | [Optional settings](docs/deployment/configuration.md) · [Reverse proxy](docs/deployment/guide.md#security-model) |
 | Maintain a deployment | [Backups and recovery](docs/deployment/guide.md#backups-and-recovery) · [Updates](docs/deployment/guide.md#updates) · [Troubleshooting](docs/deployment/guide.md#troubleshooting) |
 | Contribute | [Local development](docs/deployment/guide.md#development) · [Contributing](CONTRIBUTING.md) · [CI and releases](docs/deployment/ci-cd.md) |
