@@ -48,7 +48,7 @@ function workbenchClient(notify = () => {}) {
   const ctx = {window, document, CustomEvent:class {
     constructor(type, options) { this.type = type; this.detail = options.detail; }
   }};
-  for (const name of ['api','session','v2-adapter']) {
+  for (const name of ['api','session','audit-mapping','dashboard-state','users-api','v2-adapter']) {
     vm.runInNewContext(fs.readFileSync(require.resolve('../static/shared/'+name+'.js'),'utf8'),ctx);
   }
   window.ScrcpyGateSession.current = () => ({roleKey:'admin'});
@@ -192,4 +192,134 @@ test('quality stop policies expose applicable timers and open the encoder cleanu
     '最后一名观看者离开后停止编码设置','离开页面后停止观看','焦点模式下，页面停止倒计时在失焦宽限期结束后开始。']) {
     assert.ok(i18n.includes("'"+copy+"':"), copy);
   }
+});
+
+// Use the real dispatcher so missing adapter dependencies fail with a non-empty catalog.
+test('users reuse the permission catalog and preserve grants between same-name devices', async () => {
+  const api = workbenchClient(), calls = [];
+  const users = [{username:'alice',role:'user',enabled:true}];
+  const devices = ['A','B'].map(id => ({id,public_id:'dev_'+id,name:'Twin',adb_state:'device'}));
+  const permissions = [{username:'alice',device_id:'A',public_device_id:'dev_A',can_view:true,can_control:false}];
+  api.request = async path => {
+    calls.push(path);
+    return {users,devices,permissions,assignments:[],configs:['Demo']};
+  };
+  const data = await api.configured('users.list');
+  assert.equal(data.devices.length, 2);
+  assert.equal(data.devices[0].online, true);
+  assert.deepEqual(Array.from(data.items[0].deviceIds), ['dev_A']);
+  assert.equal(data.items[0].devicePermissions[0].canControl, false);
+  assert.equal(data.configs[0].name, 'Demo');
+  assert.deepEqual(calls.sort(), ['/api/admin/alas/configs','/api/admin/alas/permissions','/api/admin/permissions']);
+});
+
+// The single batch write must not drop newer grants or add unassigned devices.
+test('permission save preserves concurrent grants without reading the remote catalog', async () => {
+  const api = workbenchClient(), writes = [], reads = [];
+  api.request = async (path, opts) => {
+    if (opts.method === 'PUT') { writes.push([path,opts.body]); return {ok:true}; }
+    reads.push(path);
+    return {assignments:[{username:'alice',config_name:'new',can_edit:true}],
+      permissions:[{username:'alice',device_id:'A',public_device_id:'dev_A',assigned:true,can_view:true},
+        {username:'alice',device_id:'B',public_device_id:'dev_B',assigned:false,can_view:false}]};
+  };
+  const update = body => api.configured('users.permissions',{method:'PUT',params:{id:'alice'},body});
+  await update({});
+  assert.equal(writes.length, 0);
+  await update({devicePermissions:[],deviceIdsBaseline:[],configIds:[],configIdsBaseline:[]});
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0][0], '/api/admin/users/alice/permissions');
+  assert.deepEqual(Array.from(writes[0][1].device_permissions,p=>p.device_id), ['dev_A']);
+  assert.equal(writes[0][1].alas_assignments[0].can_edit, true);
+  assert.deepEqual(reads.sort(), ['/api/admin/alas/permissions','/api/admin/permissions']);
+});
+
+// The page refreshes after all writes, including related grant and notification changes.
+test('account mutations return push results without an intermediate users refresh', async () => {
+  const api = workbenchClient(), calls = [];
+  api.request = async path => {
+    calls.push(path);
+    return {ok:true,push_setup:{status:'saved'},push_cleanup:{status:'removed'}};
+  };
+  const opts = {params:{id:'guest'},body:{username:'guest'}};
+  await api.configured('users.create',opts);
+  assert.equal((await api.configured('users.update',opts)).push_setup.status, 'saved');
+  assert.equal((await api.configured('users.delete',opts)).push_cleanup.status, 'removed');
+  assert.deepEqual(calls, ['/api/admin/users','/api/admin/users','/api/admin/users/guest']);
+});
+
+// Opening either account dialog should never enumerate ALAS emulator addresses.
+test('user pairing waits for a selection and respects later manual edits', async () => {
+  const src = fs.readFileSync(require.resolve('../static/shared/users-page.js'),'utf8');
+  for (const name of ['resetAddPermissions','openEditModal']) {
+    const start = src.indexOf('function '+name+'(');
+    assert.ok(start >= 0, name);
+    assert.doesNotMatch(src.slice(start,src.indexOf('\n      }',start)), /loadAlasMatches/);
+  }
+  const config = {value:'Demo'}, device = {value:'',options:[{value:'auto'}]};
+  let finish, reads = 0;
+  const ctx = {ALAS_POOL:[{}], DEVICE_POOL:[{}], document:{getElementById:id=>id.endsWith('config')?config:device},
+    syncAlasSummary(){}, showToast(){}, matchedDeviceForConfig:()=> 'auto',
+    loadAlasMatches(){ reads++; return new Promise(resolve=>{finish=resolve;}); }};
+  vm.runInNewContext(src.slice(src.indexOf('var pairing ='),src.indexOf('/* ---------- 新增用户')),ctx);
+  const pending = ctx.autoPairAlas('edit','config');
+  assert.equal(reads,1);
+  device.value = 'manual';
+  await ctx.autoPairAlas('edit','device');
+  finish();
+  await pending;
+  assert.equal(device.value,'manual');
+  assert.equal(reads,1);
+  ctx.pairing.edit = null;
+  device.value = '';
+  const next = ctx.autoPairAlas('edit','config');
+  finish();
+  await next;
+  assert.equal(device.value,'auto');
+});
+
+// The adapter and its page scripts must share the same status and audit vocabulary.
+test('dashboard pages use only the shared labels and state model', async () => {
+  for (const [page,assets] of Object.entries(scripts)) {
+    const adapter = assets.findIndex(s => s.includes('v2-adapter.js'));
+    if (adapter < 0) continue;
+    assert.ok(!assets.some(s=>s.includes('admin-dashboard.js')),page);
+    for (const name of ['audit-mapping.js','dashboard-state.js']) {
+      const index = assets.findIndex(s => s.includes(name));
+      assert.ok(index >= 0 && index < adapter && !assets[index].includes('defer'),page);
+    }
+  }
+  const api = workbenchClient();
+  api.request = async () => ({
+    users:[{username:'a',enabled:false}],
+    devices:[{id:'one',public_id:'dev_1'},{id:'two',public_id:'dev_2'}],
+    alas:{configs:['Demo','Other'],bindings:[{config_name:'Demo',device_id:'dev_1',username:'a'},
+      {config_name:'Other',device_id:'dev_2'}],
+      config_statuses:[{config:'Demo',status:'running'},{config:'Other',status:'disconnected'}]}
+  });
+  const dashboard = await api.configured('dashboard.overview');
+  assert.deepEqual(Array.from(dashboard.items,d=>d.alasStatusCode),['disabled','unreachable']);
+});
+
+// ZIP downloads use the same authenticated POST and error path as other admin operations.
+test('log archives download as bytes with CSRF and retain structured errors', async () => {
+  const window = {ScrcpyGateConfig:{endpoints},location:{origin:'https://gateway.test'}};
+  const document = {addEventListener(){},querySelector:()=>({content:'example'})};
+  vm.runInNewContext(fs.readFileSync(require.resolve('../static/shared/api.js'),'utf8'),
+    {window,document,URL,Headers,Blob,FormData});
+  const bytes = Uint8Array.of(80,75,3,4,255,0);
+  const download = () => window.ScrcpyGateApi.configured('logs.export.full',
+    {query:{runtime_only:true},body:{},accept:'application/zip'});
+  window.fetch = async (url,opts) => {
+    assert.equal(url,'https://gateway.test/api/admin/logs/export-full?runtime_only=true');
+    assert.equal(opts.method,'POST');
+    assert.equal(opts.headers.get('X-CSRF-Token'),'example');
+    assert.equal(opts.headers.get('Accept'),'application/zip');
+    return new Response(bytes,{headers:{'Content-Type':'application/zip'}});
+  };
+  assert.deepEqual(new Uint8Array(await (await download()).arrayBuffer()),bytes);
+  window.fetch = async () => Response.json({detail:'export_too_large'},{status:413});
+  await assert.rejects(download, e=>e.detail.status===413 && e.detail.payload.detail==='export_too_large');
+  window.fetch = async () => new Response('<html>oops</html>',{headers:{'Content-Type':'text/html'}});
+  await assert.rejects(download, {code:'EDGE_CHALLENGE'});
 });
