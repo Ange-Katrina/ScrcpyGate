@@ -667,16 +667,25 @@
 
       function syncFocusRows() {
         var enabled = !!current.viewer_focus_enabled;
-        $('focus-policy-details').open = !enabled;
-        ['idle-policy-details', 'blur-policy-details', 'session-policy-details'].forEach(function (id) {
-          $(id).open = !enabled;
-        });
-        focusFields.slice(1).forEach(function (key) {
+        $('stop-policy-advanced').open = !enabled;
+        ['viewer_focus_grace_seconds','viewer_focus_reset_seconds'].forEach(function (key) {
           $('row-'+key).hidden = !enabled;
         });
+        $('row-viewer_focus_timeout_seconds').hidden = !enabled;
+        $('desc-viewer_focus_timeout_seconds').textContent = enabled
+          ? tr('焦点模式下，页面停止倒计时在失焦宽限期结束后开始。')
+          : tr('焦点模式关闭时，此计时不可用。');
         ['viewer_idle_minutes','viewer_grid_idle_enabled','viewer-hidden-stop','viewer-blur-stop',
           'session-limit','viewer_control_renew_enabled'].forEach(function (key) {
           $('row-'+key).hidden = enabled;
+        });
+      }
+
+      // Move the common policy fields into the primary panel without duplicating their inputs.
+      function arrangeStopPolicy() {
+        var main = $('stop-policy-main'), link = main.querySelector('[data-open-transport-settings]');
+        ['row-control_idle_minutes','row-viewer_focus_timeout_seconds','row-viewer_warning_seconds'].forEach(function (id) {
+          main.insertBefore($(id), link);
         });
       }
 
@@ -1369,8 +1378,10 @@
           showSegment(all[next].getAttribute('data-seg'), true);
         });
       });
-      $('open-rtc-settings').addEventListener('click', function () {
-        if (window.ScrcpyGateRuntimeSettings.openTransport()) showSegment('runtime', true);
+      document.querySelectorAll('[data-open-transport-settings]').forEach(function (button) {
+        button.addEventListener('click', function () {
+        if (window.ScrcpyGateRuntimeSettings.openTransport(button.dataset.openTransportSettings)) showSegment('runtime', true);
+        });
       });
       window.addEventListener('hashchange', function () { showSegment((location.hash || '').replace('#', ''), false); });
       showSegment((location.hash || '').replace('#', '') || 'quality', false);
@@ -1402,6 +1413,7 @@
 
       /* ---------- 初始化 ---------- */
       bindPresetToggles();
+      arrangeStopPolicy();
       wireForm();
       renderCustomPresets();
       loadQuality(false).catch(function () {});

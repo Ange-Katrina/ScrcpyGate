@@ -113,11 +113,8 @@ func (c *Config) Fields(area string, device bool) []Field {
 			f.Rule = []any{0.25, max(0.25, min(30.0, base.Float("SCRCPY_STREAM_HEALTH_TIMEOUT", 5)))}
 		}
 		f.Source = "default"
-		if _, ok := c.file[f.Name]; ok {
-			f.Source = c.sources[f.Name]
-			if f.Source == "" {
-				f.Source = "yaml"
-			}
+		if source, ok := c.sources[f.Name]; ok {
+			f.Source = source
 		}
 		if environment(f.Name) != "" {
 			f.Source = "env"
