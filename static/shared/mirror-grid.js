@@ -377,6 +377,22 @@
       return best;
     }
 
+    function columnLimit(count, width, gap) {
+      return Math.min(count, Math.max(1, Math.floor((width + gap) / (MIN_TILE_WIDTH + gap))));
+    }
+
+    // Size the default split from the same fit as the grid, not the last painted
+    // column count. A manual divider position always takes precedence.
+    function linkedWidth(width, height) {
+      var list = tileList();
+      if (!host || !list.length) return width * 0.32;
+      var limit = width * (list.length === 1 ? 0.43 : list.length === 2 ? 0.31 : 0.48);
+      var gap = parseFloat(global.getComputedStyle(host).columnGap) || 0;
+      var fit = fitGrid(list, limit, height, gap, columnLimit(list.length, limit, gap));
+      if (!fit) return limit;
+      return Math.ceil(fit.widths.reduce(function (sum, w) { return sum + w; }, gap * (fit.widths.length - 1)));
+    }
+
     function syncTileWidths() {
       if (!host || !host.clientWidth) return;
       var width = host.clientWidth;
@@ -387,8 +403,7 @@
       if (host.classList.contains('is-auto') && list.length) {
         var style = global.getComputedStyle(host);
         var gap = parseFloat(style.columnGap) || 0;
-        var maxColumns = Math.min(list.length, Math.max(1, Math.floor((width + gap) / (MIN_TILE_WIDTH + gap))));
-        if (host.closest('.is-linked')) maxColumns = 1;
+        var maxColumns = columnLimit(list.length, width, gap);
         if (style.overflowY !== 'visible') {
           fit = fitGrid(list, width, host.clientHeight, gap, maxColumns);
         }
@@ -1014,6 +1029,7 @@
       setThumbnailFps: setThumbnailFps,
       setOrientation: setOrientation,
       syncTileWidths: syncTileWidths,
+      linkedWidth: linkedWidth,
       tileWidth: tileWidthInfo,
       destroy: destroy,
       liveCount: liveCount,

@@ -1,24 +1,10 @@
 (function () {
   'use strict';
 
-  function create({ app, workspace, handle, changed }) {
+  function create({ app, workspace, handle, changed, gridWidth }) {
     let axis, min, max, size, drag = null, manual = {};
     const active = () => app.matches('.is-linked:not(.is-fullscreen)');
     const clamp = value => Math.min(max, Math.max(min, Math.round(value)));
-
-    function autoWidth(width, height, grid) {
-      if (!grid) return width * 0.46;
-      const tiles = workspace.querySelectorAll('#mg-grid .mg-tile');
-      if (!tiles.length) return width * 0.32;
-      // A single column of streams needs sum(width / aspect) plus controls and gaps.
-      let ratio = 0;
-      for (const tile of tiles) {
-        const aspect = Number(getComputedStyle(tile).getPropertyValue('--mg-stage-aspect'));
-        ratio += 1 / (Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9);
-      }
-      const available = height - 78 * tiles.length - 10 * (tiles.length - 1);
-      return Math.min(width * (tiles.length === 1 ? 0.43 : 0.31), available / ratio);
-    }
 
     function paint(value, flipped = false) {
       const next = clamp(value);
@@ -57,7 +43,9 @@
       if (low !== min) handle.setAttribute('aria-valuemin', min = low);
       if (high !== max) handle.setAttribute('aria-valuemax', max = high);
       const desired = drag ? size : manual[axis];
-      paint(desired ?? (stacked ? (h - 20) / 2 : autoWidth(w, h, grid)), flipped);
+      if (desired != null) return paint(desired, flipped);
+      if (stacked) return paint((h - 20) / 2, flipped);
+      paint(grid ? gridWidth?.(w, h) ?? w * 0.32 : w * 0.46, flipped);
     }
 
     function reset() { release(); manual = {}; refresh(); }

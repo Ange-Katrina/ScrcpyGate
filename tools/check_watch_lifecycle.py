@@ -101,6 +101,30 @@ def check_grid_layout(browser):
         });
       }
     }""", grid)
+    # Resize the linked pane without changing the viewport or replacing its players.
+    page.set_viewport_size({"width": 1800, "height": 960})
+    page.add_style_tag(path=str(static / "css/mirror-linked.css"))
+    page.evaluate("""async grid => {
+      const host = document.querySelector('.mg-grid');
+      document.querySelector('.app').classList.add('is-linked');
+      host.style.flex = '0 0 800px';
+      grid.render(['a','b','c','d'].map(id => ({id,online:true})));
+      const players = [...host.querySelectorAll('video')];
+      for (const v of players) {
+        Object.defineProperties(v, {videoWidth:{value:1280}, videoHeight:{value:720}});
+        v.dispatchEvent(new Event('loadedmetadata'));
+      }
+      for (const [width, columns] of [[260,1],[grid.linkedWidth(1600,800),2],[900,2],[260,1]]) {
+        host.style.width = width + 'px';
+        for (let n=0;n<3;n++) await new Promise(requestAnimationFrame);
+        const rects = [...host.children].map(t => t.getBoundingClientRect());
+        if (new Set(rects.map(r=>r.left)).size !== columns || new Set(rects.map(r=>r.top)).size !== 4/columns)
+          throw Error(`linked pane ${width}: expected ${columns} columns`);
+        if (host.scrollWidth > host.clientWidth+1 || host.scrollHeight > host.clientHeight+1 ||
+            !players.every((v,i) => v === host.children[i].querySelector('video')))
+          throw Error('linked reflow overflowed or recreated a player');
+      }
+    }""", grid)
     page.close()
 
 

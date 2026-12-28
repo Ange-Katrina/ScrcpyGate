@@ -429,6 +429,7 @@ document.addEventListener('DOMContentLoaded',function(){
       var linkedMode=false, linkedDevices=new Set();
       var linkedLayout=window.ScrcpyGateLinkedLayout.create({
         app:app,workspace:workspace,handle:document.getElementById('linked-resize'),
+        gridWidth:function(w,h){ return gridView&&gridView.linkedWidth(w,h); },
         changed:function(){ scheduleAdaptiveFrameRefresh(); scheduleDockDensity(); }
       });
       var VIEW_MODE_KEY='scrcpygate-view-mode';

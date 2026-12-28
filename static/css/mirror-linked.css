@@ -36,7 +36,7 @@
 .is-linked #alas-inline { min-width:0; }
 .is-linked #mirror-grid { overflow-y:auto; flex:1 1 0; scrollbar-width:thin; }
 .is-linked #mirror-grid .mg-grid.is-auto:not(:empty) { flex:1 1 0; min-height:0; overflow-y:auto; align-content:safe center; }
-.is-linked #mirror-grid .mg-grid:not(.is-auto) { display:grid; grid-template-columns:min(100%,var(--mg-tile-min,300px)); justify-content:center; }
+.is-linked #mirror-grid .mg-grid:not(.is-auto) { justify-content:center; }
 .is-linked #mg-empty { margin:auto; text-align:center; line-height:1.6; padding:20px; }
 .is-linked:not(.is-fullscreen) #linked-resize {
   display:grid; place-items:center; user-select:none; touch-action:none; cursor:col-resize; position:relative;
