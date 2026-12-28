@@ -84,6 +84,10 @@
       "path": "/api/devices/:deviceId/control/release",
       "method": "POST"
     },
+    "logs.export.full": {
+      "path": "/api/admin/logs/export-full",
+      "method": "POST"
+    },
     "access.records": {
       "path": "/api/admin/access/records",
       "method": "GET"
@@ -138,7 +142,6 @@
       "<script src=\"/static/shared/raw-v2.js\"></script>",
       "<script src=\"/static/shared/rtc-viewer.js\"></script>",
       "<script src=\"/static/shared/video-transition.js\"></script>",
-      "<script defer src=\"/static/shared/admin-dashboard.js\"></script>",
       "<script src=\"/static/shared/audit-mapping.js\"></script>",
       "<script src=\"/static/shared/dashboard-state.js\"></script>",
       "<script src=\"/static/shared/viewer-policy.js\"></script>",
@@ -166,7 +169,6 @@
       "<link rel=\"stylesheet\" href=\"/static/css/admin-dashboard.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/admin-page.css\">",
       "<script defer src=\"/static/shared/admin-shell.js\"></script>",
-      "<script defer src=\"/static/shared/admin-dashboard.js\"></script>",
       "<script src=\"/static/shared/audit-mapping.js\"></script>",
       "<script src=\"/static/shared/dashboard-state.js\"></script>",
       "<script src=\"/static/shared/alas-api.js\"></script>",
@@ -186,7 +188,6 @@
       "<link rel=\"stylesheet\" href=\"/static/css/switch.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/segmented.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/devices-page.css\">",
-      "<script defer src=\"/static/shared/admin-dashboard.js\"></script>",
       "<script src=\"/static/shared/audit-mapping.js\"></script>",
       "<script src=\"/static/shared/dashboard-state.js\"></script>",
       "<script src=\"/static/shared/alas-api.js\"></script>",
@@ -208,7 +209,6 @@
       "<link rel=\"stylesheet\" href=\"/static/css/switch.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/segmented.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/users-page.css\">",
-      "<script defer src=\"/static/shared/admin-dashboard.js\"></script>",
       "<script src=\"/static/shared/audit-mapping.js\"></script>",
       "<script src=\"/static/shared/dashboard-state.js\"></script>",
       "<script src=\"/static/shared/alas-api.js\"></script>",
@@ -230,7 +230,6 @@
       "<link rel=\"stylesheet\" href=\"/static/css/switch.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/segmented.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/alas-page.css\">",
-      "<script defer src=\"/static/shared/admin-dashboard.js\"></script>",
       "<script src=\"/static/shared/audit-mapping.js\"></script>",
       "<script src=\"/static/shared/dashboard-state.js\"></script>",
       "<script src=\"/static/shared/alas-api.js\"></script>",
@@ -253,7 +252,6 @@
       "<link rel=\"stylesheet\" href=\"/static/css/switch.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/segmented.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/quality-page.css\">",
-      "<script defer src=\"/static/shared/admin-dashboard.js\"></script>",
       "<script src=\"/static/shared/audit-mapping.js\"></script>",
       "<script src=\"/static/shared/dashboard-state.js\"></script>",
       "<script src=\"/static/shared/v2-adapter.js\"></script>",
@@ -332,7 +330,6 @@
       "<link rel=\"stylesheet\" href=\"/static/css/switch.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/segmented.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/logs-page.css\">",
-      "<script defer src=\"/static/shared/admin-dashboard.js\"></script>",
       "<script src=\"/static/shared/audit-mapping.js\"></script>",
       "<script src=\"/static/shared/dashboard-state.js\"></script>",
       "<script src=\"/static/shared/v2-adapter.js\"></script>",
