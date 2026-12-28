@@ -50,7 +50,7 @@
 
   function $(id) { return document.getElementById(id); }
   function tr(s) { return window.ScrcpyGateI18n ? window.ScrcpyGateI18n.t(String(s == null ? '' : s)) : String(s == null ? '' : s); }
-  function esc(s) { return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+  const esc = window.ScrcpyGateUi.escapeHtml;
   function fmt(n) { return n == null || n === '' || isNaN(Number(n)) ? '—' : Number(n).toLocaleString('en-US'); }
   function icons() { if (window.lucide) window.lucide.createIcons(); }
   function toggle(el, on) { if (el) el.classList.toggle('is-hidden', !on); }
@@ -922,7 +922,7 @@
     syncRetentionSave();
   }
   function loadLogRetention() {
-    return api.configured('logs.retention', {timeout:20000}).then(renderLogRetention)
+    return api.configured('settings.get', {timeout:20000}).then(renderLogRetention)
       .catch(function (error) { $('log-retention-state').textContent = apiError(error); });
   }
   $('log-retention-save').onclick = function () {
@@ -936,7 +936,7 @@
     if (updates.logRetentionDays !== undefined) updates.runtimeRetentionDays = Number($('runtime-retention-days').value);
     if (!Object.keys(updates).length) return;
     $('log-retention-save').disabled = true;
-    api.configured('logs.retention.update', {body:updates, timeout:20000}).then(function (payload) {
+    api.configured('settings.update', {body:updates, timeout:20000}).then(function (payload) {
       renderLogRetention(payload);
       showToast('日志保存时长已保存', 'success');
     }).catch(function (error) { showToast(apiError(error), 'error'); })

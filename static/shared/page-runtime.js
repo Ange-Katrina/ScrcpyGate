@@ -5,6 +5,20 @@
   var existing = window.ScrcpyGateUi || {};
   var modalStack = [];
 
+  // Text and quoted attributes share the same escaping rules.
+  const entities = { '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' };
+  function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, ch => entities[ch]);
+  }
+
+  // Status regions always display plain text and reset the previous tone.
+  function setStatus(id, text, tone) {
+    const node = document.getElementById(id);
+    if (!node) return;
+    node.textContent = text;
+    node.dataset.tone = tone || '';
+  }
+
   function topModal() { return modalStack[modalStack.length - 1]; }
 
   function canFocus(node) {
@@ -135,6 +149,7 @@
   }
 
   window.ScrcpyGateUi = Object.assign(existing, {
+    escapeHtml, setStatus,
     toast: existing.toast || toast,
     modal: existing.modal || { open: modalOpen, close: modalClose },
     bindVisibility: existing.bindVisibility || bindVisibility

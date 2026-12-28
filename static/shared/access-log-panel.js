@@ -16,11 +16,7 @@
   var state = { beforeId: null, loading: false, sequence: 0, records: [] };
 
   // Escape server values before inserting a row.
-  function esc(value) {
-    return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
-    });
-  }
+  const esc = window.ScrcpyGateUi.escapeHtml;
 
   // Present request times in the local timezone.
   function timeLabel(seconds) {
@@ -82,7 +78,7 @@
 
   /* saveSettings persists the user's collection preference through the admin settings API. */
   function saveSettings(changes, message) {
-    window.ScrcpyGateApi.configured('access.settings.update', { method: 'PUT', body: changes }).then(function () {
+    window.ScrcpyGateApi.configured('settings.update', { body: changes }).then(function () {
       status.textContent = message;
       loadRecords(true);
     }).catch(function (error) {

@@ -59,7 +59,6 @@
     workbenchAlasVisible: true,
     workbenchFeatures: null,   // 投屏管理下发的功能开关；null = 未知（全部启用）
     workbenchLayout: null,     // 投屏管理下发的底部菜单编排；null = 未知（默认排布）
-    alasRelationsMap: {},   // relationId -> { username, configName }
     pendingControl: null,   // { resolve, reject, timer }
     watchActive: false,     // 观看意图:断线后据此自动重连
     videoRetryAttempt: null,
@@ -166,38 +165,7 @@
   }
   /* ---------------- 基础工具 ---------------- */
 
-  const {timestampDate, fmtTs, dateStr} = window.ScrcpyGateSession;
-  function toEpoch(value) {
-    if (value === null || value === undefined || value === '') return null;
-    if (typeof value === 'number' || /^[+-]?\d+(?:\.\d+)?$/.test(String(value).trim())) {
-      var numeric = Number(value);
-      if (!isFinite(numeric)) return null;
-      return Math.floor(Math.abs(numeric) >= 1000000000000 ? numeric / 1000 : numeric);
-    }
-    var m = String(value).match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    if (m) return Math.floor(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() / 1000);
-    var d = new Date(String(value).replace(' ', 'T'));
-    return isNaN(d.getTime()) ? null : Math.floor(d.getTime() / 1000);
-  }
-  /* 账户到期用的是「日历日」语义：选 2026-03-10 表示保到当天结束。
-     服务端判定 expires_at <= now，若按本地零点发送，当天 00:00 就失效、
-     界面还写着「今天到期」。这里按本地 23:59:59 发送（其它输入仍走 toEpoch）。 */
-  function expiryEpoch(value) {
-    var m = String(value == null ? '' : value).trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    if (!m) return toEpoch(value);
-    return Math.floor(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 23, 59, 59).getTime() / 1000);
-  }
-  /* 「剩余天数」必须按日历日算，不能拿时长去除 86400：
-     到期时间按本地 23:59:59 存（见 expiryEpoch），时长里总带一个不足一天的零头，
-     Math.ceil 会把 30 天读成 31 天（编辑弹窗按日历日算，于是列表比弹窗多一天）。
-     取本地年月日做差，跨 DST 与「按零点存储的旧数据」都稳定。 */
-  function localDayIndex(date) {
-    return Math.round(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000);
-  }
-  function calendarDaysUntil(value) {
-    var date = timestampDate(value);
-    return date ? localDayIndex(date) - localDayIndex(new Date()) : null;
-  }
+  const {fmtTs, dateStr} = window.ScrcpyGateSession;
   function wsBase() {
     var proto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
     return proto + window.location.host;
@@ -1208,35 +1176,6 @@
     });
   }
 
-  /* 账户到期提醒只读写 /api/admin/settings 的对应字段。 */
-  function accountPolicyPayload(payload) {
-    var settings = (payload && payload.settings) || payload || {};
-    return {
-      expiryReminderDays: settings.expiryReminderDays == null ? 3 : Number(settings.expiryReminderDays)
-    };
-  }
-
-  function handlerAccountPolicy() {
-    return apiGet('/api/admin/settings').then(function (payload) { return accountPolicyPayload(payload); });
-  }
-
-  function handlerAccountPolicyUpdate(opts) {
-    var body = (opts && opts.body) || {};
-    var request = {};
-    if (body.expiryReminderDays !== undefined) request.expiryReminderDays = Number(body.expiryReminderDays);
-    if (!Object.keys(request).length) return Promise.reject(unsupportedError('没有需要保存的账户策略'));
-    return apiPut('/api/admin/settings', request).then(function (payload) { return accountPolicyPayload(payload); });
-  }
-
-  function handlerAccountPassword(opts) {
-    var body = (opts && opts.body) || {};
-    return apiPut('/api/account/password', {
-      current_password: body.current,
-      new_password: body.password || body.new_password,
-      confirm_password: body.confirm
-    });
-  }
-
   function unsupportedError(detail) {
     var err = new Error(detail || '该功能暂未支持');
     err.code = 'HTTP_ERROR';
@@ -1250,14 +1189,11 @@
     currentUserIsAdmin, adaptQuality, adoptViewerStopSettings, currentLatencyTuning,
     PROFILE_LATENCY_TUNING, profileWidth, profileHeight, targetVideoMbps
   });
-  const shared = { state, apiGet, apiPost, apiPut, apiRequest, requireSuccessful, settingBoolean, userStatusOf, dateStr, deviceConnection };
+  const shared = { apiPut, requireSuccessful, settingBoolean, userStatusOf, dateStr, deviceConnection };
   Api.register({
     ...media?.handlers,
-    ...window.ScrcpyGateUsersApi?.({ ...shared, calendarDaysUntil, expiryEpoch }),
-    ...window.ScrcpyGateAlasApi?.({ ...shared, dashboardAlasEntry:dashboardState.entry, fmtTs, unsupportedError }),
-    'account.password': handlerAccountPassword,
-    'account.policy': handlerAccountPolicy,
-    'account.policy.update': handlerAccountPolicyUpdate,
+    ...window.ScrcpyGateUsersApi?.({ ...shared, state }),
+    ...window.ScrcpyGateAlasApi?.({ ...shared, apiGet, apiPost, apiRequest, dashboardAlasEntry:dashboardState.entry, fmtTs, unsupportedError }),
     'dashboard.overview': handlerDashboardOverview,
     'devices.list': handlerDevicesList,
     'quality.config': handlerQualityConfig,

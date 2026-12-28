@@ -14,7 +14,8 @@
     refresh.title = 'Refresh delivery records';
   }
   var form = document.getElementById('push-form');
-  var status = document.getElementById('push-status');
+  const result = window.ScrcpyGateUi.setStatus;
+  const message = result.bind(null, 'push-status');
   var badge = document.getElementById('push-badge');
   function el(id) { return document.getElementById(id); }
   function channel() { return form.querySelector('[name=channel]:checked').value; }
@@ -30,10 +31,6 @@
   var qqInput = el('push-test-qq');
   qqInput.placeholder = t('测试接收人（可选）', 'Test recipient (optional)');
   qqInput.setAttribute('aria-label', qqInput.placeholder);
-  function result(id, text, tone) {
-    el(id).textContent = text;
-    el(id).dataset.tone = tone || '';
-  }
   function errorText(err) {
     var detail = err && err.detail;
     var code = detail && detail.payload && detail.payload.detail || detail;
@@ -198,7 +195,6 @@
   function lockForm(lock) {
     Array.from(form.elements).forEach(function(node){node.disabled=lock;});
   }
-  function message(text,tone) { result('push-status',text,tone); }
   function changed(e) {
     if (e.target.name === 'channel') {
       var previous = drafts[activeChannel] = {}, next = drafts[channel()] || {};
@@ -308,7 +304,7 @@
   source.onchange=field.oninput=changeAlas;
   source.disabled=field.disabled=saveAlas.disabled=true;
   syncAlas();
-  Promise.all([api.configured('push.alasTemplate'),api.configured('push.alasConfigs')]).then(function(values){
+  Promise.all([api.configured('push.alasTemplate'),api.configured('alas.catalog')]).then(function(values){
     var current=values[0].config_name || '';
     var names=(values[1].configs || []).slice();
     if (current && !names.includes(current)) names.unshift(current);

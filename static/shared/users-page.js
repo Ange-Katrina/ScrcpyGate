@@ -14,34 +14,12 @@
       var EMPTY_ROW_HTML = '<div id="users-empty" class="table-empty"><i data-lucide="user-x"></i><span>未找到匹配的用户</span><button class="empty-btn" type="button" id="clear-filters"><i data-lucide="rotate-ccw"></i>清除筛选</button></div>';
 
       /* ---------- 工具 ---------- */
-      function esc(s) {
-        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
-          return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
-        });
-      }
+      const esc = window.ScrcpyGateUi.escapeHtml;
       function userById(id) { for (var i = 0; i < USERS.length; i++) { if (USERS[i].id === id) return USERS[i]; } return null; }
       function deviceById(id) { for (var i = 0; i < DEVICE_POOL.length; i++) { if (DEVICE_POOL[i].id === id) return DEVICE_POOL[i]; } return null; }
       function configById(id) { for (var i = 0; i < ALAS_POOL.length; i++) { if (ALAS_POOL[i].id === id) return ALAS_POOL[i]; } return null; }
       function apiError(error) { return window.ScrcpyGateApi ? window.ScrcpyGateApi.errorMessage(error) : '数据服务不可用'; }
-      /* 到期「剩余天数」统一按日历日算：到期时间按本地 23:59:59 存，
-         用时长除 86400 再向上取整会多出一天（列表 31 天 vs 编辑弹窗 30 天）。
-         与编辑弹窗的 expiryDayIndex - todayDayIndex 保持同一口径。 */
-      function localDayIndex(date) {
-        return Math.round(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000);
-      }
-      function calendarDaysUntil(value) {
-        if (value == null || value === '') return null;
-        var date;
-        if (typeof value === 'number' || /^[+-]?\d+(?:\.\d+)?$/.test(String(value).trim())) {
-          var numeric = Number(value);
-          if (!isFinite(numeric)) return null;
-          date = new Date(Math.abs(numeric) >= 1000000000000 ? numeric : numeric * 1000);
-        } else {
-          var m = String(value).trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
-          date = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(String(value).replace(' ', 'T'));
-        }
-        return isNaN(date.getTime()) ? null : localDayIndex(date) - localDayIndex(new Date());
-      }
+      const {timestampDate, dateStr, fmtTs, calendarDaysUntil, expiryEpoch} = window.ScrcpyGateSession;
       function catalogStatus(value) {
         if (value && typeof value === 'object') {
           if (typeof value.online === 'boolean') return value.online ? 'online' : 'offline';
@@ -132,28 +110,15 @@
       }
       function avatarLetter(name) { var a = Array.from(String(name || '?')); return a.length ? a[0] : '?'; }
       function statusLabel(s) { return dashboard.statusLabel ? dashboard.statusLabel(s) : (s === 'expired' ? '已到期' : (s === 'expiring' ? '即将到期' : (s === 'disabled' ? '已停用' : '正常'))); }
+      // Expiry badges and the editor count the same local calendar days.
       function computeStatus(expiry) {
-        var today = new Date(); today.setHours(0, 0, 0, 0);
-        var d = new Date(String(expiry) + 'T00:00:00');
-        if (isNaN(d.getTime())) return 'normal';
-        var days = Math.round((d - today) / 86400000);
+        const days = calendarDaysUntil(expiry);
+        if (days === null) return 'normal';
         if (days < 0) return 'expired';
         if (days <= 30) return 'expiring';
         return 'normal';
       }
-      function formatLoginAt(value) {
-        if (!value) return '从未登录';
-        var raw = String(value).trim();
-        var date;
-        if (/^[+-]?\d+(?:\.\d+)?$/.test(raw)) {
-          var numeric = Number(raw);
-          date = new Date(Math.abs(numeric) >= 1000000000000 ? numeric : numeric * 1000);
-        } else {
-          date = new Date(raw.replace(' ', 'T'));
-        }
-        if (isNaN(date.getTime())) return String(value);
-        return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0') + ' ' + String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0') + ':' + String(date.getSeconds()).padStart(2, '0');
-      }
+      function formatLoginAt(value) { return value ? fmtTs(value) : '从未登录'; }
       function remainingChip(u) {
         if (u.role === 'admin' || u.expirationState === 'permanent' || u.remainingDays === null || isNaN(u.remainingDays)) return '<span class="expiry-chip good">长期有效</span>';
         var days = Math.max(0, Math.floor(Number(u.remainingDays)));
@@ -382,26 +347,16 @@
         var box = document.getElementById(inputId === 'add-expiry' ? 'add-permanent' : 'edit-permanent');
         if (box) box.addEventListener('change', function () { syncExpiryEditor(inputId); });
       });
-      function parseExpiryInput(value) {
-        var text = String(value || '').trim();
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return null;
-        var parts = text.split('-');
-        var date = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
-        return isNaN(date.getTime()) ? null : date;
-      }
       function setExpiryFromDays(inputId, days) {
         var input = document.getElementById(inputId);
         if (!input) return;
         /* backport: frontend repo — stack quick days on the current value */
-        var date = parseExpiryInput(input.value) || new Date();
+        var date = timestampDate(input.value) || new Date();
         date.setHours(0, 0, 0, 0);
         date.setDate(date.getDate() + Number(days || 0));
-        var y = date.getFullYear();
-        var m = String(date.getMonth() + 1).padStart(2, '0');
-        var d = String(date.getDate()).padStart(2, '0');
-        input.value = y + '-' + m + '-' + d;
+        input.value = dateStr(date);
         input.dispatchEvent(new Event('input', { bubbles: true }));
-        setError(inputId.replace('expiry', 'expiry'), '');
+        setError(inputId, '');
       }
       document.querySelectorAll('[data-expiry-days]').forEach(function (button) {
         button.addEventListener('click', function () {
@@ -412,16 +367,6 @@
 
       /* ---------- 到期时间差值提示（按月续费：在现有日期上叠加） ---------- */
       var editExpiryOriginal = '';
-      function expiryDayIndex(value) {
-        var date = parseExpiryInput(value);
-        if (!date) return null;
-        return Math.round(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000);
-      }
-      function todayDayIndex() {
-        var now = new Date();
-        return Math.round(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86400000);
-      }
-      /* Apple Copy 胶囊：label（小号 muted）+ value（加粗 tabular-nums） */
       function expiryChip(label, value, tone) {
         return '<span class="expiry-delta-chip' + (tone ? ' is-' + tone : '') + '">'
           + (label ? '<span class="expiry-delta-chip-label">' + label + ' </span>' : '')
@@ -446,21 +391,14 @@
       function updateExpiryDelta(inputId) {
         var input = document.getElementById(inputId);
         if (!input) return;
-        var current = expiryDayIndex(input.value);
-        if (current === null) { setExpiryDeltaHtml(inputId, ''); return; }
-        var today = todayDayIndex();
-        var remaining = current - today;
-        if (inputId === 'add-expiry') {
+        const remaining = calendarDaysUntil(input.value);
+        if (remaining === null) { setExpiryDeltaHtml(inputId, ''); return; }
+        const baseRemaining = inputId === 'add-expiry' ? null : calendarDaysUntil(editExpiryOriginal);
+        if (baseRemaining === null) {
           setExpiryDeltaHtml(inputId, expiryStateChip('剩余', remaining, ''));
           return;
         }
-        var base = expiryDayIndex(editExpiryOriginal);
-        if (base === null) {
-          setExpiryDeltaHtml(inputId, expiryStateChip('剩余', remaining, ''));
-          return;
-        }
-        var added = current - base;
-        var baseRemaining = base - today;
+        const added = remaining - baseRemaining;
         var html = expiryStateChip('剩余', baseRemaining, '');
         if (added !== 0) {
           html += '<span class="expiry-delta-op">' + (added > 0 ? '+' : '−') + '</span>';
@@ -498,7 +436,7 @@
         var now = Date.now();
         if (ALAS_MATCH.loadedAt && now - ALAS_MATCH.loadedAt < 60000) return Promise.resolve(ALAS_MATCH);
         if (ALAS_MATCH.loading) return ALAS_MATCH.loading;
-        ALAS_MATCH.loading = window.ScrcpyGateApi.configured('alas.configMatches').then(function (payload) {
+        ALAS_MATCH.loading = window.ScrcpyGateApi.configured('alas.configMatches', {timeout:20000}).then(function (payload) {
           var data = payload && payload.data && typeof payload.data === 'object' ? payload.data : (payload || {});
           var byConfig = {}, byDevice = {};
           (data.matches || []).forEach(function (item) {
@@ -562,8 +500,8 @@
           if (rows[i].deviceId === deviceId) return Promise.resolve(true);
         }
         return window.ScrcpyGateApi.configured('devices.permissions.update', {
-          method: 'PUT',
-          body: { username: user.username, deviceId: deviceId, enabled: true, canView: true, canControl: false }
+          timeout:20000,
+          body: { username: user.username, device_id: deviceId, enabled: true, can_view: true, can_control: false }
         }).then(function () { return true; }).catch(function () { return false; });
       }
       var pairing = { add: null, edit: null };
@@ -682,9 +620,9 @@
       function saveInitialUserPermissions(username, devicePermissions, alasRelation) {
         var report = { failed: 0 };
         var deviceTasks = devicePermissions.map(function (permission) {
-          return window.ScrcpyGateApi.configured('devices.permissions.update', { method: 'PUT', body: {
-            username: username, deviceId: permission.deviceId, enabled: true,
-            canView: true, canControl: permission.canControl
+          return window.ScrcpyGateApi.configured('devices.permissions.update', { timeout:20000, body: {
+            username, device_id: permission.deviceId, enabled: true,
+            can_view: true, can_control: permission.canControl
           }});
         });
         return Promise.allSettled(deviceTasks).then(function (results) {
@@ -695,7 +633,7 @@
             report.failed++;
             return report;
           }
-          return window.ScrcpyGateApi.configured('alas.relations.create', { method: 'POST', body: {
+          return window.ScrcpyGateApi.configured('alas.permissions.save', { body: {
             userId: username, configId: alasRelation.configId, deviceId: alasRelation.deviceId,
             canRun: true, canEdit: true, isDefault: true, grantView: false
           }}).then(function (result) {
@@ -755,7 +693,11 @@
         if (!ok) { showToast('保存失败，请检查表单填写', 'error'); return; }
         var btn = document.getElementById('add-save'); btn.disabled = true;
         var accountCreated = false;
-        window.ScrcpyGateApi.configured('users.create', { method: 'POST', body: { username: uName, password: uPass, qq: qq, role: uRole, expiry: uExpiry, forcePasswordChange: document.getElementById('add-force').checked, alasVisible: document.getElementById('add-alas-visible').checked } }).then(function () {
+        window.ScrcpyGateApi.configured('users.save', { timeout:20000, body: {
+          username:uName, password:uPass, qq, role:uRole, expires_at:expiryEpoch(uExpiry),
+          must_change_password:document.getElementById('add-force').checked,
+          alas_visible:document.getElementById('add-alas-visible').checked
+        }}).then(function () {
           accountCreated = true;
           return saveInitialUserPermissions(uName, devicePermissions, alasRelation);
         }).then(function (report) {
@@ -813,25 +755,13 @@
       function saveEditedAlasRelation(user, relation) {
         if (!relation.configId || !relation.deviceId) return Promise.resolve({ skipped: true });
         if (user.configs.some(function (config) { return config.id === relation.configId && config.deviceId === relation.deviceId; })) return Promise.resolve({ skipped: true });
-        var owned = (user.configIds || []).indexOf(relation.configId) >= 0;
         var isDefault = !(user.configIds || []).length;
         return ensureEditDeviceGranted(user, relation.deviceId).then(function () {
-          var options = {
-            method: owned ? 'PATCH' : 'POST',
-            body: {
-              userId: user.username,
-              configId: relation.configId,
-              deviceId: relation.deviceId,
-              canRun: true,
-              canEdit: true,
-              isDefault: isDefault,
-              grantView: false,
-              // 设备换了一台就是「移动」：这里是管理员在弹窗里的显式选择，直接带上确认。
-              confirmMove: true
-            }
-          };
-          if (owned) options.params = { id: user.username + ':' + relation.configId };
-          return window.ScrcpyGateApi.configured(owned ? 'alas.relations.update' : 'alas.relations.create', options);
+          // Choosing a different device in the user editor already confirms the move.
+          return window.ScrcpyGateApi.configured('alas.permissions.save', {body:{
+            userId:user.username, configId:relation.configId, deviceId:relation.deviceId,
+            canRun:true, canEdit:true, isDefault:isDefault, grantView:false, confirmMove:true
+          }});
         });
       }
       function openEditModal(u) {
@@ -910,7 +840,10 @@
         }
         var grants = r !== 'admin' && u.role !== 'admin' ? permissionSnapshot() : null;
         var btn = document.getElementById('edit-save'); btn.disabled = true;
-        window.ScrcpyGateApi.configured('users.update', { params: { id: u.id }, method: 'PUT', body: { role: r, qq: qq, expiry: e, enabled: enabled, alasVisible: document.getElementById('edit-alas-visible').checked } }).then(function (updated) {
+        window.ScrcpyGateApi.configured('users.save', { timeout:20000, body: {
+          username:u.id, role:r, qq, enabled, expires_at:expiryEpoch(e),
+          alas_visible:document.getElementById('edit-alas-visible').checked
+        }}).then(function (updated) {
           var permissionWrite = grants && grants.changed ? writePermissions(u, grants) : Promise.resolve();
           return permissionWrite.then(function (permissions) {
             var current = grants ? Object.assign({}, u, {
@@ -958,7 +891,7 @@
         var current=password.value;
         password.value='';
         var btn = document.getElementById('del-confirm'); btn.disabled = true;
-        window.ScrcpyGateApi.configured('users.delete', { params: { id: u.id }, method: 'DELETE', body:{current_password:current} }).then(function (result) {
+        window.ScrcpyGateApi.configured('users.delete', { params: { id: u.id }, timeout:20000, body:{current_password:current} }).then(function (result) {
           closeModal('modal-delete-user'); return loadUsers().then(function () { return result; });
         }).then(function (result) {
           var cleanup = result && result.push_cleanup;
@@ -984,9 +917,10 @@
         password.value='';
         var force = document.getElementById('reset-force').checked;
         var uname = document.getElementById('reset-form').getAttribute('data-username') || '';
-        var target = USERS.filter(function (u) { return u.username === uname; })[0];
         var btn = document.getElementById('reset-save'); btn.disabled = true;
-        window.ScrcpyGateApi.configured('users.reset-password', { params: { id: target && target.id }, method: 'POST', body: { password: p, current_password: current, forcePasswordChange: force } }).then(function () { closeModal('modal-reset-password'); showToast('密码已重置', 'success'); }).catch(function (error) { showToast(apiError(error), 'error'); }).finally(function () { btn.disabled = false; });
+        window.ScrcpyGateApi.configured('users.save', { timeout:20000, body: {
+          username:uname, password:p, current_password:current, must_change_password:force
+        }}).then(function () { closeModal('modal-reset-password'); showToast('密码已重置', 'success'); }).catch(function (error) { showToast(apiError(error), 'error'); }).finally(function () { btn.disabled = false; });
       }
 
       /* ---------- Permissions in the user editor ---------- */
@@ -1288,7 +1222,7 @@
         if (!u) return;
         var button = this;
         button.disabled = true;
-        window.ScrcpyGateApi.configured('users.password-reminder', { params: { id: u.id }, method: 'POST' })
+        window.ScrcpyGateApi.configured('users.password-reminder', { params: { id: u.id }, timeout:20000, body:{} })
           .then(function () {
             u.passwordReminderPending = true;
             var status = document.getElementById('user-password-reminder-state');
@@ -1350,34 +1284,23 @@
       });
 
       /* ---------- 账户到期提醒 ---------- */
-      var accountPolicy = { expiryReminderDays: 3 };
-      function renderAccountPolicy() {
-        var days = document.getElementById('account-policy-reminder');
-        if (days) days.value = String(accountPolicy.expiryReminderDays);
-      }
-      function loadAccountPolicy() {
-        if (!window.ScrcpyGateApi || !window.ScrcpyGateApi.isConfigured('account.policy')) return Promise.resolve();
-        return window.ScrcpyGateApi.configured('account.policy').then(function (payload) {
-          if (payload) { accountPolicy = payload; }
-          renderAccountPolicy();
-        }).catch(function () {});
+      // Read only the reminder field from shared site settings.
+      const reminderDays = document.getElementById('account-policy-reminder');
+      function renderAccountPolicy(payload) {
+        reminderDays.value = payload.settings.expiryReminderDays;
       }
       function saveAccountPolicy() {
-        var daysInput = document.getElementById('account-policy-reminder');
-        var raw = daysInput ? Number(daysInput.value) : 0;
-        if (!isFinite(raw) || raw < 0 || raw > 90) {
+        const days = reminderDays.valueAsNumber;
+        if (!Number.isInteger(days) || days < 0 || days > 90) {
           showToast('到期提醒提前天数必须是 0-90 的整数', 'error');
           return;
         }
-        var days = Math.round(raw);
         var btn = document.getElementById('account-policy-save');
         if (btn) btn.disabled = true;
-        window.ScrcpyGateApi.configured('account.policy.update', {
-          method: 'PUT',
-          body: { expiryReminderDays: days }
+        window.ScrcpyGateApi.configured('settings.update', {
+          timeout:20000, body:{expiryReminderDays:days}
         }).then(function (payload) {
-          if (payload) { accountPolicy = payload; }
-          renderAccountPolicy();
+          renderAccountPolicy(payload);
           showToast('账户到期策略已保存', 'success');
           return loadUsers();
         }).catch(function (error) {
@@ -1386,15 +1309,12 @@
           if (btn) btn.disabled = false;
         });
       }
-      (function wireAccountPolicy() {
-        var btn = document.getElementById('account-policy-save');
-        if (btn) btn.addEventListener('click', saveAccountPolicy);
-      })();
+      document.getElementById('account-policy-save').addEventListener('click', saveAccountPolicy);
 
       /* ---------- 首次渲染：接口返回后显示数据 ---------- */
       render();
-      renderAccountPolicy();
-      loadAccountPolicy();
+      window.ScrcpyGateApi.configured('settings.get', {timeout:20000}).then(renderAccountPolicy)
+        .catch(error => showToast(apiError(error), 'error'));
       loadUsers().catch(function () {});
       if (window.ScrcpyGateI18n && typeof window.ScrcpyGateI18n.on === 'function') {
         window.ScrcpyGateI18n.on(function () { render(); });

@@ -7,7 +7,7 @@
   var layoutRoot = document.getElementById('workbench-layout');
   if (!layoutRoot) return;
   var tabs = document.getElementById('workbench-roletabs');
-  var statusNode = document.getElementById('workbench-status');
+  const setStatus = window.ScrcpyGateUi.setStatus.bind(null, 'workbench-status');
   var saveBtn = document.getElementById('workbench-save');
   var resetBtn = document.getElementById('workbench-reset');
 
@@ -15,11 +15,7 @@
     var text = String(value == null ? '' : value);
     return window.ScrcpyGateI18n ? window.ScrcpyGateI18n.t(text) : text;
   }
-  function escapeText(value) {
-    return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
-    });
-  }
+  const escapeText = window.ScrcpyGateUi.escapeHtml;
   function iconHtml(name) {
     return name ? '<i data-lucide="' + escapeText(name) + '" aria-hidden="true"></i>' : '';
   }
@@ -59,12 +55,6 @@
   };
   // 打开弹窗前的焦点，关闭时还给它（键盘用户不会掉到页面顶部）
   var modalOpener = null;
-
-  function setStatus(text, tone) {
-    if (!statusNode) return;
-    statusNode.textContent = text;
-    statusNode.setAttribute('data-tone', tone || '');
-  }
 
   function syncStructure() {
     state.roles = (state.roles || []).map(function (role) {

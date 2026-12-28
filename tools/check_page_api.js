@@ -14,6 +14,43 @@ function client() {
   return api;
 }
 
+// Shared UI helpers keep attribute values safe and expiry dates local across time zones.
+test('shared UI escapes attributes and counts calendar days through local midnight', () => {
+  const window = {}, document = {addEventListener() {}};
+  for (const name of ['page-runtime','session']) {
+    vm.runInNewContext(fs.readFileSync(require.resolve('../static/shared/'+name+'.js'),'utf8'), {window, document, Date});
+  }
+  const {escapeHtml} = window.ScrcpyGateUi;
+  assert.equal(escapeHtml(`<&"'>`),'&lt;&amp;&quot;&#39;&gt;');
+  assert.deepEqual([null,undefined,0,false].map(escapeHtml),['','','0','false']);
+  const {timestampDate,fmtTs,dateStr,calendarDaysUntil,expiryEpoch} = window.ScrcpyGateSession;
+  const end = new Date();
+  end.setDate(end.getDate()+30);
+  end.setHours(23,59,59,0);
+  for (const value of [end, end.getTime(), String(end.getTime()/1000), fmtTs(end), dateStr(end)]) {
+    assert.equal(calendarDaysUntil(value),30);
+  }
+  assert.equal(timestampDate(dateStr(end)).getHours(),0);
+  assert.equal(timestampDate('99999999999999999'),null);
+  assert.equal(calendarDaysUntil(''),null);
+  assert.equal(calendarDaysUntil('invalid'),null);
+  assert.equal(expiryEpoch('2026-03-08'),new Date(2026,2,8,23,59,59).getTime()/1000);
+  assert.equal(expiryEpoch(''),null);
+});
+
+// Replacing a status must clear stale error styling without interpreting markup.
+test('shared status messages are plain text and reset the previous tone', () => {
+  const window = {}, node = {dataset:{}};
+  const document = {addEventListener(){},getElementById:() => node};
+  vm.runInNewContext(fs.readFileSync(require.resolve('../static/shared/page-runtime.js'),'utf8'), {window, document});
+  const status = window.ScrcpyGateUi.setStatus.bind(null,'notice');
+  status('<error>', 'error');
+  assert.equal(node.textContent,'<error>');
+  assert.equal(node.dataset.tone,'error');
+  status('saved');
+  assert.equal(node.dataset.tone,'');
+});
+
 // Browser focus needs to stay in the originating keyboard gesture.
 test('local actions run synchronously and failures stay catchable', async () => {
   const api = client();
@@ -55,6 +92,25 @@ function workbenchClient(notify = () => {}) {
   return window.ScrcpyGateApi;
 }
 
+// Simple settings and account writes share the manifest, without page adapters.
+test('direct account and ALAS routes keep methods, escaped IDs and request fields', async () => {
+  const api = client();
+  for (const [name,path,method] of [
+    ['settings.get','settings','GET'], ['settings.update','settings','PUT'],
+    ['alas.catalog','alas/configs','GET'], ['alas.permissions.catalog','alas/permissions','GET'],
+    ['alas.autoBind','alas/auto-bind','POST'], ['alas.configMatches','alas/config-matches','GET'],
+    ['devices.permissions.update','permissions','PUT'], ['users.save','users','PUT'],
+    ['users.password-reminder','users/A%2FB/password-reminder','POST'],
+    ['users.delete','users/A%2FB','DELETE']
+  ]) {
+    assert.deepEqual(await api.configured(name,{params:{id:'A/B'}}),['/api/admin/'+path,method]);
+  }
+  assert.deepEqual(await api.configured('account.password'),['/api/account/password','PUT']);
+  api.request = async (_,opts) => opts.body;
+  const body = {username:'guest',password:'test',current_password:'test',must_change_password:false};
+  assert.deepEqual(await api.configured('users.save',{body}),body);
+});
+
 // A failed read must never multiply requests or bypass the permission-scoped snapshot.
 test('devices keep one snapshot per refresh, including network failures', async () => {
   const api = workbenchClient(), calls = [];
@@ -84,6 +140,52 @@ test('every workbench drawer retains its own event backdrop', () => {
     assert.ok(html.includes('id="'+id+'-panel"'));
     assert.ok(html.includes('id="'+id+'-backdrop"'), id);
   }
+});
+
+// No admin subscription survives a close, and a mandatory password change owns focus.
+test('workbench panels open once and release the timeline listener on every exit', () => {
+  const assets = scripts['mirror.html'].join(' ');
+  assert.match(assets,/page-runtime\.js.*mirror-panels\.js.*mirror-page\.js/);
+  const nodes = new Map();
+  function getElementById(id) {
+    if (!nodes.has(id)) nodes.set(id, {
+      id, classList:{add(){}, remove(){}, contains:()=>false},style:{},
+      addEventListener(type,fn){this[type]=fn;},setAttribute(){},replaceChildren(){},appendChild(){},reset(){}
+    });
+    return nodes.get(id);
+  }
+  const document = {getElementById,createElement:()=>({}),body:getElementById('body')};
+  let admin = false, subscriptions = 0, active, escape;
+  const modal = {
+    open(id,opts){ active=id; escape=opts.onEscape; return true; },
+    close(){ active=null; }
+  };
+  const videoRecord = {
+    entries:()=>[],stats:()=>({total:0,error:0}),
+    subscribe(){ subscriptions++; return () => subscriptions--; }
+  };
+  const window = {ScrcpyGateUi:{modal},ScrcpyGateV2:{videoRecord}, matchMedia:()=>({addEventListener(){}})};
+  vm.runInNewContext(fs.readFileSync(require.resolve('../static/shared/mirror-panels.js'),'utf8'),{window,document});
+  const options = {tr:v=>v,isAdmin:()=>admin,onAlasClose(){}};
+  const panels = window.ScrcpyGateMirrorPanels(options);
+  assert.equal(window.ScrcpyGateMirrorPanels(options),panels);
+  const show = () => getElementById('record-item').click({preventDefault(){}});
+  show();
+  assert.equal(subscriptions,0);
+  admin=true;
+  show(); show();
+  assert.equal(subscriptions,1);
+  escape();
+  assert.equal(subscriptions,0);
+  show();
+  getElementById('tl-backdrop').click();
+  assert.equal(subscriptions,0);
+  show();
+  panels.open('up');
+  getElementById('up-panel').classList.contains = key => key==='password-required';
+  escape(); show();
+  assert.equal(active,'up-panel');
+  assert.equal(subscriptions,0);
 });
 
 // Repeated device reads must not force live ALAS discovery or reset the grid timer.
@@ -128,7 +230,7 @@ test('security actions are available without the workbench adapter', async () =>
   const api = client();
   assert.deepEqual(await api.configured('access.records'), ['/api/admin/access/records','GET']);
   assert.deepEqual(await api.configured('access.export'), ['/api/admin/access/export','POST']);
-  assert.deepEqual(await api.configured('access.settings.update'), ['/api/admin/settings','PUT']);
+  assert.deepEqual(await api.configured('settings.update'), ['/api/admin/settings','PUT']);
   const params = {ip:'2001:db8::1'};
   assert.deepEqual(await api.configured('ban.lift',{params}), ['/api/admin/ip-bans/2001%3Adb8%3A%3A1','DELETE']);
 });
@@ -153,7 +255,7 @@ test('log queries, maintenance and exports work without V2', async () => {
     ['list','runtime-logs','GET'], ['audit','logs','GET'], ['audit.facets','logs/facets','GET'],
     ['audit.detail','logs/event%2F42','GET'], ['export','logs/export','POST'],
     ['integrity','logs/integrity-check','POST'], ['storage','logs/storage','GET'],
-    ['cleanup','logs/cleanup','POST'], ['retention','settings','GET'], ['retention.update','settings','PUT']
+    ['cleanup','logs/cleanup','POST']
   ]) {
     const route = await api.configured('logs.'+name, {params:{id:'event/42'}});
     assert.deepEqual(route, ['/api/admin/'+path, method]);
@@ -164,7 +266,9 @@ test('log queries, maintenance and exports work without V2', async () => {
 test('audit labels follow the locale and the strongest event signal', () => {
   let lang = 'zh-CN';
   const window = {ScrcpyGateI18n:{getLang:() => lang}};
-  vm.runInNewContext(fs.readFileSync(require.resolve('../static/shared/audit-mapping.js'),'utf8'), {window});
+  for (const name of ['session','audit-mapping']) {
+    vm.runInNewContext(fs.readFileSync(require.resolve('../static/shared/'+name+'.js'),'utf8'), {window, document:{addEventListener() {}}});
+  }
   const labels = window.ScrcpyGateDashboard;
   const event = Object.freeze({action:'mirror_start',severity:'error',outcome:'success',reason:'device_offline'});
   assert.equal(labels.title(event),'设备离线');
@@ -189,7 +293,7 @@ test('the mirror inbox localizes live notices and sends numeric read IDs without
   const all = {addEventListener:(_, handler) => { markAll = handler; }};
   const document = {addEventListener() {}, getElementById:id => ({'notify-list':list,'notify-mark-all':all})[id]};
   const window = {ScrcpyGateConfig:{endpoints},ScrcpyGateI18n:{getLang:() => lang, on:fn => { translate = fn; }}};
-  for (const name of ['api','session','mirror-notifications','audit-mapping']) {
+  for (const name of ['api','session','page-runtime','mirror-notifications','audit-mapping']) {
     vm.runInNewContext(fs.readFileSync(require.resolve('../static/shared/'+name+'.js'),'utf8'),{window, document});
   }
   window.ScrcpyGateApi.request = async (path, options) => {
@@ -291,18 +395,24 @@ test('permission save preserves concurrent grants without reading the remote cat
   api.request = async (path, opts) => {
     if (opts.method === 'PUT') { writes.push([path,opts.body]); return {ok:true}; }
     reads.push(path);
-    return {assignments:[{username:'alice',config_name:'new',can_edit:true}],
+    return {assignments:[{username:'alice',config_name:'new',can_edit:true},
+      {username:'alice',config_name:'removed',is_default:true}],
       permissions:[{username:'alice',device_id:'A',public_device_id:'dev_A',assigned:true,can_view:true},
-        {username:'alice',device_id:'B',public_device_id:'dev_B',assigned:false,can_view:false}]};
+        {username:'alice',device_id:'B',public_device_id:'dev_B',assigned:false,can_view:false},
+        {username:'alice',device_id:'C',public_device_id:'dev_C',assigned:true,can_view:true}]};
   };
   const update = body => api.configured('users.permissions',{method:'PUT',params:{id:'alice'},body});
   await update({});
+  await assert.rejects(update({configIds:[]}));
+  await assert.rejects(update({devicePermissions:[]}));
   assert.equal(writes.length, 0);
-  await update({devicePermissions:[],deviceIdsBaseline:[],configIds:[],configIdsBaseline:[]});
+  await update({devicePermissions:[],deviceIdsBaseline:['C'],configIds:[],configIdsBaseline:['removed']});
   assert.equal(writes.length, 1);
   assert.equal(writes[0][0], '/api/admin/users/alice/permissions');
   assert.deepEqual(Array.from(writes[0][1].device_permissions,p=>p.device_id), ['dev_A']);
+  assert.deepEqual(Array.from(writes[0][1].alas_assignments,a=>a.config_name),['new']);
   assert.equal(writes[0][1].alas_assignments[0].can_edit, true);
+  assert.equal(writes[0][1].alas_assignments[0].is_default, true);
   assert.deepEqual(reads.sort(), ['/api/admin/alas/permissions','/api/admin/permissions']);
 });
 
@@ -314,8 +424,8 @@ test('account mutations return push results without an intermediate users refres
     return {ok:true,push_setup:{status:'saved'},push_cleanup:{status:'removed'}};
   };
   const opts = {params:{id:'guest'},body:{username:'guest'}};
-  await api.configured('users.create',opts);
-  assert.equal((await api.configured('users.update',opts)).push_setup.status, 'saved');
+  await api.configured('users.save',opts);
+  assert.equal((await api.configured('users.save',opts)).push_setup.status, 'saved');
   assert.equal((await api.configured('users.delete',opts)).push_cleanup.status, 'removed');
   assert.deepEqual(calls, ['/api/admin/users','/api/admin/users','/api/admin/users/guest']);
 });

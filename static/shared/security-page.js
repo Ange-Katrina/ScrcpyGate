@@ -90,7 +90,7 @@
   var list = document.getElementById('security-locked-list');
   var summary = document.getElementById('security-guard-summary');
   var count = document.getElementById('security-locked-count');
-  var statusNode = document.getElementById('security-guard-status');
+  const setStatus = window.ScrcpyGateUi.setStatus.bind(null, 'security-guard-status');
   var saveBtn = document.getElementById('security-guard-save');
   var resetBtn = document.getElementById('security-guard-reset');
   var powSummary = document.getElementById('security-pow-summary');
@@ -121,22 +121,12 @@
   };
   var snapshot = { config: {}, defaults: {}, locked: [], active: [] };
 
-  function escapeText(value) {
-    return String(value || '').replace(/[&<>"']/g, function (ch) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
-    });
-  }
+  const escapeText = window.ScrcpyGateUi.escapeHtml;
   function fmtCountdown(seconds) {
     var total = Math.max(0, Math.round(seconds));
     return Math.floor(total / 60) + ':' + String(total % 60).padStart(2, '0');
   }
   function control(field) { return document.getElementById(field.id); }
-  function setStatus(text, tone) {
-    if (!statusNode) return;
-    statusNode.textContent = text;
-    statusNode.setAttribute('data-tone', tone || '');
-  }
-
   function readControl(field) {
     var node = control(field);
     if (!node) return undefined;

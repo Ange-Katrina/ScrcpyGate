@@ -31,17 +31,12 @@
 
       /* ===== 工具函数 ===== */
       function $(id) { return document.getElementById(id); }
-      function esc(s) {
-        return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-      }
+      const esc = window.ScrcpyGateUi.escapeHtml;
       function icon(name) { return '<i data-lucide="' + name + '"></i>'; }
       function tr(value) { return window.ScrcpyGateI18n ? window.ScrcpyGateI18n.t(String(value == null ? '' : value)) : String(value == null ? '' : value); }
       function refreshIcons() { if (window.lucide) { lucide.createIcons(); } }
-      function nowTime() {
-        var d = new Date();
-        function p(n) { return (n < 10 ? '0' : '') + n; }
-        return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
-      }
+      // Status labels display local time to the minute.
+      function nowTime() { return window.ScrcpyGateSession.fmtTs(Date.now()).slice(0,16); }
       function devById(id) { for (var i = 0; i < DEVICES.length; i++) { if (DEVICES[i].id === id) { return DEVICES[i]; } } return null; }
       /* ===== 深层定位（仪表盘「打开」→ 该设备的详情） ===== */
       function deviceMatchesRef(d, ref) {
@@ -375,8 +370,8 @@
         refreshIcons();
         $('devAccessBindings').querySelectorAll('[data-unbind-alas]').forEach(function (button) {
           button.addEventListener('click', function () {
-            var req = { username: button.getAttribute('data-unbind-user'), configName: button.getAttribute('data-unbind-alas'), deviceId: selectedId, enabled: false };
-            window.ScrcpyGateApi.configured('devices.alas.bind', { method: 'PUT', body: req }).then(loadAccessData).then(function () { toast('ALAS 绑定已解除', 'success'); }).catch(function (error) { showAccessError(apiError(error)); });
+            var req = { userId: button.getAttribute('data-unbind-user'), configId: button.getAttribute('data-unbind-alas'), deviceId: selectedId, enabled: false };
+            window.ScrcpyGateApi.configured('alas.permissions.save', { body: req }).then(loadAccessData).then(function () { toast('ALAS 绑定已解除', 'success'); }).catch(function (error) { showAccessError(apiError(error)); });
           });
         });
       }
@@ -413,8 +408,8 @@
       function loadAccessData() {
         return Promise.all([
           window.ScrcpyGateApi.configured('permissions.catalog', { method: 'GET' }),
-          alasEnabled ? window.ScrcpyGateApi.configured('alas.permissions.catalog', { method: 'GET' }) : {},
-          alasEnabled ? window.ScrcpyGateApi.configured('alas.catalog', { method: 'GET' }) : {}
+          alasEnabled ? window.ScrcpyGateApi.configured('alas.permissions.catalog', { timeout:20000 }) : {},
+          alasEnabled ? window.ScrcpyGateApi.configured('alas.catalog', { timeout:20000 }) : {}
         ]).then(function (items) {
           accessState.permissions = items[0].permissions || [];
           accessState.users = items[0].users || items[1].users || [];
@@ -455,10 +450,10 @@
         var changes = accessPermissionChanges();
         if (!changes.length) return Promise.reject(new Error('没有需要保存的用户访问变更'));
         return Promise.allSettled(changes.map(function (change) {
-          return window.ScrcpyGateApi.configured('devices.permissions.update', { method: 'PUT', body: {
-            username: change.username, deviceId: selectedId,
-            canView: change.canView,
-            canControl: change.canControl,
+          return window.ScrcpyGateApi.configured('devices.permissions.update', { timeout:20000, body: {
+            username: change.username, device_id: selectedId,
+            can_view: change.canView,
+            can_control: change.canControl,
             enabled: change.canView || change.canControl
           }});
         })).then(function (results) {
@@ -469,16 +464,8 @@
           });
         });
       }
-      /* 改绑到本设备＝把配置从原设备移动过来：服务端先回 409（结构化 detail），
-         这里弹出二次确认，确认后带 confirmMove 重试，不再静默搬家。 */
-      function alasMoveConfirm(error) {
-        var payload = error && error.detail && error.detail.payload;
-        var detail = payload && payload.detail;
-        if (detail && typeof detail === 'object' && detail.code === 'alas_binding_move_confirm') return detail;
-        return null;
-      }
-      function saveAccessAlas(options) {
-        options = options || {};
+      // Retry only the exact grant that the administrator confirmed.
+      function saveAccessAlas() {
         var configName = $('devAccessConfig').value, username = $('devAccessUser').value;
         if (!username) return Promise.reject(new Error('请选择用户'));
         if (!configName) return Promise.reject(new Error('请选择 ALAS 配置'));
@@ -487,18 +474,17 @@
         })[0];
         if (conflict) return Promise.reject(new Error('该配置已关联给用户 ' + conflict.username + '，请先解除原关联'));
         var body = {
-          username: username, configName: configName, deviceId: selectedId,
+          userId: username, configId: configName, deviceId: selectedId,
           canRun: $('devAccessRun').checked, canEdit: $('devAccessEdit').checked,
-          grantView: $('devAccessGrantView').checked, enabled: true
+          grantView: $('devAccessGrantView').checked
         };
-        if (options.confirmMove) body.confirmMove = true;
-        return window.ScrcpyGateApi.configured('devices.alas.bind', { method: 'PUT', body: body })
+        return window.ScrcpyGateApi.configured('alas.permissions.save', {body})
           .catch(function (error) {
-            var move = alasMoveConfirm(error);
-            if (!move || options.confirmMove) throw error;
+            const move = error.move;
+            if (!move) throw error;
             var accepted = window.confirm((move.message || '该配置当前绑定到其他设备，保存会把它移动过来。') + '\n\n确定移动并保存？');
             if (!accepted) throw error;
-            return saveAccessAlas({ confirmMove: true });
+            return window.ScrcpyGateApi.configured('alas.permissions.save', {body:{...body, confirmMove:true}});
           });
       }
       document.querySelectorAll('[data-close-drawer]').forEach(function (btn) {
@@ -846,8 +832,7 @@
         window.ScrcpyGateApi.configured('devices.check', { params: { id: d.id }, method: 'POST', body: { address: d.adb } }).then(function (payload) {
           var result = payload && (payload.device || payload.data || payload);
           if (result && typeof result === 'object') Object.assign(d, normalizeDevice(Object.assign({}, d, result)));
-          connCheckText = nowTime();
-          lastSyncText = nowTime();
+          connCheckText = lastSyncText = nowTime();
           renderAll();
           if (d.status === 'online') toast('连接检测完成', 'success');
           else toast(statusMeta(d).text, 'error');
