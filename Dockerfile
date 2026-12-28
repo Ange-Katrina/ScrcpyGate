@@ -51,7 +51,7 @@ COPY --from=go-build /src/scrcpygate /app/bin/scrcpygate
 COPY --from=go-build /go-licenses/ /app/licenses/server/
 COPY --from=rtc-build /src/build/rtc/ /app/bin/
 COPY --from=rtc-build /licenses/ /app/licenses/rtc/
-COPY app/version.py app/__init__.py app/alas_network.py app/alas_response.py app/
+COPY app/version.py app/__init__.py app/
 COPY app/codec/codec-probe.jar app/codec/
 COPY workers/onepush/ workers/onepush/
 COPY static/ static/
