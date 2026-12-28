@@ -41,11 +41,13 @@ test('admin controls use direct HTTP routes without loading the player', async (
 });
 
 // Run the same dispatcher and snapshot adapter as the workbench without opening a browser.
-function workbenchClient() {
+function workbenchClient(notify = () => {}) {
   const window = {ScrcpyGateConfig:{endpoints}};
   const document = {addEventListener() {}};
-  window.dispatchEvent = () => {};
-  const ctx = {window, document, CustomEvent:class {}};
+  window.dispatchEvent = notify;
+  const ctx = {window, document, CustomEvent:class {
+    constructor(type, options) { this.type = type; this.detail = options.detail; }
+  }};
   for (const name of ['api','session','v2-adapter']) {
     vm.runInNewContext(fs.readFileSync(require.resolve('../static/shared/'+name+'.js'),'utf8'),ctx);
   }
@@ -73,6 +75,28 @@ test('devices keep one snapshot per refresh, including network failures', async 
   assert.equal(last.stale, true);
   assert.equal(last.items[0].id, 'dev_a');
   assert.deepEqual(calls, Array(6).fill('/api/workbench/snapshot'));
+});
+
+// The picture controls must still initialize when local recording UI is simplified.
+test('every workbench drawer retains its own event backdrop', () => {
+  const html = fs.readFileSync(require.resolve('../static/pages/mirror.html'), 'utf8');
+  for (const id of ['vp','ap','up','tl']) {
+    assert.ok(html.includes('id="'+id+'-panel"'));
+    assert.ok(html.includes('id="'+id+'-backdrop"'), id);
+  }
+});
+
+// Repeated device reads must not force live ALAS discovery or reset the grid timer.
+test('ALAS availability is announced initially and only when it changes', async () => {
+  const events = [];
+  const api = workbenchClient(e => {
+    if (e.type === 'scrcpygate:workbench-alas-availability') events.push(e.detail.enabled);
+  });
+  for (const enabled of [false, false, true, true, false]) {
+    api.request = async () => ({user:{role:'user'}, devices:[], alas_enabled:enabled});
+    await api.configured('devices.list', {force:true});
+  }
+  assert.deepEqual(events, [false,true,false]);
 });
 
 // Permissions and expiry are managed by the administrator.

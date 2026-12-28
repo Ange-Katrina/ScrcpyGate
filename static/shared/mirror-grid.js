@@ -113,26 +113,26 @@
       });
       return alasPromise;
     }
-    function updateAlasPolling() {
+    function updateAlasPolling(live) {
       if (alasTimer) global.clearInterval(alasTimer);
       alasTimer = null;
       var panel = document.getElementById('mg-alas');
       if (panel) panel.hidden = !alasVisible || !alasEnabled;
       if (!active || !alasVisible || !alasEnabled || document.hidden) return;
-      refreshAlas(true);
+      refreshAlas(live === true);
       alasTimer = global.setInterval(refreshAlas, 30000);
     }
     function onAlasVisibility(event) {
       alasVisible = !event.detail || event.detail.visible !== false;
       alasGeneration += 1;
       alasBusy = false;
-      updateAlasPolling();
+      updateAlasPolling(true);
     }
     function onAlasAvailability(event) {
       alasEnabled = !!(event.detail && event.detail.enabled);
       alasGeneration += 1;
       alasBusy = false;
-      updateAlasPolling();
+      updateAlasPolling(true);
     }
 
     /* ---------------- 基础工具 ---------------- */
@@ -944,7 +944,7 @@
       active = next;
       alasGeneration += 1;
       alasBusy = false;
-      updateAlasPolling();
+      updateAlasPolling(true);
       if (!active) return stopAll();
       syncToolbar();
       return Promise.resolve();

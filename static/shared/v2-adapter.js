@@ -55,7 +55,7 @@
     publicDevicesStale: false,
     publicDevicesStaleAt: 0,
     userRole: '',
-    alasEnabled: false,
+    alasEnabled: null,
     workbenchAlasVisible: true,
     workbenchFeatures: null,   // 投屏管理下发的功能开关；null = 未知（全部启用）
     workbenchLayout: null,     // 投屏管理下发的底部菜单编排；null = 未知（默认排布）
@@ -822,10 +822,11 @@
         state.workbenchAlasVisible = visible;
         window.dispatchEvent(new CustomEvent('scrcpygate:workbench-alas-visibility', { detail: { visible } }));
       }
-      state.alasEnabled = payload.alas_enabled !== false;
-      window.dispatchEvent(new CustomEvent('scrcpygate:workbench-alas-availability', {
-        detail: { enabled: state.alasEnabled }
-      }));
+      var enabled = payload.alas_enabled !== false;
+      if (enabled !== state.alasEnabled) {
+        state.alasEnabled = enabled;
+        window.dispatchEvent(new CustomEvent('scrcpygate:workbench-alas-availability', { detail: { enabled } }));
+      }
       var features = workbenchFeatureFlags(payload.workbench_features);
       var layout = workbenchMenuLayout(payload.workbench_layout);
       if (!sameFeatureFlags(features, state.workbenchFeatures) || !sameWorkbenchLayout(layout, state.workbenchLayout)) {
