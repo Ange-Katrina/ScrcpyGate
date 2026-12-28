@@ -143,6 +143,78 @@ test('dashboard and security panels point to live section labels', () => {
   }
 });
 
+// Logs use Go's page cursors and event IDs directly, without initializing the workbench.
+test('log queries, maintenance and exports work without V2', async () => {
+  const api = client();
+  const assets = scripts['logs.html'].join(' ');
+  assert.doesNotMatch(assets, /v2-adapter|dashboard-state/);
+  assert.match(assets, /audit-mapping\.js.*logs-page\.js/);
+  for (const [name, path, method] of [
+    ['list','runtime-logs','GET'], ['audit','logs','GET'], ['audit.facets','logs/facets','GET'],
+    ['audit.detail','logs/event%2F42','GET'], ['export','logs/export','POST'],
+    ['integrity','logs/integrity-check','POST'], ['storage','logs/storage','GET'],
+    ['cleanup','logs/cleanup','POST'], ['retention','settings','GET'], ['retention.update','settings','PUT']
+  ]) {
+    const route = await api.configured('logs.'+name, {params:{id:'event/42'}});
+    assert.deepEqual(route, ['/api/admin/'+path, method]);
+  }
+});
+
+// A localized warning must not hide a failed event or rewrite the exported record.
+test('audit labels follow the locale and the strongest event signal', () => {
+  let lang = 'zh-CN';
+  const window = {ScrcpyGateI18n:{getLang:() => lang}};
+  vm.runInNewContext(fs.readFileSync(require.resolve('../static/shared/audit-mapping.js'),'utf8'), {window});
+  const labels = window.ScrcpyGateDashboard;
+  const event = Object.freeze({action:'mirror_start',severity:'error',outcome:'success',reason:'device_offline'});
+  assert.equal(labels.title(event),'设备离线');
+  assert.equal(labels.resultClass(event),'fail');
+  assert.equal(labels.resultLabel(event),'失败');
+  lang = 'en-US';
+  assert.equal(labels.title(event),'Device offline');
+  assert.equal(labels.runtimeEventLabel('http.request'),'HTTP request');
+  assert.equal(labels.resultClass({action:'login',outcome:'success'}),'success');
+  assert.equal(labels.resultClass({severity:'warning',outcome:'success'}),'denied');
+  assert.equal(event.outcome,'success');
+});
+
+// Go returns structured notices. Switching languages should not need a second inbox request.
+test('the mirror inbox localizes live notices and sends numeric read IDs without V2', async () => {
+  const calls = [];
+  let lang = 'zh-CN', translate, click, markAll;
+  const list = {querySelectorAll:() => [{
+    addEventListener:(_, handler) => { click = handler; },
+    getAttribute:name => name === 'data-notify-id' ? '42' : ''
+  }]};
+  const all = {addEventListener:(_, handler) => { markAll = handler; }};
+  const document = {addEventListener() {}, getElementById:id => ({'notify-list':list,'notify-mark-all':all})[id]};
+  const window = {ScrcpyGateConfig:{endpoints},ScrcpyGateI18n:{getLang:() => lang, on:fn => { translate = fn; }}};
+  for (const name of ['api','session','mirror-notifications','audit-mapping']) {
+    vm.runInNewContext(fs.readFileSync(require.resolve('../static/shared/'+name+'.js'),'utf8'),{window, document});
+  }
+  window.ScrcpyGateApi.request = async (path, options) => {
+    calls.push([path, options.method, JSON.stringify(options.body)]);
+    if (options.method === 'POST') return {unread:options.body.all ? 0 : 1};
+    return {unread:2, items:[{id:42, kind:'alas_guard_failed', data:{config:'A<B'}, severity:'warning'}]};
+  };
+  await window.ScrcpyGateMirrorNotifications.create().load();
+  assert.match(list.innerHTML,/无法恢复 ALAS 实例 A&lt;B/);
+  lang = 'en-US';
+  translate();
+  assert.match(list.innerHTML,/Could not recover ALAS instance A&lt;B/);
+  click();
+  await new Promise(setImmediate);
+  assert.equal(all.disabled,false);
+  markAll();
+  await new Promise(setImmediate);
+  assert.equal(all.disabled,true);
+  assert.deepEqual(calls, [
+    ['/api/notifications','GET',undefined],
+    ['/api/notifications/read','POST','{"ids":[42]}'],
+    ['/api/notifications/read','POST','{"all":true}']
+  ]);
+});
+
 // Log exports must preserve CSV quoting and treat user-controlled formulas as text.
 test('access, runtime and audit CSV share escaping without the V2 adapter', () => {
   const csv = client().toCsv(['account','path'], [{account:'  =1+1',path:'/a,"b"'}]);
@@ -322,4 +394,17 @@ test('log archives download as bytes with CSRF and retain structured errors', as
   await assert.rejects(download, e=>e.detail.status===413 && e.detail.payload.detail==='export_too_large');
   window.fetch = async () => new Response('<html>oops</html>',{headers:{'Content-Type':'text/html'}});
   await assert.rejects(download, {code:'EDGE_CHALLENGE'});
+});
+
+// Keep shared defaults ahead of the page-specific overrides on every admin route.
+test('admin pages share one stylesheet for navigation and theme tokens', () => {
+  for (const [page,assets] of Object.entries(scripts)) {
+    const css = assets.filter(a => a.includes('.css'));
+    const shell = css.filter(a => a.includes('/admin-shell.css'));
+    const admin = page !== 'login.html' && page !== 'mirror.html';
+    assert.equal(shell.length, Number(admin), page);
+    if (!admin) continue;
+    const local = css.find(a => a.includes('/'+page.replace('.html','-page.css')));
+    if (local) assert.ok(css.indexOf(shell[0]) < css.indexOf(local), page);
+  }
 });

@@ -16,6 +16,14 @@
       "path": "/api/account/password-reminder/dismiss",
       "method": "POST"
     },
+    "notifications.list": {
+      "path": "/api/notifications",
+      "method": "GET"
+    },
+    "notifications.markRead": {
+      "path": "/api/notifications/read",
+      "method": "POST"
+    },
     "login.sessions": {
       "path": "/api/admin/login-sessions",
       "method": "GET"
@@ -82,6 +90,46 @@
     },
     "devices.release": {
       "path": "/api/devices/:deviceId/control/release",
+      "method": "POST"
+    },
+    "logs.list": {
+      "path": "/api/admin/runtime-logs",
+      "method": "GET"
+    },
+    "logs.audit": {
+      "path": "/api/admin/logs",
+      "method": "GET"
+    },
+    "logs.audit.facets": {
+      "path": "/api/admin/logs/facets",
+      "method": "GET"
+    },
+    "logs.audit.detail": {
+      "path": "/api/admin/logs/:id",
+      "method": "GET"
+    },
+    "logs.integrity": {
+      "path": "/api/admin/logs/integrity-check",
+      "method": "POST"
+    },
+    "logs.storage": {
+      "path": "/api/admin/logs/storage",
+      "method": "GET"
+    },
+    "logs.cleanup": {
+      "path": "/api/admin/logs/cleanup",
+      "method": "POST"
+    },
+    "logs.retention": {
+      "path": "/api/admin/settings",
+      "method": "GET"
+    },
+    "logs.retention.update": {
+      "path": "/api/admin/settings",
+      "method": "PUT"
+    },
+    "logs.export": {
+      "path": "/api/admin/logs/export",
       "method": "POST"
     },
     "logs.export.full": {
@@ -161,6 +209,7 @@
       "<link rel=\"stylesheet\" href=\"/static/css/switch.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/segmented.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/admin-dashboard.css\">",
+      "<link rel=\"stylesheet\" href=\"/static/css/admin-shell.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/admin-page.css\">",
       "<script defer src=\"/static/shared/admin-shell.js\"></script>",
       "<script src=\"/static/shared/audit-mapping.js\"></script>",
@@ -181,6 +230,7 @@
       "<script src=\"/static/shared/access-status.js\"></script>",
       "<link rel=\"stylesheet\" href=\"/static/css/switch.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/segmented.css\">",
+      "<link rel=\"stylesheet\" href=\"/static/css/admin-shell.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/devices-page.css\">",
       "<script src=\"/static/shared/audit-mapping.js\"></script>",
       "<script src=\"/static/shared/dashboard-state.js\"></script>",
@@ -202,6 +252,7 @@
       "<script src=\"/static/shared/access-status.js\"></script>",
       "<link rel=\"stylesheet\" href=\"/static/css/switch.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/segmented.css\">",
+      "<link rel=\"stylesheet\" href=\"/static/css/admin-shell.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/users-page.css\">",
       "<script src=\"/static/shared/audit-mapping.js\"></script>",
       "<script src=\"/static/shared/dashboard-state.js\"></script>",
@@ -223,6 +274,7 @@
       "<script src=\"/static/shared/access-status.js\"></script>",
       "<link rel=\"stylesheet\" href=\"/static/css/switch.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/segmented.css\">",
+      "<link rel=\"stylesheet\" href=\"/static/css/admin-shell.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/alas-page.css\">",
       "<script src=\"/static/shared/audit-mapping.js\"></script>",
       "<script src=\"/static/shared/dashboard-state.js\"></script>",
@@ -245,6 +297,7 @@
       "<script src=\"/static/shared/access-status.js\"></script>",
       "<link rel=\"stylesheet\" href=\"/static/css/switch.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/segmented.css\">",
+      "<link rel=\"stylesheet\" href=\"/static/css/admin-shell.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/quality-page.css\">",
       "<script src=\"/static/shared/audit-mapping.js\"></script>",
       "<script src=\"/static/shared/dashboard-state.js\"></script>",
@@ -323,10 +376,9 @@
       "<script src=\"/static/shared/access-status.js\"></script>",
       "<link rel=\"stylesheet\" href=\"/static/css/switch.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/segmented.css\">",
+      "<link rel=\"stylesheet\" href=\"/static/css/admin-shell.css\">",
       "<link rel=\"stylesheet\" href=\"/static/css/logs-page.css\">",
       "<script src=\"/static/shared/audit-mapping.js\"></script>",
-      "<script src=\"/static/shared/dashboard-state.js\"></script>",
-      "<script src=\"/static/shared/v2-adapter.js\"></script>",
       "<script defer src=\"/static/shared/admin-shell.js\"></script>",
       "<link rel=\"stylesheet\" href=\"/static/css/runtime-settings.css\">",
       "<script defer src=\"/static/shared/runtime-settings.js\"></script>",
