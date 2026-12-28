@@ -47,8 +47,6 @@ POST /api/devices/{device_id}/control/release
 GET /api/alas/status
 GET /api/alas/configs
 POST /api/alas/toggle
-GET /api/alas/exit-guard
-PUT /api/alas/exit-guard
 PUT /api/alas/config-fields
 GET /api/alas/config-fields
 GET /api/admin/overview
@@ -115,7 +113,6 @@ POST /api/admin/login-guard/unlock
 PUT /api/admin/settings
 POST /api/admin/settings/maintenance
 POST /api/admin/settings/reset
-POST /api/admin/settings/restart
 GET /api/admin/settings/export
 POST /api/admin/settings/import
 GET /api/admin/workbench

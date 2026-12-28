@@ -117,35 +117,6 @@ test('short GOP catches sustained lag only, restores normal speed and leaves oth
   assert.equal(videoEl.currentTime, 1);
 });
 
-test('touch diagnostics separate missing sequences, unsubmitted packets and browser drops', () => {
-  let finish, stats, drops = 4, now = 100;
-  const el = Object.assign(new EventTarget(), {
-    requestVideoFrameCallback() {}, getVideoPlaybackQuality: () => ({ droppedVideoFrames: drops })
-  });
-  const ctx = { state: { videoEl: el, watchActive: true, rawV2Transport: 'raw-v2', rawV2SequenceSeen: true,
-    rawV2Sequence: 0xffffffff }, document: new EventTarget(), performance: {now: () => now},
-    window: { setTimeout(fn) { finish = fn; return 1; }, clearTimeout() {} },
-    mediaRouteSnapshot: () => ({media:'raw-v2'}),
-    videoRecordAllowed: () => true, videoRecord(k,l,t,data) { stats = data; } };
-  vm.runInNewContext(section('var touchProbe = null;', 'function ensurePlayer()') +
-    'recordTouchCadence();', ctx);
-  ctx.touchProbe({ sequence: 1 });
-  ctx.touchProbe.fed();
-  ctx.touchProbe({ sequence: 5 });
-  drops += 2;
-  el.dispatchEvent(new Event('seeking'));
-  now += 2000;
-  finish();
-  el.dispatchEvent(new Event('seeking'));
-  assert.deepEqual([stats.received, stats.fed, stats.missing_sequences, stats.browser_dropped, stats.seeks],
-    [2, 1, 3, 2, 1]);
-  assert.equal(stats.receive_gap_ms, 0);
-  assert.equal(stats.decoded, null);
-  assert.equal(stats.first_compositor_frame_ms, null);
-  assert.equal(stats.android_applied_ms, null);
-  assert.equal(ctx.touchProbe, null);
-});
-
 test('sourceopen drains only the latest IDR chain once', () => {
   const seen = [];
   const p = { mseReady:false, feed(input){seen.push(input.video[3]);} };

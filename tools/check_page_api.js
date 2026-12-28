@@ -40,16 +40,78 @@ test('admin controls use direct HTTP routes without loading the player', async (
   }
 });
 
-// A single catalog response contains presets and the effective viewer policy.
-test('quality uses one request per read or save, including administrator sessions', async () => {
+// Run the same dispatcher and snapshot adapter as the workbench without opening a browser.
+function workbenchClient(notify = () => {}) {
   const window = {ScrcpyGateConfig:{endpoints}};
   const document = {addEventListener() {}};
-  const ctx = {window, document};
+  window.dispatchEvent = notify;
+  const ctx = {window, document, CustomEvent:class {
+    constructor(type, options) { this.type = type; this.detail = options.detail; }
+  }};
   for (const name of ['api','session','v2-adapter']) {
     vm.runInNewContext(fs.readFileSync(require.resolve('../static/shared/'+name+'.js'),'utf8'),ctx);
   }
   window.ScrcpyGateSession.current = () => ({roleKey:'admin'});
-  const api = window.ScrcpyGateApi, calls = [];
+  return window.ScrcpyGateApi;
+}
+
+// A failed read must never multiply requests or bypass the permission-scoped snapshot.
+test('devices keep one snapshot per refresh, including network failures', async () => {
+  const api = workbenchClient(), calls = [];
+  let error;
+  api.request = async path => {
+    calls.push(path);
+    if (error) throw error;
+    return {user:{role:'admin'}, devices:[{id:'dev_a',name:'Phone',can_view:true}],
+      admin_devices:[{id:'a',public_id:'dev_a'}], admin_sessions:[], alas_assignments:[]};
+  };
+  const first = await api.configured('devices.list');
+  assert.equal(first.items[0].internalId, 'a');
+  for (error of [{code:'TIMEOUT'}, {code:'NETWORK_ERROR'}, {detail:{status:404}}, {detail:{status:405}}]) {
+    await assert.rejects(api.configured('devices.list'), reason => reason === error);
+  }
+  error = {detail:{status:429}};
+  const last = await api.configured('devices.list');
+  assert.equal(last.stale, true);
+  assert.equal(last.items[0].id, 'dev_a');
+  assert.deepEqual(calls, Array(6).fill('/api/workbench/snapshot'));
+});
+
+// The picture controls must still initialize when local recording UI is simplified.
+test('every workbench drawer retains its own event backdrop', () => {
+  const html = fs.readFileSync(require.resolve('../static/pages/mirror.html'), 'utf8');
+  for (const id of ['vp','ap','up','tl']) {
+    assert.ok(html.includes('id="'+id+'-panel"'));
+    assert.ok(html.includes('id="'+id+'-backdrop"'), id);
+  }
+});
+
+// Repeated device reads must not force live ALAS discovery or reset the grid timer.
+test('ALAS availability is announced initially and only when it changes', async () => {
+  const events = [];
+  const api = workbenchClient(e => {
+    if (e.type === 'scrcpygate:workbench-alas-availability') events.push(e.detail.enabled);
+  });
+  for (const enabled of [false, false, true, true, false]) {
+    api.request = async () => ({user:{role:'user'}, devices:[], alas_enabled:enabled});
+    await api.configured('devices.list', {force:true});
+  }
+  assert.deepEqual(events, [false,true,false]);
+});
+
+// Permissions and expiry are managed by the administrator.
+test('the workbench offers no unsupported permission or renewal action', () => {
+  const api = workbenchClient();
+  for (const name of ['permissions.request','devices.permission.request','account.renewal.request','users.renewal.request']) {
+    assert.equal(api.isConfigured(name), false, name);
+  }
+  const html = fs.readFileSync(require.resolve('../static/pages/mirror.html'), 'utf8');
+  assert.doesNotMatch(html, /noperm-apply|expired-renew/);
+});
+
+// A single catalog response contains presets and the effective viewer policy.
+test('quality uses one request per read or save, including administrator sessions', async () => {
+  const api = workbenchClient(), calls = [];
   api.request = async (path, opts) => {
     calls.push([path,opts.method]);
     return {defaults:{profile:'balanced'}, effective:{profile:'balanced'}, max_session_minutes:90,
@@ -85,4 +147,49 @@ test('dashboard and security panels point to live section labels', () => {
 test('access, runtime and audit CSV share escaping without the V2 adapter', () => {
   const csv = client().toCsv(['account','path'], [{account:'  =1+1',path:'/a,"b"'}]);
   assert.equal(csv, '\ufeffaccount,path\r\n\'  =1+1,"/a,""b"""');
+});
+
+// Common stop controls stay visible while one advanced disclosure preserves mode-specific settings.
+test('quality stop policies expose applicable timers and open the encoder cleanup field', () => {
+  const html = fs.readFileSync(require.resolve('../static/pages/quality.html'),'utf8');
+  const quality = fs.readFileSync(require.resolve('../static/shared/quality-page.js'),'utf8');
+  const runtime = fs.readFileSync(require.resolve('../static/shared/runtime-settings.js'),'utf8');
+  const i18n = fs.readFileSync(require.resolve('../static/shared/i18n.js'),'utf8');
+  const session = html.slice(html.indexOf('id="seg-panel-session"'), html.indexOf('id="seg-panel-runtime"'));
+  assert.equal((session.match(/<details\b/g) || []).length, 1);
+  assert.match(session, /id="stop-policy-main"/);
+  assert.match(session, /data-open-transport-settings="MIRROR_VIEWER_DISCONNECT_GRACE"/);
+  const main = session.slice(session.indexOf('id="stop-policy-main"'), session.indexOf('<details'));
+  for (const name of ['control_idle_minutes','viewer_focus_timeout_seconds','viewer_warning_seconds']) {
+    assert.ok(main.includes('id="' + name + '"'), name);
+    assert.equal(session.split('id="' + name + '"').length, 2);
+  }
+  const toggle = quality.match(/function syncFocusRows\(\) \{[\s\S]*?\n      \}/)[0];
+  // Exercise the policy toggle with lightweight DOM nodes to verify both modes.
+  function policyState(enabled) {
+    const nodes = new Map();
+    const context = {
+      current: {viewer_focus_enabled:enabled},
+      tr: value => value,
+      $: id => {
+        if (!nodes.has(id)) nodes.set(id, {hidden:false,open:false,textContent:''});
+        return nodes.get(id);
+      }
+    };
+    vm.runInNewContext(toggle+'\nsyncFocusRows()', context);
+    return nodes;
+  }
+  const focused = policyState(true), independent = policyState(false);
+  assert.equal(focused.get('stop-policy-advanced').open, false);
+  assert.equal(focused.get('row-viewer_focus_timeout_seconds').hidden, false);
+  assert.equal(focused.get('row-viewer_focus_grace_seconds').hidden, false);
+  assert.equal(focused.get('stop-policy-independent').hidden, true);
+  assert.equal(independent.get('stop-policy-advanced').open, true);
+  assert.equal(independent.get('row-viewer_focus_timeout_seconds').hidden, true);
+  assert.equal(independent.get('stop-policy-independent').hidden, false);
+  assert.match(runtime, /selectGroup\('transport'\);\s*if \(field\) reveal\(\$\(field\)\)/);
+  for (const copy of ['自动释放空闲控制权、停止无人观看的编码，并在到期前提醒','常用停止策略','更多停止策略',
+    '最后一名观看者离开后停止编码设置','离开页面后停止观看','焦点模式下，页面停止倒计时在失焦宽限期结束后开始。']) {
+    assert.ok(i18n.includes("'"+copy+"':"), copy);
+  }
 });

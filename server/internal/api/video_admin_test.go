@@ -33,6 +33,21 @@ func TestRuntimeEditor(t *testing.T) {
 		t.Fatal("unrecognized settings in editor", values)
 	}
 	a, b := load("quality"), load("site")
+	fields := map[string]M{}
+	for _, raw := range a["fields"].([]any) {
+		field := raw.(M)
+		fields[field["name"].(string)] = field
+	}
+	for _, name := range []string{"probe_timeout", "VIDEO_QUEUE_SOFT_LIMIT", "VIDEO_RESET_COOLDOWN"} {
+		if fields[name]["advanced"] != true {
+			t.Fatalf("%s should stay available as an advanced setting", name)
+		}
+	}
+	save(a, M{"probe_timeout": float64(6)}, 200)
+	if s.cfg.Int("probe_timeout", 0) != 6 {
+		t.Fatal("advanced runtime setting was not applied")
+	}
+	a = load("quality")
 	save(a, M{"unknown_setting": "unsupported"}, 422)
 	if len(b["diagnostics"].([]any)) < 4 || len(a["diagnostics"].([]any)) != 0 {
 		t.Fatal("site deployment diagnostics")

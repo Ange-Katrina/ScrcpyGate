@@ -19,12 +19,6 @@ CREATE TABLE IF NOT EXISTS audit_log (
             action TEXT NOT NULL,
             detail TEXT NOT NULL DEFAULT ''
         , event_id TEXT, request_id TEXT NOT NULL DEFAULT '', actor_role TEXT NOT NULL DEFAULT 'unknown', target_type TEXT NOT NULL DEFAULT '', target_id TEXT NOT NULL DEFAULT '', outcome TEXT NOT NULL DEFAULT 'unknown', reason TEXT NOT NULL DEFAULT '', severity TEXT NOT NULL DEFAULT 'info', source_ip TEXT NOT NULL DEFAULT '', user_agent TEXT NOT NULL DEFAULT '', metadata_json TEXT NOT NULL DEFAULT '{}', schema_version INTEGER NOT NULL DEFAULT 1, prev_hash TEXT NOT NULL DEFAULT '', event_hash TEXT NOT NULL DEFAULT '', dedupe_key TEXT);
-CREATE TABLE IF NOT EXISTS user_alas_preferences (
-            username TEXT PRIMARY KEY,
-            restart_on_exit INTEGER NOT NULL DEFAULT 0 CHECK(restart_on_exit IN (0, 1)),
-            updated_at INTEGER NOT NULL,
-            FOREIGN KEY(username) REFERENCES users(username) ON DELETE CASCADE
-        );
 CREATE TABLE IF NOT EXISTS alas_instance_guards (
             config_key TEXT PRIMARY KEY,
             config_name TEXT NOT NULL,

@@ -12,7 +12,7 @@
   var labels = {
     encoder: ['视频编码', 'Video encoder', '下次投屏生效，设备上限仍受全局和硬件限制。', 'Applies to new streams. Global and hardware limits still apply.'],
     transport: ['传输与连接', 'Transport and connections', '新设置不打断当前投屏。队列软限制须小于容量。', 'Changes leave active streams running. Keep the queue soft limit below capacity.'],
-    adb: ['ADB 与设备探测', 'ADB and discovery', '下次检测生效。转屏兼容模式需要重新投屏。', 'Applies on the next check. Restart capture for rotation changes.'],
+    adb: ['ADB 与设备探测', 'ADB and discovery', '下次检测生效。', 'Applies on the next check.'],
     sessions: ['会话策略', 'Session policy', '有效期和数量上限用于新登录。已有会话保留原到期时间，续期受最长时限约束。', 'These limits apply to new logins. Existing sessions keep their expiry and absolute renewal limit.'],
     login: ['登录页', 'Login page', '刷新登录页后生效。公告公开可见，请勿填写敏感信息。', 'Reload the login page to see changes. Notices are public. Keep sensitive information out.'],
     logs: ['日志与记录', 'Logs and history', '应用日志设置立即生效。', 'Application logging changes immediately.']
@@ -66,6 +66,11 @@
         if (!row.hidden) match = true;
       });
       section.hidden = query ? !match : section.dataset.group !== selected;
+      var advanced = section.querySelector('.runtime-advanced');
+      if (advanced) {
+        advanced.hidden = !advanced.querySelector('.runtime-row:not([hidden])');
+        if (query && !advanced.hidden) advanced.open = true;
+      }
       if (!section.hidden) visible = true;
     });
     nav.querySelectorAll('button').forEach(function (button) {
@@ -86,8 +91,11 @@
     filter();
   }
   function reveal(input) {
+    var advanced = input.closest('.runtime-advanced');
+    if (advanced) advanced.open = true;
     selectGroup(input.closest('.runtime-section').dataset.group);
-    input.focus();
+    // The calling tab may still be hidden or waiting for its fieldset to be enabled.
+    requestAnimationFrame(function () { input.focus(); });
   }
   function addGroup(name, count, section) {
     var button = el('button'), icon = el('i'), caption = el('span');
@@ -139,7 +147,7 @@
       (f.rule || [true, false]).forEach(function (v) { input.add(new Option(display(v), String(v))); });
     }
     function describeSource() {
-      var sources = {yaml:'YAML', compose:'Compose', env:'ENV', default:text('默认', 'Default'), global:text('全局', 'Global')};
+      var sources = {yaml:text('旧版 YAML', 'Legacy YAML'), compose:'Compose', env:'ENV', default:text('默认', 'Default'), global:text('全局', 'Global')};
       var fallback = f.default === '' ? text('空', 'Empty') : display(f.default);
       source.textContent = (custom ? text('已覆盖 · ', 'Override · ') : '') + sources[f.source] + ' ' + fallback +
         (numeric ? '  (' + f.rule.join('–') + ')' : '');
@@ -267,7 +275,14 @@
       });
       if (video) addGroup(name, fields.length, section);
       section.append(title, hint);
-      fields.forEach(function (f) { addField(section, f); });
+      var advanced = fields.some(function (f) { return f.advanced; }) ? el('details', 'runtime-advanced') : null;
+      if (advanced) {
+        var summary = el('summary');
+        translations.push(function () { summary.textContent = text('高级设置', 'Advanced settings'); });
+        advanced.appendChild(summary);
+      }
+      fields.forEach(function (f) { addField(f.advanced ? advanced : section, f); });
+      if (advanced) section.appendChild(advanced);
       root.appendChild(section);
     });
     if (video) {
@@ -295,7 +310,7 @@
       ? text('配置已更改，请重新加载', 'Settings changed. Reload to continue.')
       : api.errorMessage(error);
   }
-  function load(next, preferredGroup) {
+  function load(next, preferredGroup, preferredField) {
     if (busy) return false;
     if (dirty && !window.confirm(text('放弃未保存的修改？', 'Discard unsaved changes?'))) {
       if (devices) devices.value = scope;
@@ -306,6 +321,7 @@
     api.request(url, {query: {area: area, device_id: next}, force: true}).then(function (data) {
       render(data, next);
       if (preferredGroup) selectGroup(preferredGroup);
+      if (preferredField) reveal($(preferredField));
     }).catch(function (error) {
       if (devices) devices.value = scope;
       showError(error);
@@ -377,10 +393,11 @@
   });
   if (window.ScrcpyGateI18n) window.ScrcpyGateI18n.on(localize);
   window.ScrcpyGateRuntimeSettings = {
-    openTransport: function () {
+    openTransport: function (field) {
       if (!video || busy) return false;
-      if (!config || scope) return load('', 'transport');
+      if (!config || scope) return load('', 'transport', field);
       selectGroup('transport');
+      if (field) reveal($(field));
       return true;
     },
     ensureLoaded: function () { if (!config && !busy) load(''); },

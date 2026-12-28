@@ -155,20 +155,3 @@ func (s *Server) alasMatches(w http.ResponseWriter, r *http.Request) {
 	}
 	reply(w, 200, out)
 }
-
-// monitorHealth checks only configured instance guards and leaves uncertain states untouched.
-func (s *Server) monitorHealth(ctx context.Context) {
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			v, e := s.alasSettingsSnapshot()
-			if e == nil && v.enabled && !v.keyFailed {
-				s.checkALASGuards(ctx, v)
-			}
-		}
-	}
-}

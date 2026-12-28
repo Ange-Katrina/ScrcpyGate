@@ -1,4 +1,4 @@
-"""Bounded, DNS-pinned HTTP transport used by both ScrcpyGate entrypoints."""
+"""Deliver a notification through the selected OnePush channel."""
 from __future__ import annotations
 
 import ipaddress
@@ -11,8 +11,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
-from app.alas_network import _NoRedirectHandler, _PinnedHTTPHandler, _PinnedHTTPSHandler
-from app.alas_response import ResponseBodyTooLarge, read_bounded_response
+from .transport import NoRedirectHandler, PinnedHTTPHandler, PinnedHTTPSHandler, read_response
 
 
 def _resolved_target(url: str) -> str:
@@ -109,18 +108,16 @@ def send(config: dict, variables: dict[str, str]) -> None:
             raise ValueError("notification_request_unsupported")
         request = Request(target, data=body, headers=headers, method=method.upper())
         opener = build_opener(
-            ProxyHandler({}), _NoRedirectHandler(), _PinnedHTTPHandler(address), _PinnedHTTPSHandler(address)
+            ProxyHandler({}), NoRedirectHandler(), PinnedHTTPHandler(address), PinnedHTTPSHandler(address)
         )
         try:
             with opener.open(request, timeout=5) as upstream:
-                content = read_bounded_response(upstream, 65536, chunk_size=8192)
+                content = read_response(upstream)
                 status_code = upstream.status
                 response_headers = dict(upstream.headers)
         except HTTPError as exc:
             exc.close()
             raise ValueError("notification_http_error") from None
-        except ResponseBodyTooLarge:
-            raise ValueError("notification_response_too_large") from None
         response = requests.Response()
         response.status_code = status_code
         response.url = target

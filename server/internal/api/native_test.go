@@ -157,7 +157,7 @@ func TestHealthChecksStopWithContext(t *testing.T) {
 	s, _ := fixture(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	s.monitorHealth(ctx)
+	s.MonitorALAS(ctx)
 	if ctx.Err() == nil {
 		t.Fatal("guard worker did not observe shutdown")
 	}

@@ -54,5 +54,7 @@ func TestSiteSettings(t *testing.T) {
 		t.Fatal("round trip")
 	}
 	request("POST", "settings/maintenance", M{"action": "clean-sessions"}, 200)
-	request("POST", "settings/restart", M{}, 400)
+	if w := call(s, "POST", "/api/admin/settings/restart", "{}", sid, k); w.Code != 404 {
+		t.Fatalf("unexpected service restart route: %d", w.Code)
+	}
 }

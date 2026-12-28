@@ -55,7 +55,7 @@
     publicDevicesStale: false,
     publicDevicesStaleAt: 0,
     userRole: '',
-    alasEnabled: false,
+    alasEnabled: null,
     workbenchAlasVisible: true,
     workbenchFeatures: null,   // 投屏管理下发的功能开关；null = 未知（全部启用）
     workbenchLayout: null,     // 投屏管理下发的底部菜单编排；null = 未知（默认排布）
@@ -78,7 +78,6 @@
     videoRecord: [],
     videoRecordSeq: 0,
     videoRecordSubs: [],
-    videoRecordFirstAt: 0,
     videoRecordLastRateAt: 0,
     videoRecordLastRateMbps: null,
     videoRecordLastSize: '',
@@ -93,12 +92,6 @@
     videoRateBytes: 0,      // 当前统计窗口内收到的视频字节数
     videoRateFrames: 0,     // 当前统计窗口内收到的帧数（算实测帧率）
     videoFps: 0,            // 最近一个窗口的接收帧率
-    videoRaw: [],           // 原始数据层（ws-in / ws-out / packet / api / state / env）
-    videoRawSeq: 0,
-    videoRawBytes: 0,
-    videoRawDropped: 0,
-    videoRawFirstAt: 0,
-    videoRawSubs: null,
     videoRateMbps: 0,       // 最近一次实测码率(Mbps, 一位小数)
     videoRateTimer: null,
     playerRecoveryTimer: null,
@@ -243,12 +236,8 @@
   }
   function apiRequest(path, opts) {
     opts = opts || {};
-    var startedAt = Date.now();
     var method = String(opts.method || 'GET').toUpperCase();
     var body = opts.body;
-    // Credential forms must never enter optional mirroring diagnostic exports.
-    var privateForm = /^\/api\/(?:auth|account|admin\/(?:users|alas))(?:\/|\?|$)/.test(path);
-    var recordedBody = privateForm || body === undefined ? null : body;
     return Api.request(path, {
       method: method,
       query: opts.query,
@@ -257,48 +246,7 @@
       force: opts.force === true,
       cache: opts.cache,
       coalesce: opts.coalesce
-    }).then(function (payload) {
-      media?.rawRecord('api', method + ' ' + path, {
-        method: method,
-        url: path,
-        query: opts.query || null,
-        body: recordedBody,
-        ok: true,
-        status: Number(payload && payload.status_code) || 200,
-        ms: Date.now() - startedAt,
-        // 响应原文只对投屏相关接口保留（设备列表之类的整页数据太占地方）。
-        response: apiRawResponseWanted(path) ? truncateRaw(payload) : null
-      });
-      return payload;
-    }).catch(function (error) {
-      media?.rawRecord('api', method + ' ' + path + ' FAILED', {
-        method: method,
-        url: path,
-        query: opts.query || null,
-        body: recordedBody,
-        ok: false,
-        status: httpStatus(error),
-        ms: Date.now() - startedAt,
-        error: privateForm ? null : String((error && (error.message || error.detail)) || error)
-      });
-      throw error;
     });
-  }
-
-  function apiRawResponseWanted(path) {
-    var text = String(path || '');
-    return text.indexOf('/mirror/') >= 0 || text.indexOf('/ws') >= 0;
-  }
-
-  function truncateRaw(value, limit) {
-    var max = limit || 4000;
-    try {
-      var text = typeof value === 'string' ? value : JSON.stringify(value);
-      if (text == null) return null;
-      return text.length > max ? (text.slice(0, max) + '…(truncated ' + text.length + ')') : text;
-    } catch (e) {
-      return null;
-    }
   }
 
   function apiGet(path, query) { return apiRequest(path, { query: query }); }
@@ -864,60 +812,35 @@
     return out;
   }
 
-  function mergeDevicePayload(payload, adminResults) {
-      payload = payload || {};
-      adminResults = adminResults || [];
-      var hasSnakeVisibility = Object.prototype.hasOwnProperty.call(payload, 'workbench_alas_visible');
-      var hasCamelVisibility = Object.prototype.hasOwnProperty.call(payload, 'workbenchAlasVisible');
-      if (hasSnakeVisibility || hasCamelVisibility) {
-        var rawVisibility = hasSnakeVisibility ? payload.workbench_alas_visible : payload.workbenchAlasVisible;
-        var nextVisibility = settingBoolean(rawVisibility, true);
-        if (nextVisibility !== state.workbenchAlasVisible) {
-          state.workbenchAlasVisible = nextVisibility;
-          try {
-            window.dispatchEvent(new CustomEvent('scrcpygate:workbench-alas-visibility', {
-              detail: { visible: state.workbenchAlasVisible }
-            }));
-          } catch (error) {}
-        }
+  // Apply only the role-scoped fields in the current gateway snapshot.
+  function applyDeviceSnapshot(payload) {
+      var user = payload.user || {};
+      var admin = user.role === 'admin' || user.is_admin === true;
+      state.userRole = admin ? 'admin' : 'user';
+      var visible = payload.workbench_alas_visible !== false;
+      if (visible !== state.workbenchAlasVisible) {
+        state.workbenchAlasVisible = visible;
+        window.dispatchEvent(new CustomEvent('scrcpygate:workbench-alas-visibility', { detail: { visible } }));
       }
-      try {
-        state.alasEnabled = payload.alas_enabled !== false;
-        window.dispatchEvent(new CustomEvent('scrcpygate:workbench-alas-availability', {
-          detail: { enabled: state.alasEnabled }
-        }));
-      } catch (error) {}
+      var enabled = payload.alas_enabled !== false;
+      if (enabled !== state.alasEnabled) {
+        state.alasEnabled = enabled;
+        window.dispatchEvent(new CustomEvent('scrcpygate:workbench-alas-availability', { detail: { enabled } }));
+      }
+      var features = workbenchFeatureFlags(payload.workbench_features);
+      var layout = workbenchMenuLayout(payload.workbench_layout);
+      if (!sameFeatureFlags(features, state.workbenchFeatures) || !sameWorkbenchLayout(layout, state.workbenchLayout)) {
+        state.workbenchFeatures = features;
+        state.workbenchLayout = layout;
+        window.dispatchEvent(new CustomEvent('scrcpygate:workbench-features', { detail: { features, layout } }));
+      }
       var devices = payload.devices || [];
       var sessions = payload.sessions || {};
-      var hasSnakeFeatures = Object.prototype.hasOwnProperty.call(payload, 'workbench_features');
-      var hasCamelFeatures = Object.prototype.hasOwnProperty.call(payload, 'workbenchFeatures');
-      var hasSnakeLayout = Object.prototype.hasOwnProperty.call(payload, 'workbench_layout');
-      var hasCamelLayout = Object.prototype.hasOwnProperty.call(payload, 'workbenchLayout');
-      if (hasSnakeFeatures || hasCamelFeatures || hasSnakeLayout || hasCamelLayout) {
-        var nextFeatures = state.workbenchFeatures;
-        if (hasSnakeFeatures || hasCamelFeatures) {
-          var rawFeatures = hasSnakeFeatures ? payload.workbench_features : payload.workbenchFeatures;
-          nextFeatures = workbenchFeatureFlags(rawFeatures);
-        }
-        var nextLayout = state.workbenchLayout;
-        if (hasSnakeLayout || hasCamelLayout) {
-          var rawLayout = hasSnakeLayout ? payload.workbench_layout : payload.workbenchLayout;
-          nextLayout = workbenchMenuLayout(rawLayout);
-        }
-        if (!sameFeatureFlags(nextFeatures, state.workbenchFeatures) || !sameWorkbenchLayout(nextLayout, state.workbenchLayout)) {
-          state.workbenchFeatures = nextFeatures;
-          state.workbenchLayout = nextLayout;
-          try {
-            window.dispatchEvent(new CustomEvent('scrcpygate:workbench-features', {
-              detail: { features: state.workbenchFeatures, layout: state.workbenchLayout }
-            }));
-          } catch (error) {}
-        }
-      }
-      var adminList = (adminResults[0] && adminResults[0].devices) || [];
-      var alasAssignments = (adminResults[2] && (adminResults[2].assignments || adminResults[2].bindings)) || [];
+      var adminList = admin && payload.admin_devices || [];
+      var alasAssignments = admin && payload.alas_assignments || [];
+      var viewers = admin && payload.admin_sessions || [];
       var liveViewerMap = {};
-      ((adminResults[1] && (adminResults[1].sessions || adminResults[1].items)) || []).forEach(function (viewer) {
+      viewers.forEach(function (viewer) {
         var key = String(viewer.device_id || '');
         if (!key) return;
         if (!liveViewerMap[key]) liveViewerMap[key] = [];
@@ -964,60 +887,17 @@
       return list;
   }
 
-  function fetchDevicesEnriched(baseOnly, options) {
-    // One snapshot is the normal path. The old three-request enrichment remains
-    // a compatibility fallback only for older deployments that return 404/405.
-    var current = window.ScrcpyGateSession && window.ScrcpyGateSession.current && window.ScrcpyGateSession.current();
-    var knownRole = state.userRole || (current && (current.roleKey === 'admin' || current.role === '管理员' || current.isAdmin === true ? 'admin' : 'user'));
-    options = options || {};
-    function readDevices(path) {
-      return apiRequest(path, { cache: options.cache, force: options.force });
+  // Keep the last successful result during rate limiting without issuing more requests.
+  async function fetchDeviceSnapshot(options = {}) {
+    try {
+      const snapshot = await apiRequest('/api/workbench/snapshot', { cache: options.cache, force: options.force });
+      return applyDeviceSnapshot(snapshot);
+    } catch (error) {
+      if (![429, 444].includes(httpStatus(error)) && !['EDGE_CHALLENGE', 'WAF_BLOCKED'].includes(error?.code)) throw error;
+      state.publicDevicesStale = true;
+      state.publicDevicesStaleAt = Date.now();
+      return state.publicDevices.slice();
     }
-    var snapshot = readDevices('/api/workbench/snapshot').then(function (payload) {
-      // The snapshot is authoritative on a cold load. Reading the session
-      // cache before it resolves used to hide the admin supplement on the
-      // first render and then force a second refresh to recover it.
-      var snapshotUser = payload && payload.user || {};
-      var snapshotRole = snapshotUser.role === 'admin' || snapshotUser.is_admin === true ? 'admin' : 'user';
-      state.userRole = snapshotRole;
-      var adminResults = snapshotRole === 'admin' ? [
-        { devices: payload.admin_devices || [] },
-        { sessions: payload.admin_sessions || [] },
-        { assignments: payload.alas_assignments || [] }
-      ] : [{ devices: [] }, { sessions: [] }, { assignments: [] }];
-      return mergeDevicePayload(payload, adminResults);
-    });
-    return snapshot.catch(function (error) {
-      var status = httpStatus(error);
-      if (status === 429 || status === 444 || (error && (error.code === 'EDGE_CHALLENGE' || error.code === 'WAF_BLOCKED'))) {
-        // A gateway rejection must not fan out into more requests. Keep the
-        // last-shaped public device list and let the next bounded refresh retry.
-        state.publicDevicesStale = true;
-        state.publicDevicesStaleAt = Date.now();
-        return Promise.resolve(state.publicDevices.slice());
-      }
-      if (status && status !== 404 && status !== 405) throw error;
-      var emptyAdminSupplement = function () { return [{ devices: [] }, { sessions: [] }, { assignments: [] }]; };
-      var loadAdminSupplement = function () {
-        return Promise.all([
-          readDevices('/api/admin/devices').catch(function () { return { devices: [] }; }),
-          readDevices('/api/admin/sessions').catch(function () { return { sessions: [] }; }),
-          readDevices('/api/admin/alas/permissions').catch(function () { return { assignments: [] }; })
-        ]);
-      };
-      var adminSupplement = function () {
-        if (baseOnly || knownRole === 'user') return Promise.resolve(emptyAdminSupplement());
-        if (knownRole === 'admin') return loadAdminSupplement();
-        return apiGet('/api/me').then(function (me) {
-          var user = me && me.user || {};
-          state.userRole = user.role === 'admin' ? 'admin' : 'user';
-          return state.userRole === 'admin' ? loadAdminSupplement() : emptyAdminSupplement();
-        }).catch(function () { return emptyAdminSupplement(); });
-      };
-      return Promise.all([readDevices('/api/devices'), adminSupplement()]).then(function (results) {
-        return mergeDevicePayload(results[0], results[1]);
-      });
-    });
   }
 
   /* ---------------- 用户 ---------------- */
@@ -1223,7 +1103,7 @@
 
   function handlerDevicesList(opts) {
     var query = (opts && opts.query) || {};
-    return fetchDevicesEnriched(query.permission === 'watch', opts).then(function (list) {
+    return fetchDeviceSnapshot(opts).then(function (list) {
       if (query.permission === 'watch') {
         list = list.filter(function (d) { return d.permission !== false; });
       }
@@ -2073,7 +1953,7 @@
     var body = (opts && opts.body) || {};
     var request = {};
     if (body.expiryReminderDays !== undefined) request.expiryReminderDays = Number(body.expiryReminderDays);
-    if (!Object.keys(request).length) return handlerUnsupported('没有需要保存的账户策略');
+    if (!Object.keys(request).length) return Promise.reject(unsupportedError('没有需要保存的账户策略'));
     return apiPut('/api/admin/settings', request).then(function (payload) { return accountPolicyPayload(payload); });
   }
 
@@ -2116,10 +1996,6 @@
     err.name = 'ScrcpyGateApiError';
     err.detail = { status: 501, payload: { detail: detail || '该功能暂未支持' } };
     return err;
-  }
-
-  function handlerUnsupported(detail) {
-    return Promise.reject(unsupportedError(detail));
   }
 
   const media = window.ScrcpyGateMirrorTransport?.({
@@ -2182,11 +2058,7 @@
     },
     'logs.integrity': handlerLogsIntegrity,
     'notifications.list': handlerNotificationsList,
-    'notifications.markRead': handlerNotificationsMarkRead,
-    'permissions.request': function () { return handlerUnsupported('该功能暂未支持：请由管理员在后台直接调整权限'); },
-    'devices.permission.request': function () { return handlerUnsupported('该功能暂未支持：请由管理员在后台直接调整设备权限'); },
-    'account.renewal.request': function () { return handlerUnsupported('该功能暂未支持：请由管理员在后台延长账户有效期'); },
-    'users.renewal.request': function () { return handlerUnsupported('该功能暂未支持：请由管理员在后台延长账户有效期'); }
+    'notifications.markRead': handlerNotificationsMarkRead
   });
 
   window.ScrcpyGateV2 = {

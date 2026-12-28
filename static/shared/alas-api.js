@@ -226,7 +226,8 @@ window.ScrcpyGateAlasApi = function createAlasApi({
     var serverQuery = {};
     if (query.config) serverQuery.config = query.config;
     if (query.device_id) serverQuery.device_id = query.device_id;
-    return apiGet('/api/alas/status', serverQuery).then(function (payload) {
+    if (opts && opts.force) serverQuery.refresh = '1';
+    return apiRequest('/api/alas/status', { query:serverQuery, cache:false }).then(function (payload) {
       var status = payload.status || 'unknown';
       var labels = { running: '运行中', error: '异常', unbound: '未绑定', stopped: '已停止', disabled: '已禁用', disconnected: '已断开' };
       return {
@@ -269,8 +270,10 @@ window.ScrcpyGateAlasApi = function createAlasApi({
     'alas.relations.bulkUpdate': handlerAlasRelationBulk,
     'alas.connection.check': handlerAlasConnectionCheck,
     'alas.config.status': handlerAlasConfigStatus,
-    'alas.grid.status': function () {
-      return apiRequest('/api/admin/overview/alas', { force: true, cache: false });
+    'alas.grid.status': function (opts) {
+      return apiRequest('/api/admin/overview/alas', {
+        query: opts && opts.runtime ? { runtime: '1' } : {}, force: true, cache: false
+      });
     },
     // 仅在管理员明确发起匹配时写入设备绑定。
     'alas.autoBind': function () {

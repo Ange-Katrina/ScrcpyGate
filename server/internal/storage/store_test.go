@@ -23,6 +23,10 @@ func TestStore(t *testing.T) {
 	if e = db.QueryRow("select password_hash from users where username='admin'").Scan(&hash); e != nil || !CheckPassword("regression-password", hash) || CheckPassword("wrong", hash) {
 		t.Fatal(e)
 	}
+	var exitPreferences int
+	if e = db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='user_alas_preferences'").Scan(&exitPreferences); e != nil || exitPreferences != 0 {
+		t.Fatalf("fresh database created retired ALAS preferences table: %d, %v", exitPreferences, e)
+	}
 	if e = db.QueryRow("PRAGMA journal_mode").Scan(&mode); e != nil || mode != "wal" {
 		t.Fatal(e, mode)
 	}
@@ -53,6 +57,29 @@ func TestStore(t *testing.T) {
 	var n int
 	if e = db.QueryRow("SELECT count(*) FROM users WHERE password_hash=?", hash).Scan(&n); e != nil || n != 1 {
 		t.Fatal("overwrote admin", e)
+	}
+}
+
+// TestLegacyALASPreferencesRemainUntouched keeps the obsolete table for existing databases.
+func TestLegacyALASPreferencesRemainUntouched(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.InitAdmin("regression-password"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`CREATE TABLE user_alas_preferences (username TEXT PRIMARY KEY, restart_on_exit INTEGER, updated_at INTEGER);
+INSERT INTO user_alas_preferences VALUES ('admin',1,123);`); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Provision(); err != nil {
+		t.Fatal(err)
+	}
+	var enabled int
+	if err = db.QueryRow("SELECT restart_on_exit FROM user_alas_preferences WHERE username='admin'").Scan(&enabled); err != nil || enabled != 1 {
+		t.Fatalf("legacy preference was changed: %d, %v", enabled, err)
 	}
 }
 

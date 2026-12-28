@@ -29,7 +29,7 @@ func (s *Server) adminReports(r chi.Router) {
 	}
 }
 
-// overviewAlas keeps the initial dashboard independent of remote availability.
+// overviewAlas contacts the ALAS WebUI only for initial and manual refreshes.
 func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 	v, err := s.alasSettingsSnapshot()
 	if err != nil {
@@ -67,6 +67,9 @@ func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 		state = "error"
 		message = "ALAS unavailable"
 	}
+	if !configured || probe {
+		s.clearAlasStatuses()
+	}
 	if probe && configured {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
@@ -85,14 +88,39 @@ func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 		if err == nil {
 			statuses = s.configStatuses(ctx, v, nil, names)
 		}
-	} else if !configured {
+	} else if configured {
+		statuses = s.cachedAlasStatuses(v)
+		for _, status := range statuses {
+			name, _ := status["config"].(string)
+			if name != "" && !slices.Contains(names, name) {
+				names = append(names, name)
+				remote = append(remote, name)
+			}
+			checked, _ := status["checked_at"].(int64)
+			if checked == 0 || time.Since(time.Unix(checked, 0)) > 90*time.Second {
+				status["status"], status["task"], status["ok"] = "unknown", "", true
+				delete(status, "error")
+			}
+		}
+		for _, name := range bound {
+			if !slices.ContainsFunc(statuses, func(st M) bool { return st["config"] == name }) {
+				statuses = append(statuses, M{"config": name, "status": "unknown", "task": "", "ok": true})
+			}
+		}
+		if len(statuses) > 0 {
+			state = "stopped"
+		}
+	} else {
 		for _, name := range names {
 			statuses = append(statuses, M{"config": name, "status": state, "task": "", "ok": !v.enabled, "error": message})
 		}
 	}
 	running, failed := 0, 0
 	task := ""
+	var checkedAt int64
 	for _, st := range statuses {
+		checked, _ := st["checked_at"].(int64)
+		checkedAt = max(checkedAt, checked)
 		n, _ := st["config"].(string)
 		owner := owners[n]
 		st["username"], st["device_id"] = owner.User, owner.Device
@@ -103,7 +131,7 @@ func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 		}
 		if st["status"] == "unknown" {
 			state = "unknown"
-		} else if st["ok"] != true {
+		} else if st["ok"] == false {
 			failed++
 		}
 	}
@@ -116,7 +144,7 @@ func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 			state = "unreachable"
 		}
 	}
-	return M{"ok": !v.enabled || configured && failed == 0 && message == "", "settings": v.public(), "enabled": v.enabled, "password_set": v.password != "" || v.keyFailed, "configured": configured, "status": state, "task": task, "config": selected, "configs": names, "bound_configs": bound, "remote_configs": remote, "config_statuses": statuses, "config_count": len(names), "running_count": running, "error": message, "catalog_error": message, "bindings": bindings}, nil
+	return M{"ok": !v.enabled || configured && failed == 0 && message == "", "settings": v.public(), "enabled": v.enabled, "password_set": v.password != "" || v.keyFailed, "configured": configured, "status": state, "task": task, "config": selected, "configs": names, "bound_configs": bound, "remote_configs": remote, "config_statuses": statuses, "config_count": len(names), "running_count": running, "checked_at": checkedAt, "error": message, "catalog_error": message, "bindings": bindings}, nil
 }
 
 // auditRows decodes metadata without exposing any raw serialized field.
@@ -170,7 +198,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	only := strings.HasSuffix(r.URL.Path, "/alas")
 	probe, _ := strconv.ParseBool(r.URL.Query().Get("runtime"))
-	alas, e := s.overviewAlas(r.Context(), probe || only)
+	alas, e := s.overviewAlas(r.Context(), probe)
 	if e != nil {
 		fail(w, 503, "overview unavailable")
 		return

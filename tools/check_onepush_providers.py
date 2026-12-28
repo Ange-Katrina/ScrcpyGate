@@ -20,6 +20,33 @@ ROOT = Path(__file__).resolve().parents[1]
 class ChannelTests(unittest.TestCase):
     """Run each notifier up to the final transport boundary, without sending any messages."""
 
+    def test_pinned_notification_transport(self):
+        """Connect to the validated IP while retaining the TLS hostname and blocking redirects."""
+        from workers.onepush.transport import NoRedirectHandler, PinnedHTTPHandler, PinnedHTTPSHandler
+
+        for handler in [PinnedHTTPHandler("192.0.2.1"), PinnedHTTPSHandler("192.0.2.1")]:
+            with patch.object(handler, "do_open") as opened:
+                if isinstance(handler, PinnedHTTPSHandler):
+                    handler.https_open(None)
+                else:
+                    handler.http_open(None)
+                conn = opened.call_args.args[0]("notify.example.org")
+                self.assertEqual(conn.host, "notify.example.org")
+                with patch("socket.create_connection") as connect:
+                    conn._create_connection((conn.host, conn.port), 5)
+                    connect.assert_called_once_with(("192.0.2.1", conn.port), 5, None)
+        self.assertIsNone(NoRedirectHandler().redirect_request(None, None, 302, "", {}, "https://other.example.org"))
+
+    def test_delivery_response_limit(self):
+        """Reject oversized notification replies even if no length was declared."""
+        from workers.onepush.transport import read_response
+
+        for length, body in [("65537", b""), (None, b"x" * 65537)]:
+            response = io.BytesIO(body)
+            response.headers = {"Content-Length": length}
+            with self.assertRaisesRegex(ValueError, "notification_response_too_large"):
+                read_response(response)
+
     def test_catalog_and_loopback(self):
         """Verify the registry and exercise real local HTTP deliveries."""
         self.assertEqual(main(),0)

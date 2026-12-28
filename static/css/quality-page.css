@@ -1150,6 +1150,10 @@ html, body { margin:0; height:100%; }
     .param-group { padding:14px 15px 6px; border:1px solid var(--admin-line); border-radius:var(--page-radius-md); background:var(--admin-surface); }
     .param-group + .param-group { margin-top:12px; }
     .param-group-title { display:flex; align-items:center; gap:8px; margin:0 0 2px; padding-bottom:10px; border-bottom:1px solid var(--admin-line); font-size:12px; font-weight:600; color:var(--admin-text); letter-spacing:.01em; }
+    .policy-advanced > summary { cursor:pointer; }
+    .policy-advanced > summary::after { content:'›'; margin-left:auto; font-size:19px; transition:transform var(--motion-fast) var(--ease-fade); }
+    .policy-advanced[open] > summary::after { transform:rotate(90deg); }
+    .policy-advanced:not([open]) > summary { margin-bottom:0; padding-bottom:0; border-bottom:0; }
     .param-group-title i { display:grid; place-items:center; width:24px; height:24px; border-radius:var(--page-radius-xs); color:var(--admin-brand); background:var(--admin-brand-soft); }
     .param-group-title [data-lucide], .param-group-title.lucide { width:13px; height:13px; }
     .status-hero { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:clamp(10px,1vw,12px); padding:14px 16px 0; }

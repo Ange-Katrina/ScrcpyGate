@@ -52,7 +52,7 @@ jobs:
       - name: Check source syntax and repository boundaries
         run: |
           python tools/ci.py check-files
-          python -m ruff check --no-cache app/version.py app/alas_network.py app/alas_response.py tools workers/onepush rtc/check_lab.py
+          python -m ruff check --no-cache app/version.py tools workers/onepush rtc/check_lab.py
           while IFS= read -r -d '' file; do node --check "$file"; done < <(git ls-files -z 'static/*.js' 'static/**/*.js')
           for file in tools/*.sh rtc/*.sh; do sh -n "$file"; done
           git diff --check

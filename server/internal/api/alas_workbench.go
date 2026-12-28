@@ -49,7 +49,7 @@ func (s *Server) configStatuses(ctx context.Context, v alasSettingsSnapshot, sel
 		wg.Go(func() {
 			for i := range jobs {
 				if names[i] == selected["config"] {
-					out[i] = M{"config": names[i], "status": selected["status"], "task": selected["task"], "ok": selected["ok"]}
+					out[i] = M{"config": names[i], "status": selected["status"], "task": selected["task"], "ok": selected["ok"], "checked_at": selected["checked_at"]}
 				} else if ctx.Err() == nil {
 					out[i] = s.cachedAlasStatus(ctx, v, names[i])
 				} else {
@@ -189,6 +189,9 @@ func (s *Server) workbenchAlas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if action == "" {
+		if r.URL.Query().Get("refresh") == "1" {
+			s.invalidateAlasStatus(v, a.Name)
+		}
 		status := s.cachedAlasStatus(r.Context(), v, a.Name)
 		if status["status"] == "running" && a.Run {
 			s.armALASGuard(v, a.Name, u.Name)

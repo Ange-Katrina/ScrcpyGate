@@ -42,7 +42,7 @@ Run from the repository root after installing `requirements-dev.txt`:
 
 ```sh
 python tools/ci.py check-files
-python -m ruff check --no-cache app/version.py app/alas_network.py app/alas_response.py tools workers/onepush rtc/check_lab.py
+python -m ruff check --no-cache app/version.py tools workers/onepush rtc/check_lab.py
 git diff --check
 go -C server test ./...
 go -C server vet ./...
