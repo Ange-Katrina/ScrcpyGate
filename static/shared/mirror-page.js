@@ -3685,20 +3685,19 @@ document.addEventListener('DOMContentLoaded',function(){
       var tlList=document.getElementById('tl-list');
       var tlStats=document.getElementById('tl-stats');
       var tlUnsubscribe=null;
-      var localRecord=false;
       // timelineApi returns the browser-local timeline exposed by the transport.
       function timelineApi(){ return window.ScrcpyGateV2&&window.ScrcpyGateV2.videoRecord; }
       // renderRecordTimeline refreshes the bounded event list and summary counts.
       function renderRecordTimeline(){
         var api=timelineApi();
         var entries=api?api.entries():[];
-        if(tlStats){ var stats=api?api.stats():{}; tlStats.textContent=Number(stats.total||0)+' 条 · '+Number(stats.error||0)+' 错误'; }
+        if(tlStats){ var stats=api?api.stats():{}; tlStats.textContent=tr('事件')+' '+Number(stats.total||0)+' · '+tr('错误')+' '+Number(stats.error||0); }
         if(!tlList) return;
         tlList.replaceChildren();
         if(!entries.length){
           var empty=document.createElement('li');
           empty.className='tl-empty';
-          empty.textContent='暂无连接或播放事件';
+          empty.textContent=tr('暂无连接或播放事件');
           tlList.appendChild(empty);
         }
         entries.forEach(function(entry){
@@ -3733,18 +3732,6 @@ document.addEventListener('DOMContentLoaded',function(){
         releasePanelFocus(tlPanel); tlPanel.setAttribute('aria-hidden','true');
         tlPanel.setAttribute('inert',''); tlBackdrop.setAttribute('aria-hidden','true');
       }
-      // startLocalRecord begins an admin-only local capture for the current device.
-      function startLocalRecord(){
-        var api=timelineApi();
-        if(!api||!api.startLocal||!api.startLocal()) return false;
-        localRecord=true; return true;
-      }
-      // stopLocalRecord ends local capture while keeping the current timeline visible.
-      function stopLocalRecord(){
-        if(!localRecord) return;
-        localRecord=false;
-        var api=timelineApi(); if(api&&api.stopLocal) api.stopLocal();
-      }
       // tlExport downloads the current compact timeline as JSON.
       function tlExport(){
         var api=timelineApi(); if(!api) return;
@@ -3758,8 +3745,6 @@ document.addEventListener('DOMContentLoaded',function(){
         var trigger=document.getElementById('record-item');
         if(trigger) trigger.addEventListener('click',function(event){
           event.preventDefault(); if(!mirrorIsAdmin()) return;
-          if(!watchingNow()){ showToast('请先开始投屏'); return; }
-          if(!localRecord) startLocalRecord();
           tlOpen();
         });
         var closeBtn=document.getElementById('tl-close'); if(closeBtn) closeBtn.addEventListener('click',tlClose);
@@ -3768,7 +3753,10 @@ document.addEventListener('DOMContentLoaded',function(){
         var clearBtn=document.getElementById('tl-clear');
         if(clearBtn) clearBtn.addEventListener('click',function(){ var api=timelineApi(); if(api){api.clear();renderRecordTimeline();} });
         var stopBtn=document.getElementById('tl-stop');
-        if(stopBtn) stopBtn.addEventListener('click',stopLocalRecord);
+        if(stopBtn) stopBtn.addEventListener('click',function(){
+          var paused=stopBtn.getAttribute('aria-pressed')!=='true';
+          if(timelineApi().setPaused(paused)) stopBtn.setAttribute('aria-pressed',String(paused));
+        });
         document.addEventListener('keydown',function(event){ if(event.key==='Escape'&&tlPanel&&tlPanel.classList.contains('open')) tlClose(); });
       })();
       /* ---------- 底部菜单编排（一级 / 二级 + 顺序） ----------

@@ -9,7 +9,7 @@ const origin = 1700000000000;
 const noop = () => {};
 
 function fixture({admin = true, frameApi = true, request} = {}) {
-  let ms = 10000, number = 0, rtc, input, drops = 4, flushRate;
+  let ms = 10000, number = 0, rtc, input, flushRate;
   const timers = new Map(), intervals = new Set(), sockets = [];
   const surface = Object.assign(new EventTarget(), {
     insertBefore(el) { el.parentNode = this; }, removeChild(el) { el.parentNode = null; }
@@ -21,7 +21,7 @@ function fixture({admin = true, frameApi = true, request} = {}) {
     let presented = 100;
     const el = Object.assign(new EventTarget(), {style:{}, videoWidth:160, videoHeight:96, readyState:2,
       setAttribute:noop, removeAttribute:noop, play:async () => {}, frames,
-      getVideoPlaybackQuality: () => ({droppedVideoFrames:drops}),
+      getVideoPlaybackQuality: () => ({droppedVideoFrames:4}),
       fire(presentationTime = ms, n = 1, meta = {}) {
         presented += n;
         for (const [id, fn] of Array.from(frames)) { if (frames.delete(id)) fn(ms,{presentationTime,presentedFrames:presented,...meta}); }
@@ -54,14 +54,7 @@ function fixture({admin = true, frameApi = true, request} = {}) {
     clearInterval(id){intervals.delete(id);},
     JMuxer:class { constructor() { this.frameDuration=33; } feed() {} destroy() {} },
     ScrcpyGateRTC:{supported:()=>true,discard:noop,create(opts) {
-      rtc = {opts,start:noop,close:noop,answer:noop,latest:null,
-        inboundSnapshot(){return this.latest;},
-        sample({sourceEpoch = 1, id = 'current-private-ssrc-report', ssrc = 44, timestamp = ms,
-                received = 100, decoded = 90, decode = 1.2} = {}) {
-          this.latest = {sourceEpoch, report:{id,ssrc,timestamp:origin+timestamp,
-            framesReceived:received,framesDecoded:decoded,totalDecodeTime:decode},observedAt:ms};
-          if (opts.receivedStats) opts.receivedStats(this.latest);
-        },
+      rtc = {opts,start:noop,close:noop,answer:noop,
         fallback(reason){opts.fallback(reason,true);}
       };
       return rtc;
@@ -120,12 +113,9 @@ function fixture({admin = true, frameApi = true, request} = {}) {
   const entries = () => exportJson().entries;
   return {window,document,open,control,raw,state,videoRecord,createVideo,advance,touch,exportJson,entries,
     rtc:()=>rtc, display(){const el=createVideo(); rtc.opts.mount(el); rtc.opts.present(el); return el},
-    dropped:n=>drops+=n, now:()=>ms, flushRate:()=>flushRate()};
+    flushRate:()=>flushRate()};
 }
 
-function warmFrames(f,el,interval=33) {
-  for(let i=0;i<9;i++) {f.advance(interval);el.fire(f.now(),1,{receiveTime:f.now()-10});}
-}
 test('playback health stays available without cadence or per-frame diagnostics',async()=>{
   const f=fixture(), v=await f.open();f.display();
   const rate=()=>f.rtc().opts.rate(1,24,{freezeCount:1,totalFreezesDuration:.4,framesDecoded:20,totalDecodeTime:.04},false,
@@ -312,6 +302,7 @@ test('the local timeline keeps playback context without raw packet or touch arch
   const f = fixture(), v = await f.open();
   f.raw(v, 1, true);
   f.state.videoEl.fire();
+  assert.doesNotMatch(src, /recordTouchCadence|touchProbe/);
   assert.equal(f.window.ScrcpyGateV2.videoRecordRaw, undefined);
   assert.equal(Object.hasOwn(f.exportJson(), 'raw'), false);
   const html = fs.readFileSync(require.resolve('../static/pages/mirror.html'), 'utf8');
@@ -324,7 +315,7 @@ test('the local timeline keeps playback context without raw packet or touch arch
 test('local diagnostics remain admin only and scoped to the selected device', async () => {
   const guest = fixture({admin:false});
   await guest.open();
-  assert.equal(guest.videoRecord.startLocal(), false);
+  assert.equal(guest.videoRecord.setPaused(false), false);
   assert.equal(guest.videoRecord.push('test','error','hidden',{}), null);
   const admin = fixture();
   await admin.open({deviceId:'device-a'});
@@ -332,4 +323,23 @@ test('local diagnostics remain admin only and scoped to the selected device', as
   admin.state.deviceId = 'device-b';
   admin.state.videoSocketDevice = 'device-b';
   assert.equal(admin.videoRecord.entries().length, 0);
+  assert.equal('raw' in admin.exportJson(), false);
+  admin.videoRecord.push('test','info','second',{});
+  assert.deepEqual(admin.entries().map(e=>e.text), ['second']);
+});
+
+test('pausing diagnostics preserves connection evidence and leaves binary touch control alone', async () => {
+  const f = fixture();
+  await f.open({supportsRTC:false});
+  const control = await f.control();
+  const prior = f.entries();
+  assert.ok(prior.some(e=>e.kind==='videohello'));
+  assert.ok(f.videoRecord.setPaused(true));
+  f.touch();
+  assert.deepEqual(Array.from(new Uint8Array(control.out.at(-1))), [2,0,111,12,13,14]);
+  assert.equal(f.videoRecord.push('test','info','paused'), null);
+  assert.ok(f.videoRecord.setPaused(false));
+  assert.deepEqual(f.entries(), prior);
+  f.videoRecord.push('test','error','resumed');
+  assert.equal(f.entries().at(-1).text, 'resumed');
 });

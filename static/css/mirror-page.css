@@ -1435,6 +1435,7 @@
       transition:transform var(--motion-base) var(--ease-standard),opacity var(--motion-base) var(--ease-fade),visibility 0s linear var(--motion-base);
     }
     .vp-panel.open { transform:translate(-50%,-50%) scale(1); opacity:1; visibility:visible; transition-delay:0s; }
+    #tl-stop[aria-pressed="true"] { background:var(--brand-500); color:white; }
     #tl-panel { width:min(680px,calc(100vw - 32px)); height:min(600px,calc(100dvh - 40px)); }
     .vp-panel:not(#tl-panel) .vp-body { flex:0 1 auto; }
     .vp-grabber { display:none; }

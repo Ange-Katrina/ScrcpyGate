@@ -78,7 +78,6 @@
     videoRecord: [],
     videoRecordSeq: 0,
     videoRecordSubs: [],
-    videoRecordFirstAt: 0,
     videoRecordLastRateAt: 0,
     videoRecordLastRateMbps: null,
     videoRecordLastSize: '',

@@ -1556,7 +1556,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
 
   function videoRecordAllowed() {
     if (state.authInvalid) return false;
-    if (recordCapture) return recordCapture.device === localRecordDeviceId() && recordAdministrator();
     return !recordCapturePaused && recordAdministrator();
   }
 
@@ -1622,8 +1621,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
   }
 
   function videoRecord(kind, level, text, data, stamp) {
-    // In addition to the default admin diagnostics, only the explicitly
-    // accepted, still-open capture can produce entries for a participant.
     if (!videoRecordAllowed()) return null;
     markLiveRecordScope();
     if (!state.videoRecord) state.videoRecord = [];
@@ -1636,7 +1633,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
       data: data && typeof data === 'object' ? data : null
     };
     state.videoRecord.push(entry);
-    if (!state.videoRecordFirstAt) state.videoRecordFirstAt = entry.t;
     if (state.videoRecord.length > VIDEO_RECORD_LIMIT) {
       state.videoRecord.splice(0, state.videoRecord.length - VIDEO_RECORD_LIMIT);
     }
@@ -1665,7 +1661,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
   function videoRecordClear() {
     state.videoRecord = [];
     state.videoRecordSeq = 0;
-    state.videoRecordFirstAt = 0;
     state.videoRecordLastRateAt = 0;
     state.videoRecordLastRateMbps = null;
     lastHealth = null;
@@ -1680,7 +1675,7 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
       warn: 0,
       error: 0,
       kinds: {},
-      since: state.videoRecordFirstAt || 0,
+      since: list.length ? list[0].t : 0,
       until: 0,
       duration_ms: 0,
       last_rate_mbps: state.videoRateMbps || 0,
@@ -1776,7 +1771,7 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
     return {
       device_id: deviceId,
       transport: '', media_route: null, fps: 0, mbps: 0,
-      raw: { entries: [], stats: { total: 0 } }, generated_at: new Date().toISOString(),
+      generated_at: new Date().toISOString(),
       stats: { total: 0, warn: 0, error: 0, device_id: deviceId }, entries: []
     };
   }
@@ -1806,7 +1801,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
     };
   }
 
-  var recordCapture = null;
   var recordLiveScope = null;
   var recordCapturePaused = false;
 
@@ -1817,33 +1811,21 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
 
   // liveRecordMatchesDevice prevents a previous device's diagnostics from leaking into the current view.
   function liveRecordMatchesDevice() {
-    return !recordLiveScope || recordLiveScope.device === localRecordDeviceId();
+    return !state.authInvalid && recordAdministrator() && (recordLiveScope === null || recordLiveScope === localRecordDeviceId());
   }
 
   // markLiveRecordScope resets diagnostic buffers when the selected device changes.
   function markLiveRecordScope() {
-    if (recordCapture) return;
     var deviceId = localRecordDeviceId();
-    if (recordLiveScope && recordLiveScope.device === deviceId) return;
+    if (recordLiveScope === deviceId) return;
     videoRecordClear();
-    recordLiveScope = { device: deviceId };
+    recordLiveScope = deviceId;
   }
 
-  // startLocalRecordCapture starts diagnostics kept only in this browser session.
-  function startLocalRecordCapture() {
-    if (!recordAdministrator() || state.authInvalid || recordCapture) return false;
-    videoRecordClear();
-    recordCapture = { device: localRecordDeviceId() };
-    recordLiveScope = recordCapture;
-    recordCapturePaused = true;
-    return true;
-  }
-
-  // stopLocalRecordCapture ends the optional local capture and leaves no upload work pending.
-  function stopLocalRecordCapture() {
-    if (!recordCapture) return false;
-    recordCapture = null;
-    recordCapturePaused = true;
+  // Pausing only affects new timeline entries, never playback or control.
+  function setRecordPaused(paused) {
+    if (!recordAdministrator() || state.authInvalid) return false;
+    recordCapturePaused = paused;
     return true;
   }
 
@@ -1878,7 +1860,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
     var deviceId = state.deviceId;
     closeVideoSocket(true);
     closeControlSocket();
-    stopLocalRecordCapture();
     recordCapturePaused = false;
     recordLiveScope = null;
     videoRecordClear();
@@ -2344,12 +2325,7 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
         if (touch) state.pendingControlMoves.delete(pointerId);
         if (!state.controlOwnership || state.controlSocket !== socket) return false;
         try {
-          var touchDown = bytes && bytes[0] === 2 && bytes[1] === 0;
-          var sentAt = touchDown ? performance.now() : null;
           socket.send(data);
-          if (touchDown) {
-            try { recordTouchCadence(sentAt); } catch (ignored) {}
-          }
           return true;
         } catch (e) {
           setControlOwnership(false);
@@ -2729,18 +2705,14 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
       entries: videoRecordEntries,
       subscribe: videoRecordSubscribe,
       clear: videoRecordClear,
-      startLocal: startLocalRecordCapture,
-      stopLocal: stopLocalRecordCapture,
+      setPaused: setRecordPaused,
       stats: videoRecordStats,
       text: videoRecordText,
       json: videoRecordJson,
       line: videoRecordLine,
-      // 页面可以补一条自定义事件（例如「开始仅本端记录」这个纯前端的会话边界）。
       push: videoRecord,
       limit: VIDEO_RECORD_LIMIT
     },
-    // 原始数据层（控制面原文 / 包头元数据 / 接口调用 / 状态 / 环境快照）。
-
     suspendWatchForSwitch: resetWatchBinding,
     setVideoRotation: setVideoRotation,
     setFullscreenMode: setFullscreenMode,

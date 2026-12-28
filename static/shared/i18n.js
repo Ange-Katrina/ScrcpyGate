@@ -91,8 +91,8 @@
     "拒绝原因": "Denial reason",
     "投屏记录": "Mirroring record",
     "投屏实时记录": "Live mirroring diagnostics",
-    "停止本端记录": "Stop local recording",
-    "请先开始投屏": "Start mirroring first",
+    "暂停记录": "Pause recording",
+    "暂无连接或播放事件": "No connection or playback events yet",
     "投屏连接尚未就绪，请稍后刷新列表。": "The connection is not ready yet. Refresh the list in a moment.",
     "未选择": "Not selected",
     "选择配置后查看运行状态": "Select a configuration to view its runtime status",
@@ -1088,8 +1088,6 @@
     '当前持有控制权的用户（我 / 某个用户名 / 空闲）': 'Who currently holds control (me / a username / free)',
     '我 · 控制中': 'Me · controlling', '空闲（可获取）': 'Free (can acquire)',
     '实测帧率（客户端每秒收到的帧数）': 'Measured frame rate (frames received per second)',
-    '投屏已停止，但这次投屏记录仍在进行；重新开始投屏后会自动继续':
-      'Casting stopped, but the record session is still running; it resumes when casting restarts',
     '同一台设备': 'Same device', '踢出该设备': 'Revoke this device',
     '设备标识': 'Device ID',
     '历史记录': 'History', '还没有历史记录。结束一次记录后，它会出现在这里。':
