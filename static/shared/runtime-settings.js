@@ -67,7 +67,10 @@
       });
       section.hidden = query ? !match : section.dataset.group !== selected;
       var advanced = section.querySelector('.runtime-advanced');
-      if (advanced && query) advanced.open = true;
+      if (advanced) {
+        advanced.hidden = !advanced.querySelector('.runtime-row:not([hidden])');
+        if (query && !advanced.hidden) advanced.open = true;
+      }
       if (!section.hidden) visible = true;
     });
     nav.querySelectorAll('button').forEach(function (button) {
@@ -91,7 +94,8 @@
     var advanced = input.closest('.runtime-advanced');
     if (advanced) advanced.open = true;
     selectGroup(input.closest('.runtime-section').dataset.group);
-    input.focus();
+    // The calling tab may still be hidden or waiting for its fieldset to be enabled.
+    requestAnimationFrame(function () { input.focus(); });
   }
   function addGroup(name, count, section) {
     var button = el('button'), icon = el('i'), caption = el('span');

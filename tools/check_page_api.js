@@ -135,8 +135,12 @@ test('quality stop policies expose applicable timers and open the encoder cleanu
   assert.equal((session.match(/<details\b/g) || []).length, 1);
   assert.match(session, /id="stop-policy-main"/);
   assert.match(session, /data-open-transport-settings="MIRROR_VIEWER_DISCONNECT_GRACE"/);
-  assert.match(quality, /\['row-control_idle_minutes','row-viewer_focus_timeout_seconds','row-viewer_warning_seconds'\]/);
-  const toggle = quality.match(/function syncFocusRows\(\) \{[\s\S]*?(?=\n      \/\/ Move the common policy fields)/)[0];
+  const main = session.slice(session.indexOf('id="stop-policy-main"'), session.indexOf('<details'));
+  for (const name of ['control_idle_minutes','viewer_focus_timeout_seconds','viewer_warning_seconds']) {
+    assert.ok(main.includes('id="' + name + '"'), name);
+    assert.equal(session.split('id="' + name + '"').length, 2);
+  }
+  const toggle = quality.match(/function syncFocusRows\(\) \{[\s\S]*?\n      \}/)[0];
   // Exercise the policy toggle with lightweight DOM nodes to verify both modes.
   function policyState(enabled) {
     const nodes = new Map();
@@ -155,11 +159,10 @@ test('quality stop policies expose applicable timers and open the encoder cleanu
   assert.equal(focused.get('stop-policy-advanced').open, false);
   assert.equal(focused.get('row-viewer_focus_timeout_seconds').hidden, false);
   assert.equal(focused.get('row-viewer_focus_grace_seconds').hidden, false);
-  assert.equal(focused.get('row-viewer_idle_minutes').hidden, true);
+  assert.equal(focused.get('stop-policy-independent').hidden, true);
   assert.equal(independent.get('stop-policy-advanced').open, true);
   assert.equal(independent.get('row-viewer_focus_timeout_seconds').hidden, true);
-  assert.equal(independent.get('row-viewer_idle_minutes').hidden, false);
-  assert.equal(independent.get('row-viewer-hidden-stop').hidden, false);
+  assert.equal(independent.get('stop-policy-independent').hidden, false);
   assert.match(runtime, /selectGroup\('transport'\);\s*if \(field\) reveal\(\$\(field\)\)/);
   for (const copy of ['自动释放空闲控制权、停止无人观看的编码，并在到期前提醒','常用停止策略','更多停止策略',
     '最后一名观看者离开后停止编码设置','离开页面后停止观看','焦点模式下，页面停止倒计时在失焦宽限期结束后开始。']) {
