@@ -886,7 +886,8 @@
       state.publicDevicesStale = false;
       state.publicDevicesStaleAt = 0;
       if (previousRole && previousRole !== state.userRole) {
-        window.dispatchEvent(new CustomEvent('scrcpygate:workbench-role', {detail:{role:state.userRole}}));
+        const watchable = list.filter(device => device.permission !== false);
+        window.dispatchEvent(new CustomEvent('scrcpygate:workbench-role', {detail:{role:state.userRole, devices:watchable}}));
       }
       return list;
   }

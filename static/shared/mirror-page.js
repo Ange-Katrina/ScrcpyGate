@@ -790,7 +790,7 @@ document.addEventListener('DOMContentLoaded',function(){
       }
       function clearSelectedDevice(){
         recentlyWatchedDevices=Object.create(null);
-        if(selectedDevice) cancelCurrentWatch();
+        if(selectedDevice&&(streamLive()||currentSession)) cancelCurrentWatch();
         selectedDevice=null;
         controlState='unknown';
         controlOwner='';
@@ -3586,15 +3586,23 @@ document.addEventListener('DOMContentLoaded',function(){
         instances.sync(scope,apPageHidden);
       }
       window.addEventListener('scrcpygate:workbench-role',function(event){
-        // The snapshot can revoke an admin role before /api/me is reloaded.
+        // A snapshot can arrive outside loadMirrorDevices and before /api/me.
+        // Discard the previous scope before requesting any device-specific data.
+        var previous=apDevice();
         apCache=Object.create(null);
         closeInstance();
+        deviceItems=event.detail.devices.map(normalizeMirrorDevice).filter(function(d){return d.id;});
+        deviceListStale=deviceLoadError=false;
+        deviceRenderSignature=deviceListSignature(deviceItems,false);
+        clearSelectedDevice();
+        if(gridView) gridView.render([]);
         syncViewSwitch();
-        apOnDeviceChange();
+        if(deviceItems.length) selectDevice(deviceById(previous)?previous:deviceItems[0].id);
+        else renderDeviceList();
         if(window.ScrcpyGateSession.current()?.roleKey!==event.detail.role){
           window.ScrcpyGateSession.start({force:true}).then(function(){
             syncViewSwitch();
-            apOnDeviceChange();
+            if(mirrorIsAdmin()) apOnDeviceChange();
           }).catch(function(){ syncWorkbenchAlasVisibility(false,false); });
         }
       });
