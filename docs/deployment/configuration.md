@@ -66,8 +66,8 @@ If you mount an older runtime YAML file, remove `ADB_ROTATION_RESTART_FALLBACK` 
 
 ## ALAS instance guard
 
-The gateway enables recovery when it observes an instance running. The proxied native WebUI reports scheduler changes directly. For a task started outside the gateway, refresh the directory to detect it. The background check polls enabled instances every 30 seconds. Stopping a task in the gateway clears its active guard. An explicit opt-out in the config directory survives restarts.
+The gateway enables recovery when it observes an instance running. The proxied native WebUI reports scheduler changes directly. For a task started outside the gateway, refresh the directory to detect it. The background check polls enabled instances every 30 seconds. Stopping a task in the gateway clears its active guard. An explicit opt-out in the config directory survives restarts. Dashboard polling reuses each instance's latest status for up to 30 seconds and shows when it was checked. Opening the dashboard and choosing Refresh checks ALAS live.
 
 Recovery requires a confirmed failure and valid run permissions. Idle, authentication errors, disconnections and unknown status never trigger recovery. After the first attempt the next two attempts must wait at least 30 seconds and 2 minutes respectively. After three attempts the administrator must re-enable recovery. Failed requests are audited and an administrator is notified.
 
-Account expiry revokes access and leaves ALAS running. The optional check after sign-out shares the same retry limit.
+Account expiry revokes access and leaves ALAS running.

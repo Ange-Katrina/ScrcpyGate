@@ -44,14 +44,6 @@
       "path": "/api/admin/workbench",
       "method": "PUT"
     },
-    "alas.exitGuard": {
-      "path": "/api/alas/exit-guard",
-      "method": "GET"
-    },
-    "alas.exitGuard.update": {
-      "path": "/api/alas/exit-guard",
-      "method": "PUT"
-    },
     "permissions.catalog": {
       "path": "/api/admin/permissions",
       "method": "GET"
