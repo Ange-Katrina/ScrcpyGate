@@ -3,27 +3,17 @@
  * 设计要点：
  * - 每个格子独立一条 `/ws/devices/{id}/video` 连接 + 独立 JMuxer/MSE 播放器，
  *   与单画面适配器（v2-adapter.js）互不干扰；进入宫格前页面会先结束单画面观看。
- * - 宫格固定 12 个坑位（slotCount）：有设备的坑位是设备卡片，没有设备的坑位是
- *   「空坑位」占位卡（点击即去添加 ADB 设备），因此每行形状稳定、不再随设备数量跳动。
- * - 默认全部格子是占位卡片，只有点击「开始截图」才真正起流，并受 maxLive 限制。
- * - 观看端只是接入已有会话（`mirror/start` 返回 viewer_token），不会抢占控制权。
+ * - 每台已登记的可见设备一个窗口。按实际画面比例排布，手动缩放仍可用。
+ * - 开始截图或在联动模式选择设备才起流，并受 maxLive 限制。仅明确选中的窗口申请独立控制权。
  */
 (function (global) {
   'use strict';
 
   var RawV2 = global.ScrcpyGateRawV2 || null;
   var DEFAULT_MAX_LIVE = 12;
-  /* 宫格坑位数量：与页面工具栏「同时显示 12 路」一致，缺设备的坑位显示空坑位。 */
-  var DEFAULT_SLOT_COUNT = 12;
   var RECONNECT_DELAYS = [1500, 3000, 6000];
   var RECONNECT_STABLE_MS = 5000;
-  /* 统一竖屏的格子比例（9:16）。300px 宽格子 → 屏幕区 290×515。 */
-  var UNIFORM_PORTRAIT_ASPECT = 9 / 16;
-  /* 与设备卡写入 `--mg-stage-aspect` 时相同的取整方式，避免空坑位与设备卡差 1px。 */
-  var PORTRAIT_ASPECT_CSS = Math.round(UNIFORM_PORTRAIT_ASPECT * 1000) / 1000;
-  /* 画面旋转后与格子比例相差不超过这个相对值时按等比缩放显示（正好铺满，无边）；
-     差得更多（例如 18:9 设备放进 9:16 格子）则改为铺满裁切，同样不出现黑边。 */
-  var STAGE_CONTAIN_TOLERANCE = 0.02;
+  var MIN_TILE_WIDTH = 158; // 留出三枚操作键及间距。
 
   function create(options) {
     options = options || {};
@@ -35,105 +25,29 @@
     };
     var refreshIcons = options.refreshIcons || function () {};
     var onOpenDevice = options.onOpenDevice || function () {};
-    var onAddDevice = options.onAddDevice || function () {};
     var onNotice = options.onNotice || function () {};
     // 卡片实际宽度变化时回调（页面用它提示「滑块受可用宽度限制」）。
     var onTileWidth = options.onTileWidth || null;
     var maxLive = Number(options.maxLive) > 0 ? Math.floor(Number(options.maxLive)) : DEFAULT_MAX_LIVE;
-    var slotCount = Number(options.slotCount) > 0 ? Math.floor(Number(options.slotCount)) : DEFAULT_SLOT_COUNT;
     var thumbnailFps = 1;
-    /* 画面方向：'portrait' 所有格子统一 9:16 竖框（默认，监控墙一行一个形状、便于扫一眼），
-       'device' 跟随每台设备（竖屏设备=竖格，横屏设备=横格）。 */
+    // 统一竖屏只旋转横画面，不改变设备比例。
     var orientation = options.orientation === 'device' ? 'device' : 'portrait';
 
     var host = null;
     var active = false;
     var tiles = Object.create(null);
     var order = [];
-    var slots = [];
     var controls = null;
-    var alasTimer = null;
-    var alasBusy = false;
-    var alasPromise = null;
+    var controlMode = false;
+    var syncControl = false;
+    var control = global.ScrcpyGateGridControl.create({
+      wsBase: wsBase, tr: tr, onNotice: onNotice, onChange: renderControls, canControl: canControl
+    });
+    var refreshAlas = options.refreshAlas || function () { return true; };
     var refreshPromise = null;
-    var alasLastAttempt = 0;
-    var alasGeneration = 0;
-    var alasVisible = true;
-    var alasEnabled = false;
     var lastTileWidth = 0;          // 最近一次实际生效的卡片宽度
     var lastTileRequestedWidth = 0; // 滑块请求的宽度
     var batchToken = 0;             // 批量操作令牌（一键全部投屏/停止/刷新）
-
-    function refreshAlas(force) {
-      var list = document.getElementById('mg-alas-list');
-      var summary = document.getElementById('mg-alas-summary');
-      if (!list || !summary || !active || !alasVisible || !alasEnabled || document.hidden) return Promise.resolve(true);
-      if (alasBusy) return alasPromise || Promise.resolve(true);
-      if (force !== true && Date.now() - alasLastAttempt < 5000) return Promise.resolve(true);
-      alasLastAttempt = Date.now();
-      alasBusy = true;
-      var generation = alasGeneration;
-      summary.textContent = tr('检查中');
-      summary.classList.toggle('is-visually-hidden', !!list.children.length);
-      alasPromise = global.ScrcpyGateApi.configured('alas.grid.status', { cache: false, runtime: force === true }).then(function (payload) {
-        if (generation !== alasGeneration || !active) return;
-        var data = payload || {};
-        var items = Array.isArray(data.config_statuses) ? data.config_statuses : [];
-        var labels = { running: '运行中', stopped: '已停止', idle: '空闲', waiting: '等待中',
-          error: '异常', disconnected: '连接中断', disabled: '已禁用', unknown: '未检查', starting: '启动中', stopping: '停止中' };
-        list.innerHTML = items.map(function (item) {
-          var state = Object.prototype.hasOwnProperty.call(labels, item.status) ? item.status : 'unknown';
-          var checked = Number(item.checked_at);
-          var checkedText = checked > 0 ? new Date(checked * 1000).toLocaleTimeString() : '—';
-          var stale = state !== 'disabled' && state !== 'unknown' && (!(checked > 0) || Date.now() / 1000 - checked > 90);
-          var failed = !stale && state !== 'disabled' && (item.ok === false || !!item.error || state === 'error');
-          var tone = failed ? 'error' : stale ? 'pending' : state === 'running' ? 'running' : (state === 'unknown' || state === 'waiting' || state === 'starting' || state === 'stopping') ? 'pending' : 'muted';
-          var statusLabel = tr(failed ? state === 'error' ? labels.error : '检查失败' : stale || state === 'unknown' ? '未知' : labels[state]);
-          var name = String(item.config || '—');
-          var task = !failed && !stale && ['running', 'starting', 'stopping', 'waiting'].indexOf(state) !== -1 ? String(item.task || '') : '';
-          var description = name + ' · ' + statusLabel + (task ? ' · ' + task : '') + ' · ' + tr('最近检查') + ' ' + checkedText + (item.error && !stale ? ' · ' + String(item.error) : '');
-          return '<div class="mg-alas-item" role="listitem" tabindex="0" data-tone="' + tone + '" title="' + escHtml(description) + '" aria-label="' + escHtml(description) + '">' +
-            '<strong><span class="mg-alas-name">' + escHtml(name) + '</span><span class="mg-alas-state"> · ' + escHtml(statusLabel) + '</span></strong>' +
-            '<span class="mg-alas-task">' + escHtml(task || tr('无任务')) + '</span><span class="mg-alas-time">' + escHtml(tr('最近检查') + ' ' + checkedText) + '</span></div>';
-        }).join('');
-        var running = items.filter(function (item) { return item.status === 'running' && item.ok !== false && !item.error && Number(item.checked_at) > Date.now() / 1000 - 90; }).length;
-        var hasError = data.error || items.some(function (item) { return item.ok === false || !!item.error; });
-        summary.textContent = data.status === 'disabled' ? tr('ALAS 已禁用') : hasError ? tr('部分状态不可用，请重试') : items.length ? noticeText('{0} 个配置 · {1} 个运行中', [items.length, running]) : tr('暂无 ALAS 配置');
-        summary.classList.toggle('is-visually-hidden', items.length > 0 && !hasError);
-        return !hasError;
-      }).catch(function () {
-        if (generation !== alasGeneration || !active) return;
-        list.textContent = '';
-        summary.classList.remove('is-visually-hidden');
-        summary.textContent = tr('状态获取失败，请重试');
-        return false;
-      }).finally(function () {
-        if (generation !== alasGeneration) return;
-        alasBusy = false;
-      });
-      return alasPromise;
-    }
-    function updateAlasPolling(live) {
-      if (alasTimer) global.clearInterval(alasTimer);
-      alasTimer = null;
-      var panel = document.getElementById('mg-alas');
-      if (panel) panel.hidden = !alasVisible || !alasEnabled;
-      if (!active || !alasVisible || !alasEnabled || document.hidden) return;
-      refreshAlas(live === true);
-      alasTimer = global.setInterval(refreshAlas, 30000);
-    }
-    function onAlasVisibility(event) {
-      alasVisible = !event.detail || event.detail.visible !== false;
-      alasGeneration += 1;
-      alasBusy = false;
-      updateAlasPolling(true);
-    }
-    function onAlasAvailability(event) {
-      alasEnabled = !!(event.detail && event.detail.enabled);
-      alasGeneration += 1;
-      alasBusy = false;
-      updateAlasPolling(true);
-    }
 
     /* ---------------- 基础工具 ---------------- */
 
@@ -172,6 +86,8 @@
       if (controls.startAll) controls.startAll.disabled = !active || live >= maxLive || !startableTiles().length;
       if (controls.stopAll) controls.stopAll.disabled = !active || (live === 0 && !refreshPromise);
       if (controls.refreshAll) controls.refreshAll.disabled = !active || !restartableTiles().length;
+      if (controls.empty) controls.empty.hidden = order.length > 0;
+      renderControls();
     }
     function noticeText(template, values) {
       var text = tr(template);
@@ -226,68 +142,91 @@
         '</article>';
     }
 
-    /* 空坑位：没有设备的坑位也要占住格子形状（布局稳定、行数不随设备数量跳动）。
-       结构与设备卡一致（头 + 屏幕区 + 底部操作条），所以两种卡总高度相同、同一行齐平；
-       整张卡可点击，点击即去「添加 ADB 设备」。 */
-    function slotMarkup() {
-      var label = escHtml(tr('空坑位'));
-      var emptyText = escHtml(tr('未添加设备'));
-      var addLabel = escHtml(tr('添加 ADB 设备'));
-      return '' +
-        '<article class="mg-tile mg-slot" data-state="empty" role="button" tabindex="0" aria-label="' + addLabel + '">' +
-          '<header class="mg-head">' +
-            '<span class="mg-dot unknown" aria-hidden="true"></span>' +
-            '<span class="mg-name">' + label + '</span>' +
-            '<span class="mg-meta">' + emptyText + '</span>' +
-          '</header>' +
-          '<div class="mg-stage">' +
-            '<div class="mg-placeholder"><i data-lucide="plus" aria-hidden="true"></i><span class="mg-placeholder-text">' + emptyText + '</span></div>' +
-          '</div>' +
-          '<footer class="mg-actions">' +
-            '<span class="mg-actions-main">' +
-              '<span class="mg-btn mg-btn-primary mg-slot-add" aria-hidden="true"><i data-lucide="plus" aria-hidden="true"></i><span class="mg-btn-text">' + addLabel + '</span></span>' +
-            '</span>' +
-          '</footer>' +
-        '</article>';
+    /* 只有当前观看连接已解码的画面才能申请控制。单纯收到视频包并不等于可操作。 */
+    function canControl(tile) {
+      return active && controlMode && tiles[tile.deviceId] === tile && tile.device.online === true &&
+        tile.device.permission !== false && tile.device.canControl !== false && tile.state === 'playing' &&
+        tile.ws && tile.ws.readyState === 1 && tile.clientId && tile.firstFrameAt !== null &&
+        tile.video.readyState >= 2 && tile.video.videoWidth > 0 && tile.video.videoHeight > 0;
     }
 
-    function ensureSlot(index) {
-      if (slots[index]) return slots[index];
-      if (!host) return null;
-      var wrapper = document.createElement('div');
-      wrapper.innerHTML = slotMarkup();
-      var element = wrapper.firstChild;
-      var slot = { element: element };
-      // 整卡是唯一交互目标，避免嵌套按钮造成重复键盘焦点。
-      element.addEventListener('click', function () { onAddDevice(); });
-      element.addEventListener('keydown', function (event) {
-        if (event.key !== 'Enter' && event.key !== ' ') return;
-        event.preventDefault();
-        onAddDevice();
+    function unselected(tile) {
+      return canControl(tile) && !control.owned(tile) && !control.pending(tile);
+    }
+
+    function setSync(enabled) {
+      control.setSync(enabled);
+      syncControl = enabled;
+    }
+
+    function controlLabel(button, text) {
+      var label = button.querySelector('span');
+      if (label && label.textContent !== text) label.textContent = text;
+      button.title = text;
+      button.setAttribute('aria-label', text);
+    }
+
+    function renderControls() {
+      if (!controls) return;
+      var list = tileList();
+      var count = list.filter(control.owned).length;
+      var pending = list.some(control.pending);
+      if (syncControl && count < 2) setSync(false);
+      if (controls.controlMode) {
+        controls.controlMode.disabled = !active || !order.length;
+        controls.controlMode.setAttribute('aria-pressed', String(controlMode));
+        controlLabel(controls.controlMode, tr(controlMode ? '退出控制' : '控制模式'));
+      }
+      if (controls.controlBar) controls.controlBar.hidden = !controlMode;
+      if (controls.controlAll) {
+        var available = list.some(unselected);
+        controls.controlAll.disabled = !available && !count && !pending;
+        controlLabel(controls.controlAll, tr(available || (!count && !pending) ? '选择可控窗口' : '全部释放'));
+      }
+      if (controls.syncControl) {
+        controls.syncControl.disabled = !controlMode || count < 2 || (pending && !syncControl);
+        controls.syncControl.setAttribute('aria-pressed', String(syncControl));
+      }
+      if (controls.controlStatus) {
+        controls.controlStatus.textContent = syncControl ? noticeText('正在同步 {0} 台 · 操作任一选中窗口', [count]) :
+          pending ? tr('正在申请控制权…') : count ? noticeText('已控制 {0} 台 · 各自操作', [count]) :
+          list.some(unselected) ? tr('点击窗口下方的「控制」选择设备') : tr('请先开始截图，等待可控画面就绪');
+      }
+      list.forEach(function (tile) {
+        var owned = control.owned(tile), waiting = control.pending(tile);
+        var button = tile.buttons.control;
+        button.hidden = !controlMode || tile.state !== 'playing';
+        button.disabled = !owned && !waiting && !canControl(tile);
+        button.setAttribute('aria-pressed', String(owned));
+        controlLabel(button, tr(owned ? '释放控制' : waiting ? '取消申请' : tile.device.canControl === false ? '仅观看' : '控制'));
+        tile.element.classList.toggle('is-controlled', owned);
+        tile.element.classList.toggle('is-synced', owned && syncControl);
+        tile.meta.textContent = owned ? tr(syncControl ? '同步中' : '控制中') : statusText(tile.device);
+        tile.stage.tabIndex = controlMode ? -1 : 0;
+        tile.stage.setAttribute('role', controlMode ? 'group' : 'button');
+        tile.stage.setAttribute('aria-label', controlMode ? String(tile.device.name || tile.deviceId) :
+          noticeText('打开设备 {0} 的单视图', [tile.device.name || tile.deviceId]));
       });
-      slots[index] = slot;
-      return slot;
     }
 
-    /* 坑位数量固定为 slotCount：设备更少时补空坑位，设备更多时用真实卡片顶掉空坑位。 */
-    function syncSlots(deviceCount) {
-      if (!host) return;
-      var wanted = Math.max(0, slotCount - deviceCount);
-      for (var index = 0; index < slotCount; index += 1) {
-        var slot = ensureSlot(index);
-        if (!slot) continue;
-        slot.used = index < wanted;
-        if (slot.used && !slot.element.parentNode) host.appendChild(slot.element);
-        if (!slot.used && slot.element.parentNode) slot.element.parentNode.removeChild(slot.element);
-        if (slot.used) {
-          slot.element.style.setProperty('--mg-stage-aspect', String(PORTRAIT_ASPECT_CSS));
-          applyElementWidth(slot.element);
-        }
+    function setControlMode(enabled) {
+      if (!enabled) {
+        setSync(false);
+        control.releaseAll();
       }
-      for (var extra = slotCount; extra < slots.length; extra += 1) {
-        var stale = slots[extra];
-        if (stale && stale.element && stale.element.parentNode) stale.element.parentNode.removeChild(stale.element);
-      }
+      controlMode = enabled;
+      renderControls();
+    }
+
+    function toggleMode() { setControlMode(!controlMode); }
+    function toggleSync() {
+      setSync(!syncControl);
+      renderControls();
+    }
+    function toggleAll() {
+      var available = tileList().filter(unselected);
+      if (available.length) available.forEach(control.toggle);
+      else control.releaseAll();
     }
 
     function ensureTile(device) {
@@ -302,6 +241,7 @@
         deviceId: device.id,
         device: device,
         element: element,
+        stage: element.querySelector('.mg-stage'),
         video: element.querySelector('.mg-video'),
         meta: element.querySelector('.mg-meta'),
         placeholder: element.querySelector('.mg-placeholder'),
@@ -337,23 +277,25 @@
       };
       tile.buttons.start.addEventListener('click', function () { startTile(tile); });
       tile.buttons.stop.addEventListener('click', function () { stopTile(tile); });
-      tile.buttons.open.addEventListener('click', function () { onOpenDevice(tile.deviceId, { control: false }); });
-      tile.buttons.control.addEventListener('click', function () { onOpenDevice(tile.deviceId, { control: true }); });
-      var stage = element.querySelector('.mg-stage');
-      stage.addEventListener('click', function () { onOpenDevice(tile.deviceId, { control: false }); });
-      stage.addEventListener('keydown', function (event) {
-        if (event.key !== 'Enter' && event.key !== ' ') return;
+      tile.buttons.open.addEventListener('click', function () { onOpenDevice(tile.deviceId); });
+      tile.buttons.control.addEventListener('click', function () { control.toggle(tile); });
+      tile.stage.addEventListener('click', function () { if (!controlMode) onOpenDevice(tile.deviceId); });
+      tile.stage.addEventListener('keydown', function (event) {
+        if (controlMode || (event.key !== 'Enter' && event.key !== ' ')) return;
         event.preventDefault();
-        if (!event.repeat) onOpenDevice(tile.deviceId, { control: false });
+        if (!event.repeat) onOpenDevice(tile.deviceId);
       });
       tiles[device.id] = tile;
       // 屏幕区按真实画面比例自适应：竖屏手机不再被塞进 16:9 的黑框里。
       tile.video.addEventListener('loadedmetadata', function () { syncStageAspect(tile, true); });
       tile.video.addEventListener('loadeddata', function () {
-        if (tile.ws && tile.jmuxer && tile.video.readyState >= 2) tile.firstFrameAt = performance.now();
+        if (tile.ws && tile.jmuxer && tile.video.readyState >= 2) {
+          tile.firstFrameAt = performance.now();
+          syncStageAspect(tile, true);
+          renderControls();
+        }
       });
       tile.video.addEventListener('resize', function () { syncStageAspect(tile, true); });
-      syncTileWidth(tile);
       applyStageAspect(tile);
       return tile;
     }
@@ -369,8 +311,7 @@
       if (!width || !height || !tile.element) return;
       var ratio = width / height;
       if (!isFinite(ratio) || ratio <= 0) return;
-      // 记住画面本身的宽高比，「统一横屏」切换回来时不必等下一帧元数据。
-      tile.sourceAspect = Math.max(0.5, Math.min(2.2, ratio));
+      tile.sourceAspect = ratio;
       applyStageAspect(tile);
       if (tile.transitionFrame) {
         var landscape = width >= height;
@@ -379,115 +320,88 @@
       }
     }
 
-    /* 按当前方向模式写入格子比例：统一竖屏固定 9:16，跟随设备时用画面比例。
-       同时写入倒数（1/比例）供旋转后的画面算宽度 —— CSS 里只用乘法，
-       不用 `calc(100% / var(...))`（实测该写法在 Chrome 里不生效）。 */
     function applyStageAspect(tile) {
-      if (!tile || !tile.element) return;
-      var aspect = stageAspectFor(tile);
-      tile.element.style.setProperty('--mg-stage-aspect', String(Math.round(aspect * 1000) / 1000));
-      tile.element.style.setProperty('--mg-stage-aspect-inverse', String(Math.round((1 / aspect) * 1000) / 1000));
-      applyStageRotation(tile, aspect);
-      syncTileWidth(tile);
-    }
-
-    /* 画面方向与格子方向不一致时（横屏设备放进统一竖屏的格子）把画面旋转 90°，
-       旋转后与格子比例仍然不合的改为铺满裁切 —— 两种情况都不留黑边。 */
-    function applyStageRotation(tile, frameAspect) {
-      if (!tile || !tile.element || !isFinite(frameAspect) || frameAspect <= 0) return;
-      var source = Number(tile.sourceAspect) || 0;
-      if (!isFinite(source) || source <= 0) {
-        tile.element.classList.remove('is-rotated');
-        tile.element.setAttribute('data-fit', 'contain');
-        return;
-      }
-      var rotated = (source > 1) !== (frameAspect > 1);
-      var effective = rotated ? 1 / source : source;
-      var mismatch = Math.abs(effective - frameAspect) / frameAspect;
+      var source = tile.sourceAspect;
+      var rotated = orientation === 'portrait' && source > 1;
+      var aspect = source ? (rotated ? 1 / source : source) : (orientation === 'portrait' ? 9 / 16 : 16 / 9);
       tile.element.classList.toggle('is-rotated', rotated);
-      tile.element.setAttribute('data-fit', mismatch <= STAGE_CONTAIN_TOLERANCE ? 'contain' : 'cover');
-    }
-
-    function stageAspectFor(tile) {
-      if (orientation === 'device') {
-        var ratio = Number(tile && tile.sourceAspect) || 0;
-        return isFinite(ratio) && ratio > 0 ? ratio : UNIFORM_PORTRAIT_ASPECT;
-      }
-      return UNIFORM_PORTRAIT_ASPECT;
-    }
-
-    function applyStageAspects() {
-      tileList().forEach(applyStageAspect);
-    }
-
-    // Width follows the slider and the available inline space. Never derive
-    // it from the grid's content height: that creates a shrinking feedback loop.
-    // Tall cards remain proportional and can be scrolled into view.
-    function applyElementWidth(element) {
-      if (!element) return 0;
-      var requested = parseFloat(host.style.getPropertyValue('--mg-tile-min')) || 300;
-      var available = host.clientWidth || requested;
-      var width = Math.min(Math.max(120, requested), available);
-      element.style.setProperty('--mg-tile-w', width + 'px');
-      var compact = width < 180;
-      if (compact && element.contains(document.activeElement) && document.activeElement.closest('.mg-actions')) {
-        (element.querySelector('.mg-stage[role="button"]') || element).focus({ preventScroll: true });
-      }
-      element.classList.toggle('is-compact', compact);
-      lastTileWidth = width;
-      lastTileRequestedWidth = requested;
-      return width;
+      // 同比例换分辨率仍需更新输入坐标，但无需重排窗口。
+      control.syncGeometry(tile);
+      if (tile.stageAspect === aspect) return;
+      tile.stageAspect = aspect;
+      tile.element.style.setProperty('--mg-stage-aspect', String(aspect));
+      scheduleWidthSync();
     }
 
     function tileWidthInfo() {
       return { effective: lastTileWidth, requested: lastTileRequestedWidth };
     }
 
-    // 视图切换或容器尺寸稳定后再同步一次可用宽度。
-    var widthSyncTimer = 0;
+    // 桌面有固定的可用高度；手机由整个工作区滚动，不能用上一轮卡片撑出的高度反推行数。
+    var hostObserver = global.ResizeObserver ? new global.ResizeObserver(scheduleWidthSync) : null;
     var widthSyncRaf = 0;
     function scheduleWidthSync() {
-      var raf = global.requestAnimationFrame ? global.requestAnimationFrame.bind(global) : function (fn) { return global.setTimeout(fn, 16); };
       if (widthSyncRaf) return;
-      widthSyncRaf = raf(function () {
+      widthSyncRaf = global.requestAnimationFrame(function () {
         widthSyncRaf = 0;
         syncTileWidths();
-        if (widthSyncTimer) global.clearTimeout(widthSyncTimer);
-        widthSyncTimer = global.setTimeout(function () { widthSyncTimer = 0; syncTileWidths(); }, 180);
       });
     }
 
-    function syncTileWidth(tile) {
-      if (!tile || !tile.element) return;
-      applyElementWidth(tile.element);
+    // 同一行的画面等高，每列取本列最宽画面的比例。总画面面积 = 高² × 所有比例之和，
+    // 因此逐个比较可行列数的最大画面高度即可。窄列优先给操作键留足宽度。
+    function fitGrid(list, width, height, gap, maxColumns) {
+      var first = list[0];
+      var chrome = first.element.getBoundingClientRect().height - first.stage.getBoundingClientRect().height;
+      var inset = 10; // 每侧 4px 内边距 + 1px 边框。
+      var minWidth = Math.min(MIN_TILE_WIDTH, width) - inset;
+      var minHeight = list.reduce(function (h, tile) { return Math.max(h, 44 / tile.stageAspect); }, 44);
+      var best = null;
+      for (var n = 1; n <= maxColumns; n++) {
+        var rows = Math.ceil(list.length / n);
+        var h = (height - gap * (rows - 1)) / rows - chrome;
+        if (h < minHeight || (best && h <= best.height)) continue;
+        var ratios = new Array(n).fill(0);
+        list.forEach(function (tile, i) { ratios[i % n] = Math.max(ratios[i % n], tile.stageAspect); });
+        var remaining = width - gap * (n - 1) - inset * n;
+        var sum = ratios.reduce(function (a, b) { return a + b; }, 0);
+        var sorted = ratios.slice().sort(function (a, b) { return a - b; });
+        for (var k = 0; k < n - 1 && sorted[k] * remaining / sum < minWidth; k++) {
+          remaining -= minWidth;
+          sum -= sorted[k];
+        }
+        h = Math.min(h, remaining / sum);
+        if (h < minHeight || (best && h <= best.height)) continue;
+        best = { height: h, widths: ratios.map(function (r) { return Math.max(minWidth, h * r) + inset; }) };
+      }
+      return best;
     }
 
     function syncTileWidths() {
-      tileList().forEach(function (tile) { syncTileWidth(tile); });
-      slots.forEach(function (slot) {
-        if (slot && slot.used) applyElementWidth(slot.element);
-      });
-      if (typeof onTileWidth === 'function') {
-        try { onTileWidth(tileWidthInfo()); } catch (error) {}
-      }
-    }
-    if (global.addEventListener) global.addEventListener('resize', function () { syncTileWidths(); scheduleWidthSync(); });
-    // 宫格可视区大小变化（切视图、工具条换行、手机转屏）时重算一次。
-    if (global.ResizeObserver) {
-      try {
-        var hostObserver = new global.ResizeObserver(function () { scheduleWidthSync(); });
-        // host 在 mount() 里才赋值，这里用闭包读它。
-        var observeHost = function () {
-          if (!host) return false;
-          hostObserver.observe(host);
-          return true;
-        };
-        if (!observeHost()) {
-          var observeTimer = global.setInterval(function () {
-            if (observeHost()) global.clearInterval(observeTimer);
-          }, 200);
+      if (!host || !host.clientWidth) return;
+      var width = host.clientWidth;
+      lastTileRequestedWidth = parseFloat(host.style.getPropertyValue('--mg-tile-min')) || 300;
+      lastTileWidth = Math.min(lastTileRequestedWidth, width);
+      var list = tileList();
+      var fit = null;
+      if (host.classList.contains('is-auto') && list.length) {
+        var style = global.getComputedStyle(host);
+        var gap = parseFloat(style.columnGap) || 0;
+        var maxColumns = Math.min(list.length, Math.max(1, Math.floor((width + gap) / (MIN_TILE_WIDTH + gap))));
+        if (host.closest('.is-linked')) maxColumns = 1;
+        if (style.overflowY !== 'visible') {
+          fit = fitGrid(list, width, host.clientHeight, gap, maxColumns);
         }
-      } catch (error) {}
+        // 手机（或桌面高度不足）按宽度均分，行数向上取整，避免六个窗口排成五加一。
+        var columns = fit ? fit.widths.length : Math.ceil(list.length / Math.ceil(list.length / maxColumns));
+        host.style.setProperty('--mg-columns', String(columns));
+        lastTileWidth = Math.round(fit ? fit.widths[0] : (width - gap * (columns - 1)) / columns);
+      } else {
+        host.style.removeProperty('--mg-columns');
+      }
+      host.style.setProperty('--mg-auto-tracks', fit ? fit.widths.join('px ') + 'px' : '');
+      host.style.setProperty('--mg-auto-height', fit ? fit.height + 'px' : '');
+      if (onTileWidth) onTileWidth(tileWidthInfo());
     }
 
     function setState(tile, state, message) {
@@ -505,7 +419,6 @@
       tile.overlay.hidden = !busy && !tile.error;
       tile.buttons.start.hidden = isLive(tile) || state === 'starting';
       tile.buttons.stop.hidden = !isLive(tile) && state !== 'starting';
-      tile.buttons.control.hidden = !playing;
       tile.buttons.start.disabled = tile.device.online !== true || noPermission || busy;
       tile.buttons.stop.disabled = false;
       var placeholderText = tile.device.online !== true ? statusText(tile.device) : (noPermission ? tr('仅观看') : tr('未截图'));
@@ -514,7 +427,6 @@
       tile.overlayText.textContent = tile.error || (state === 'starting' ? tr('正在开始截图…') : tr('正在连接…'));
       var spinner = tile.overlay.querySelector('.mg-spinner');
       if (spinner) spinner.hidden = !busy;
-      tile.meta.textContent = statusText(tile.device);
       if (global.lucide) refreshIcons();
       syncToolbar();
     }
@@ -522,6 +434,7 @@
     /* ---------------- 播放器 ---------------- */
 
     function destroyPlayer(tile, keepSnapshot) {
+      control.release(tile);
       if (!keepSnapshot && tile.transitionFrame) {
         tile.transitionFrame.dispose();
         tile.transitionFrame = null;
@@ -532,6 +445,7 @@
         tile.jmuxer = null;
       }
       tile.firstFrameAt = null;
+      tile.buttons.control.disabled = true;
     }
 
     function ensurePlayer(tile) {
@@ -706,6 +620,7 @@
     }
 
     function stopTile(tile, keepError) {
+      control.release(tile);
       tile.requestEpoch = (tile.requestEpoch || 0) + 1;
       clearRetry(tile);
       var token = tile.viewerToken;
@@ -741,6 +656,17 @@
       tile.retryIndex = 0;
       setState(tile, 'starting', '');
       return reserveAndOpen(tile, false);
+    }
+
+    function startDevice(id, afterRelease) {
+      var tile = tiles[id];
+      if (!active || !tile) return;
+      if (!afterRelease) return startTile(tile);
+      // User removal, stop-all and a new reservation supersede a pending handoff.
+      var epoch = tile.requestEpoch;
+      return afterRelease.then(function () {
+        if (active && tiles[id] === tile && tile.requestEpoch === epoch) return startTile(tile);
+      });
     }
 
     function reserveAndOpen(tile, retry) {
@@ -889,11 +815,15 @@
 
     function mount(element, nextControls) {
       host = element || null;
-      controls = nextControls || null;
+      controls = nextControls || {};
       if (host) host.innerHTML = '';
       tiles = Object.create(null);
       order = [];
-      slots = [];
+      if (controls.controlMode) controls.controlMode.addEventListener('click', toggleMode);
+      if (controls.syncControl) controls.syncControl.addEventListener('click', toggleSync);
+      if (controls.controlAll) controls.controlAll.addEventListener('click', toggleAll);
+      if (hostObserver) hostObserver.observe(host);
+      else global.addEventListener('resize', scheduleWidthSync);
       syncToolbar();
       scheduleWidthSync();
     }
@@ -901,19 +831,21 @@
     function render(devices) {
       if (!host) return;
       var next = Array.isArray(devices) ? devices : [];
-      var seen = Object.create(null);
+      var seen = Object.create(null), ids = [];
       next.forEach(function (device) {
-        if (!device || !device.id) return;
+        if (!device || !device.id || device.permission === false || seen[device.id]) return;
         seen[device.id] = true;
+        ids.push(device.id);
         var tile = ensureTile(device);
         if (!tile) return;
+        if (device.online !== true || device.canControl === false) control.release(tile);
         tile.device = device;
+        var name = tile.element.querySelector('.mg-name');
+        name.textContent = name.title = device.name || device.id;
         var dot = tile.element.querySelector('.mg-dot');
         if (dot) dot.className = 'mg-dot ' + (device.online === true ? 'on' : device.online === false ? 'off' : 'unknown');
-        tile.element.querySelector('.mg-stage').setAttribute('aria-label', noticeText('打开设备 {0} 的单视图', [device.name || device.id]));
-        if (isLive(tile) && (device.online !== true || device.permission === false)) stopTile(tile);
+        if (isLive(tile) && device.online !== true) stopTile(tile);
         if (!isLive(tile)) setState(tile, tile.state === 'error' ? 'error' : 'idle', tile.state === 'error' ? tile.error : '');
-        else tile.meta.textContent = statusText(device);
       });
       order.forEach(function (id) {
         if (seen[id]) return;
@@ -921,7 +853,7 @@
         if (tile) { stopTile(tile); if (tile.element && tile.element.parentNode) tile.element.parentNode.removeChild(tile.element); }
         delete tiles[id];
       });
-      order = next.filter(function (device) { return device && device.id && tiles[device.id]; }).map(function (device) { return device.id; });
+      order = ids;
       // 只在实际顺序变化时移动节点：把 <video> 在 DOM 里搬来搬去会打断解码/播放。
       order.forEach(function (id, index) {
         var tile = tiles[id];
@@ -929,11 +861,8 @@
         var current = host.children[index];
         if (current !== tile.element) host.insertBefore(tile.element, current || null);
       });
-      // 空坑位永远排在设备卡之后：先按数量增删，再统一排到末尾。
-      syncSlots(order.length);
-      slots.forEach(function (slot) {
-        if (slot && slot.used && slot.element) host.appendChild(slot.element);
-      });
+      if (!order.length && controlMode) setControlMode(false);
+      scheduleWidthSync();
       if (global.lucide) refreshIcons();
       syncToolbar();
     }
@@ -942,9 +871,6 @@
       var next = value === true;
       if (active === next) return Promise.resolve();
       active = next;
-      alasGeneration += 1;
-      alasBusy = false;
-      updateAlasPolling(true);
       if (!active) return stopAll();
       syncToolbar();
       return Promise.resolve();
@@ -957,6 +883,7 @@
 
     function stopAll() {
       batchToken += 1;
+      setControlMode(false);
       var pending = [];
       order.forEach(function (id) {
         var tile = tiles[id];
@@ -984,7 +911,7 @@
       var token = ++batchToken;
       chosen.forEach(function (tile, index) {
         global.setTimeout(function () {
-          if (!active || token !== batchToken || isLive(tile)) return;
+          if (!active || token !== batchToken || tiles[tile.deviceId] !== tile || isLive(tile)) return;
           startTile(tile);
         }, index * 150);
       });
@@ -1004,6 +931,7 @@
     function refreshDevices(loadDevices) {
       if (refreshPromise) return refreshPromise;
       if (!active) return Promise.resolve({ cancelled: true });
+      setControlMode(false);
       var token = ++batchToken;
       var targets = restartableTiles().map(function (tile) { return { tile: tile, epoch: tile.requestEpoch || 0 }; });
       function cancelled() { return !active || token !== batchToken; }
@@ -1033,20 +961,19 @@
     }
 
     function destroy() {
-      if (alasTimer) global.clearInterval(alasTimer);
-      alasGeneration += 1;
-      document.removeEventListener('visibilitychange', updateAlasPolling);
-      alasBusy = false;
       document.removeEventListener('scrcpygate:auth-invalid', destroy);
-      global.removeEventListener('scrcpygate:workbench-alas-visibility', onAlasVisibility);
-      global.removeEventListener('scrcpygate:workbench-alas-availability', onAlasAvailability);
       global.removeEventListener('pagehide', stopAll);
-      batchToken += 1;
+      if (hostObserver) hostObserver.disconnect();
+      else global.removeEventListener('resize', scheduleWidthSync);
+      if (widthSyncRaf) global.cancelAnimationFrame(widthSyncRaf);
+      if (controls && controls.controlMode) controls.controlMode.removeEventListener('click', toggleMode);
+      if (controls && controls.syncControl) controls.syncControl.removeEventListener('click', toggleSync);
+      if (controls && controls.controlAll) controls.controlAll.removeEventListener('click', toggleAll);
       stopAll();
+      control.destroy();
       if (host) host.innerHTML = '';
       tiles = Object.create(null);
       order = [];
-      slots = [];
       host = null;
       controls = null;
       active = false;
@@ -1070,7 +997,7 @@
 
     function setOrientation(value) {
       orientation = value === 'device' ? 'device' : 'portrait';
-      applyStageAspects();
+      tileList().forEach(applyStageAspect);
       return orientation;
     }
 
@@ -1078,6 +1005,7 @@
       mount: mount,
       render: render,
       setActive: setActive,
+      startDevice: startDevice,
       stopAll: stopAll,
       startAll: startAll,
       refreshAll: refreshAll,
@@ -1090,22 +1018,12 @@
       destroy: destroy,
       liveCount: liveCount,
       isLive: function (deviceId) { return isLive(tiles[deviceId]); },
-      maxLive: maxLive,
-      slotCount: slotCount
+      maxLive: maxLive
     };
-    document.addEventListener('visibilitychange', updateAlasPolling);
     document.addEventListener('scrcpygate:auth-invalid', destroy);
     global.addEventListener('pagehide', stopAll);
-    global.addEventListener('scrcpygate:workbench-alas-visibility', onAlasVisibility);
-    global.addEventListener('scrcpygate:workbench-alas-availability', onAlasAvailability);
-    if (global.ScrcpyGateV2 && typeof global.ScrcpyGateV2.getWorkbenchAlasVisible === 'function') {
-      alasVisible = global.ScrcpyGateV2.getWorkbenchAlasVisible() !== false;
-    }
-    if (global.ScrcpyGateV2 && global.ScrcpyGateV2.state) {
-      alasEnabled = global.ScrcpyGateV2.state.alasEnabled === true;
-    }
     return api;
   }
 
-  global.ScrcpyGateMirrorGrid = { create: create, DEFAULT_MAX_LIVE: DEFAULT_MAX_LIVE, DEFAULT_SLOT_COUNT: DEFAULT_SLOT_COUNT };
+  global.ScrcpyGateMirrorGrid = { create: create, DEFAULT_MAX_LIVE: DEFAULT_MAX_LIVE };
 })(typeof window !== 'undefined' ? window : this);

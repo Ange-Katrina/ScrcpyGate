@@ -143,6 +143,8 @@
       "<script src=\"/static/shared/mirror-transport.js\"></script>",
       "<script src=\"/static/shared/alas-api.js\"></script>",
       "<script src=\"/static/shared/v2-adapter.js\"></script>",
+      "<script src=\"/static/shared/mirror-instances.js\"></script>",
+      "<script src=\"/static/shared/mirror-grid-control.js\"></script>",
       "<script src=\"/static/shared/mirror-grid.js\"></script>",
       "<link rel=\"stylesheet\" href=\"/static/css/alas-native.css\">",
       "<script defer src=\"/static/shared/alas-native.js\"></script>",

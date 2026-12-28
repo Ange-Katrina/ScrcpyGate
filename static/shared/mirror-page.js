@@ -518,8 +518,7 @@ document.addEventListener('DOMContentLoaded',function(){
         return snapshotControlState(d&&d.controller?String(d.controller):'');
       }
       function syncAdminOnly(){
-        var u=(window.ScrcpyGateSession&&window.ScrcpyGateSession.current&&window.ScrcpyGateSession.current())||null;
-        var admin=!!u&&(u.roleKey==='admin'||u.role==='管理员'||u.isAdmin===true);
+        var admin=mirrorIsAdmin();
         var list=document.getElementById('device-list');
         if(!list) return;
         list.querySelectorAll('[data-admin-only]').forEach(function(el){ el.style.display=admin?'':'none'; });
@@ -527,6 +526,7 @@ document.addEventListener('DOMContentLoaded',function(){
 
       /* ---------- 宫格视图（管理员：一次显示全部设备） ---------- */
       function mirrorIsAdmin(){
+        if(window.ScrcpyGateV2?.state?.userRole==='user') return false;
         var u=(window.ScrcpyGateSession&&window.ScrcpyGateSession.current&&window.ScrcpyGateSession.current())||null;
         return !!u&&(u.roleKey==='admin'||u.role==='管理员'||u.isAdmin===true);
       }
@@ -540,16 +540,21 @@ document.addEventListener('DOMContentLoaded',function(){
           escHtml:escHtml,
           refreshIcons:function(){ if(window.lucide) lucide.createIcons(); },
           maxLive:GRID_MAX_LIVE,
-          slotCount:GRID_SLOT_COUNT,
-          onOpenDevice:function(deviceId,options){ openDeviceFromGrid(deviceId,options); },
-          onAddDevice:function(){ addAdbDevice(); },
+          onOpenDevice:openDeviceFromGrid,
+          refreshAlas:function(force){ return instances.refresh(force); },
           onNotice:function(message){ showToast(message); },
           // 卡片实际宽度变化时刷新缩放标签。
           onTileWidth:function(){ refreshGridZoomLabel(); }
         });
         gridView.mount(host,{
           startAll:document.getElementById('mg-start-all'),
-          stopAll:document.getElementById('mg-stop-all')
+          stopAll:document.getElementById('mg-stop-all'),
+          empty:document.getElementById('mg-empty'),
+          controlMode:document.getElementById('mg-control-mode'),
+          controlBar:document.getElementById('mg-control-bar'),
+          controlAll:document.getElementById('mg-control-all'),
+          syncControl:document.getElementById('mg-sync-control'),
+          controlStatus:document.getElementById('mg-control-status')
         });
         gridView.setThumbnailFps(pendingGridFps||1);
         gridView.setMaxLive(GRID_MAX_LIVE);
@@ -561,12 +566,14 @@ document.addEventListener('DOMContentLoaded',function(){
         if(!wrap) return;
         var admin=mirrorIsAdmin();
         wrap.hidden=!admin;
+        document.getElementById('mg-add-device').hidden=!admin;
+        syncInstances();
         if(app) app.classList.toggle('has-view-switch',admin);
         if(!admin&&viewMode==='grid') setViewMode('single');
       }
       function setViewMode(mode){
         var next=mode==='grid'?'grid':'single';
-        if(next===viewMode) return Promise.resolve();
+        if(next===viewMode||(next==='grid'&&!mirrorIsAdmin())) return Promise.resolve();
         closeGridSettings();
         var app=document.querySelector('.app');
         var gridEl=document.getElementById('mirror-grid');
@@ -580,6 +587,7 @@ document.addEventListener('DOMContentLoaded',function(){
           if(gridEl) gridEl.hidden=false;
           var grid=ensureGridView();
           if(grid){ grid.setActive(true); grid.render(deviceItems); }
+          instances.refresh();
         }else{
           viewMode='single';
           if(app) app.classList.remove('is-grid');
@@ -592,6 +600,7 @@ document.addEventListener('DOMContentLoaded',function(){
           btn.setAttribute('aria-pressed',on?'true':'false');
         });
         persistViewMode(viewMode);
+        updateFullscreenDockToggle();
         renderControl();
         scheduleAdaptiveFrameRefresh();
         if(window.lucide) lucide.createIcons();
@@ -633,7 +642,7 @@ document.addEventListener('DOMContentLoaded',function(){
         else selectDevice(id);
         if(document.body.classList.contains('sg-mobile-nav')) toggle.click();
       }
-      function openDeviceFromGrid(deviceId,options){
+      function openDeviceFromGrid(deviceId){
         if(!deviceId) return;
         // 等宫格观看端全部释放后再开单画面，避免沿用缩略图的帧率。
         var stopped=setViewMode('single');
@@ -646,23 +655,11 @@ document.addEventListener('DOMContentLoaded',function(){
         var begin=function(){
           if(!stillSelected() || generation!==watchRequestGeneration || watchState!=='idle') return;
           startWatchFlow();
-          generation=watchRequestGeneration;
-          if(options&&options.control){
-            var tries=0;
-            var timer=setInterval(function(){
-              if(!stillSelected() || generation!==watchRequestGeneration){ clearInterval(timer); return; }
-              tries+=1;
-              if(watchState==='playing'){
-                clearInterval(timer);
-                if(controlState!=='self'){ try{ acquireBtn.click(); }catch(e){} }
-              }else if(tries>60){ clearInterval(timer); }
-            },500);
-          }
         };
         if(stopped&&typeof stopped.then==='function') stopped.catch(function(){}).then(begin);
         else begin();
       }
-      /* 宫格底部「添加 ADB 设备」/ 空坑位：跳转设备管理并自动打开新增抽屉（?new=1）。 */
+      /* 设备栏「添加 ADB 设备」：跳转设备管理并打开新增抽屉。 */
       function addAdbDevice(){
         if(!mirrorIsAdmin()){ showToast('需要管理员权限，请联系管理员添加设备'); return; }
         window.location.href='/devices?new=1';
@@ -1013,6 +1010,7 @@ document.addEventListener('DOMContentLoaded',function(){
         scheduleAdaptiveFrameRefresh();
       }
       function startWatchFlow(){
+        if(viewMode!=='single') return;
         if(!selectedDevice) { showToast('请先选择设备'); return; }
         if(selectedDevice.status==='disabled')return;
         // 新会话从正向开始，随后由自动摆正按设备方向调整（手动旋转基准一并解冻）。
@@ -1058,7 +1056,7 @@ document.addEventListener('DOMContentLoaded',function(){
         controlOwner='';
         setWatchState('idle');
         if(!deviceId) return;
-        window.ScrcpyGateApi.configured('sessions.stop',{params:{deviceId:deviceId},method:'POST'}).catch(function(error){
+        return window.ScrcpyGateApi.configured('sessions.stop',{params:{deviceId:deviceId},method:'POST'}).catch(function(error){
           if(cancelledGeneration===watchRequestGeneration) showToast(apiErrorText(error));
         });
       }
@@ -1135,7 +1133,7 @@ document.addEventListener('DOMContentLoaded',function(){
       var gridSettingsBackdrop=document.getElementById('mg-settings-backdrop');
       var gridSettingsTrigger=document.getElementById('mg-settings');
       var gridControls=document.getElementById('mg-controls');
-      var gridCompactQuery=window.matchMedia('(max-width:767px), (pointer:coarse) and (max-height:500px)');
+      var gridCompactQuery=window.matchMedia('(max-width:1199px), (pointer:coarse)');
       function closeGridSettings(){
         if(!gridSettingsDialog) return;
         if(openGridMenu) openGridMenu.close();
@@ -1174,8 +1172,19 @@ document.addEventListener('DOMContentLoaded',function(){
       if(window.ScrcpyGateI18n&&typeof window.ScrcpyGateI18n.on==='function'){
         window.ScrcpyGateI18n.on(function(){ if(gridView) gridView.render(deviceItems); });
       }
-      /* 宫格画面缩放：滑块按百分比调格子宽度（100% = 300px），列数仍由宽度自适应。
-         范围 40%–150%（默认 80%）：最小 120px，保留两个完整的触控按钮。 */
+      /* 新旧站点默认按可用空间等分；切到手动时仍读取原来的缩放值。 */
+      var GRID_LAYOUT_KEY='scrcpygate-grid-layout';
+      var gridAutoButton=document.getElementById('mg-auto-layout');
+      var gridHost=document.getElementById('mg-grid');
+      function setGridAuto(automatic,persist){
+        gridAutoButton.setAttribute('aria-pressed',String(automatic));
+        gridHost.classList.toggle('is-auto',automatic);
+        if(persist){
+          try{ localStorage.setItem(GRID_LAYOUT_KEY,automatic?'auto':'manual'); }catch(e){}
+        }
+        if(gridView) gridView.syncTileWidths();
+        refreshGridZoomLabel();
+      }
       var GRID_ZOOM_KEY='scrcpygate-grid-zoom';
       var GRID_ZOOM_BASE=300;
       var GRID_ZOOM_MIN=40;
@@ -1214,6 +1223,11 @@ document.addEventListener('DOMContentLoaded',function(){
       // 卡片仅在超过容器宽度时受限；较高的卡片通过宫格滚动查看。
       function refreshGridZoomLabel(){
         if(!gridZoomValue) return;
+        if(gridHost.classList.contains('is-auto')){
+          gridZoomValue.textContent=tr('自动');
+          gridZoomValue.title=tr('拖动滑块可切换为手动缩放');
+          return;
+        }
         var value=clampGridZoom(gridZoomRange?gridZoomRange.value:savedGridZoom());
         var info=gridView&&typeof gridView.tileWidth==='function'?gridView.tileWidth():null;
         var requested=gridZoomPx(value);
@@ -1227,20 +1241,23 @@ document.addEventListener('DOMContentLoaded',function(){
             :'当前卡片宽 {0}px').replace('{0}',effective).replace('{1}',requested);
         }
       }
+      gridAutoButton.addEventListener('click',function(){ setGridAuto(!gridHost.classList.contains('is-auto'),true); });
       if(gridZoomRange){
-        gridZoomRange.addEventListener('input',function(){ applyGridZoom(gridZoomRange.value); });
+        gridZoomRange.addEventListener('input',function(){
+          if(gridHost.classList.contains('is-auto')) setGridAuto(false,true);
+          applyGridZoom(gridZoomRange.value);
+        });
         gridZoomRange.addEventListener('change',function(){
           var size=applyGridZoom(gridZoomRange.value);
           try{ localStorage.setItem(GRID_ZOOM_KEY,String(size)); }catch(e){}
         });
       }
+      try{ setGridAuto(localStorage.getItem(GRID_LAYOUT_KEY)!=='manual',false); }catch(e){}
       applyGridZoom(savedGridZoom());
-      /* 宫格截图设置：帧率（记在本浏览器）。同时显示数量固定 12 路、坑位固定 12 个，
-         不再让管理员选择 —— 上限与服务端每用户视频连接上限一致（MAX_VIDEO_CONNECTIONS_PER_USER）。 */
+      /* 帧率保存在本浏览器。并发预览另受服务端配额限制，不限制设备卡片数。 */
       var GRID_FPS_KEY='scrcpygate-grid-fps';
       var GRID_FPS_VALUES=[1,2,5,10];
       var GRID_MAX_LIVE=12;
-      var GRID_SLOT_COUNT=12;
       var pendingGridFps=1;
       var openGridMenu=null;
       function pickGridValue(options,value,fallback){
@@ -1342,7 +1359,7 @@ document.addEventListener('DOMContentLoaded',function(){
         if(gridView) gridView.setThumbnailFps(next);
         return next;
       }
-      /* 宫格画面方向：统一竖屏（默认，所有格子 9:16）/ 跟随设备（横屏设备=横格）。 */
+      /* 统一竖屏仅旋转横画面；跟随设备保留原方向。两者都使用实际比例。 */
       var GRID_ORIENTATION_KEY='scrcpygate-grid-orientation';
       var GRID_ORIENTATION_VALUES=['portrait','device'];
       var pendingGridOrientation='portrait';
@@ -1461,6 +1478,8 @@ document.addEventListener('DOMContentLoaded',function(){
         showToast(tr('账户已到期：投屏与 ALAS 已停用，请联系管理员续期'));
       });
       document.addEventListener('scrcpygate:auth-invalid',function(){
+        syncWorkbenchAlasVisibility(false,false);
+        if(gridView) gridView.setActive(false);
         watchRequestGeneration++;
         currentSession=null;
         controlState='free';
@@ -1889,29 +1908,23 @@ document.addEventListener('DOMContentLoaded',function(){
         return (Number(window.innerWidth)||0)<=640;
       }
       var layoutPressure=false;
-      var layoutChromeRevealed=false;
       function adaptiveVideoFrameBounds(expanded){
         if(!workspace) return {width:0,height:0};
         // Measure only the parent and fixed chrome, never the fitted frame.
         // This keeps repeated resize/rotation passes idempotent.
-        var style=window.getComputedStyle(workspace);
-        var width=workspace.clientWidth-(parseFloat(style.paddingLeft)||0)-(parseFloat(style.paddingRight)||0);
-        var height=workspace.clientHeight-(parseFloat(style.paddingTop)||0)-(parseFloat(style.paddingBottom)||0);
-        if(!fullscreenActive){
-          var pill=document.getElementById('status-pill');
-          var statusEnabled=pill&&!pill.hasAttribute('data-feature-off');
-          if(statusEnabled&&(expanded||!layoutPressure||layoutChromeRevealed)){
-            height-=(parseFloat(window.getComputedStyle(pill).height)||38)+8;
-          }
-          if(expanded?!windowDockHidden:!dockHidden){
-            height-=Math.max(52,ctrlDock?ctrlDock.offsetHeight:0)+8;
-          }
+        var area=workspace;
+        var style=window.getComputedStyle(area);
+        var width=area.clientWidth-(parseFloat(style.paddingLeft)||0)-(parseFloat(style.paddingRight)||0);
+        var height=area.clientHeight-(parseFloat(style.paddingTop)||0)-(parseFloat(style.paddingBottom)||0);
+        // 状态行属于顶栏，工作区高度已扣除它；这里只预留底部控制栏和实际行间距。
+        if(!fullscreenActive&&(expanded?!windowDockHidden:!dockHidden)){
+          height-=Math.max(52,ctrlDock?ctrlDock.offsetHeight:0)+(parseFloat(style.rowGap)||0);
         }
         return {width:Math.max(0,width),height:Math.max(0,height)};
       }
       function syncLayoutPressure(size){
         var next=false;
-        if(!fullscreenActive&&viewMode!=='grid'&&streamLive()&&size.width>0&&size.height>0){
+        if(!fullscreenActive&&viewMode==='single'&&streamLive()&&size.width>0&&size.height>0){
           var bounds=adaptiveVideoFrameBounds(true);
           var rotated=viewRotationTransposed();
           var width=rotated?size.height:size.width;
@@ -1923,22 +1936,13 @@ document.addEventListener('DOMContentLoaded',function(){
         }
         if(next!==layoutPressure){
           layoutPressure=next;
-          layoutChromeRevealed=false;
           if(!fullscreenActive) setFullscreenDockHidden(next?true:windowDockHidden,true);
         }
-        var collapsed=layoutPressure&&!layoutChromeRevealed;
         app.classList.toggle('layout-pressure',layoutPressure);
-        app.classList.toggle('layout-chrome-collapsed',collapsed);
-        var pill=document.getElementById('status-pill');
-        if(pill){
-          if(collapsed&&pill.contains(document.activeElement)&&fullscreenDockToggle) fullscreenDockToggle.focus({preventScroll:true});
-          pill.inert=collapsed;
-          if(collapsed) pill.setAttribute('aria-hidden','true'); else pill.removeAttribute('aria-hidden');
-        }
         updateFullscreenDockToggle();
       }
       function applyAdaptiveVideoFrame(detail){
-        if(!mirrorPanel||viewMode==='grid') return;
+        if(!mirrorPanel||viewMode!=='single') return;
         if(fullscreenActive){
           syncLayoutPressure({width:0,height:0});
           clearAdaptiveVideoFrame();
@@ -2216,7 +2220,7 @@ document.addEventListener('DOMContentLoaded',function(){
       if(window.ResizeObserver){
         // Observe inputs, not the fitted panel, to avoid resize feedback loops.
         var frameObserver=new ResizeObserver(scheduleAdaptiveFrameRefresh);
-        [workspace,ctrlDock,document.getElementById('status-pill')].forEach(function(el){ if(el) frameObserver.observe(el); });
+        [workspace,ctrlDock].forEach(function(el){ if(el) frameObserver.observe(el); });
       }
       function updateFullscreenButton(){
         if(!fullscreenBtn) return;
@@ -2341,8 +2345,7 @@ document.addEventListener('DOMContentLoaded',function(){
         // 可读名称与提示走 aria-label / title，状态用 .is-attention 点亮。
         var label=attention?'展开控制栏并获取控制':'展开控制栏';
         if(!dockHidden) label='收起控制栏';
-        if(layoutPressure) label=dockHidden?'展开状态栏与控制栏':'收起状态栏与控制栏';
-        fullscreenDockToggle.setAttribute('aria-controls',layoutPressure?'status-pill ctrl-dock':'ctrl-dock');
+        fullscreenDockToggle.setAttribute('aria-controls','ctrl-dock');
         var hint=fullscreenActive?label+'（拖动可沿屏幕左右侧移动，双击或按 0 回到右侧中间）':label;
         fullscreenDockToggle.setAttribute('aria-label',tr(hint));
         fullscreenDockToggle.title=tr(hint);
@@ -2478,12 +2481,7 @@ document.addEventListener('DOMContentLoaded',function(){
           if(ctrlDock&&ctrlDock.contains(document.activeElement)&&fullscreenDockToggle) fullscreenDockToggle.focus({preventScroll:true});
         }
         if(mirrorControlTools) mirrorControlTools.setDockHidden(!!hidden); else dockHidden=!!hidden;
-        if(!fullscreenActive&&!automatic){
-          if(layoutPressure){
-            layoutChromeRevealed=!dockHidden;
-            app.classList.toggle('layout-chrome-collapsed',dockHidden);
-          }else windowDockHidden=dockHidden;
-        }
+        if(!fullscreenActive&&!automatic&&!layoutPressure) windowDockHidden=dockHidden;
         if(ctrlDock){ ctrlDock.classList.toggle('dock-hidden',dockHidden); ctrlDock.inert=dockHidden; }
         app.classList.toggle('dock-menu-collapsed',dockHidden);
         updateFullscreenDockToggle();
@@ -3540,10 +3538,15 @@ document.addEventListener('DOMContentLoaded',function(){
       var AP_CACHE_TTL=120000;
       var workbenchAlasVisible=true;
       var workbenchAlasEnabled=false;
+      var instances=window.ScrcpyGateMirrorInstances.create({tr:tr});
+      function syncInstances(){
+        instances.sync(workbenchAlasEnabled&&workbenchAlasVisible&&mirrorIsAdmin(),apPageHidden);
+      }
       function syncWorkbenchAlasVisibility(visible, enabled){
         workbenchAlasVisible=visible!==false;
         if(enabled!==undefined) workbenchAlasEnabled=enabled!==false;
         var showAlas=workbenchAlasVisible&&workbenchAlasEnabled;
+        syncInstances();
         var targets=[
           document.getElementById('alas-item'),
           document.getElementById('cb-alas'),
@@ -3589,7 +3592,7 @@ document.addEventListener('DOMContentLoaded',function(){
       // 「剩余时长」按用户要求下线：改由「控制权」块显示谁在控制。
       var WORKBENCH_FEATURE_TARGETS={
         status:['status-pill'],
-        status_device:['mirror-device-name','mirror-device-dot','mirror-device-status'],
+        status_device:['mirror-device-label','mirror-device-name','mirror-device-dot','mirror-device-status'],
         status_viewers:['mirror-viewers-label','mirror-viewers-block'],
         status_control:['mirror-control-label','ctrl-state'],
         status_alas:['mirror-alas-label','mirror-alas-dot','mirror-alas-status'],
@@ -4469,9 +4472,10 @@ document.addEventListener('DOMContentLoaded',function(){
       window.addEventListener('focus',function(){
         if(!alasFloatWindow || !alasFloatWindow.open) apRefreshStatus();
       });
-      window.addEventListener('pagehide',function(){ apPageHidden=true; apStopPolling(); });
-      window.addEventListener('pageshow',function(){ apPageHidden=false; apRefreshStatus(); });
+      window.addEventListener('pagehide',function(){ apPageHidden=true; apStopPolling(); syncInstances(); });
+      window.addEventListener('pageshow',function(){ apPageHidden=false; apRefreshStatus(); syncInstances(); });
       document.addEventListener('visibilitychange',function(){
+        syncInstances();
         if(document.hidden) apStopPolling(); else apRefreshStatus();
       });
       document.getElementById('alas-item').addEventListener('click',function(e){

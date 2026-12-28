@@ -67,7 +67,7 @@
         var selected = selectedId && String(selectedId) === String(device.id) ? ' selected' : '';
         var meta = device.online !== true ? '暂不可用' : device.permission && device.canControl !== false ? (device.controller ? '有控制权限' : '可获取控制') : '仅观看';
         return '<div class="device-card' + selected + '" role="button" aria-pressed="' + (selected ? 'true' : 'false') + '" tabindex="0" data-device-id="' + escHtml(device.id) + '">' +
-          '<span class="dev-icon" aria-hidden="true"><i data-lucide="smartphone"></i></span><span class="dev-name">' + escHtml(device.name) + '</span>' +
+          '<span class="dev-icon" aria-hidden="true"><i data-lucide="monitor-smartphone"></i></span><span class="dev-name">' + escHtml(device.name) + '</span>' +
           '<span class="dev-status ' + state + '">' + escHtml(tr(device.connectionLabel || (device.online === true ? '在线' : (device.online === false ? '离线' : '未检查')))) + '</span>' +
           '<span class="dev-meta">' + escHtml(tr(meta)) + '</span></div>';
       }).join('');

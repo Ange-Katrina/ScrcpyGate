@@ -3,12 +3,113 @@ import shutil
 from pathlib import Path
 
 
+def check_grid_layout(browser):
+    """Exercise the real grid CSS and controller without a device or HTTP server."""
+    page = browser.new_page(has_touch=True, viewport={"width": 320, "height": 568})
+    static = Path(__file__).resolve().parents[1] / "static"
+    page.route("**/*", lambda route: route.abort())
+    page.set_content('<!doctype html><main class="app is-grid"><div class="workspace"></div></main>')
+    page.evaluate("""html => {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      for (const id of ['view-switch','mg-auto-layout','mg-start-all','mg-stop-all','mg-refresh',
+                        'mg-control-mode','mg-control-all','mg-sync-control','mg-control-status']) {
+        if (!doc.querySelector('.topnav #' + id)) throw Error('not in header: ' + id);
+      }
+      if (doc.querySelector('[data-view=single]') || !doc.querySelector('#sidebar #mg-add-device'))
+        throw Error('unexpected device navigation');
+      if (!doc.querySelector('.topnav #status-pill') || !doc.querySelector('#workspace #ctrl-dock'))
+        throw Error('single-device status belongs in the header, controls under the screen');
+      if (!doc.querySelector('#sidebar #mg-alas-list')) throw Error('missing sidebar status');
+      const section = doc.getElementById('mirror-grid');
+      section.hidden = false;
+      document.querySelector('.workspace').appendChild(section);
+    }""", (static / 'pages/mirror.html').read_text(encoding='utf-8'))
+    page.add_style_tag(path=str(static / "css/mirror-page.css"))
+    for script in ("viewer-policy.js", "mirror-grid-control.js", "mirror-grid.js"):
+        page.add_script_tag(path=str(static / "shared" / script))
+    grid = page.evaluate_handle("""() => {
+      const grid = ScrcpyGateMirrorGrid.create({orientation:'device'}), host = document.querySelector('.mg-grid');
+      grid.mount(host);
+      grid.render(Array.from({length:6}, (_,i) => ({id:String(i+1),online:true})));
+      for (const button of host.querySelectorAll('[data-action=control]')) button.hidden = false;
+      for (const video of host.querySelectorAll('video')) {
+        Object.defineProperties(video, {videoWidth:{writable:true}, videoHeight:{writable:true}});
+      }
+      return grid;
+    }""")
+    # The same phone landscape must not inherit a previous portrait or desktop row count.
+    for width, height, columns, minimum in [
+        (320, 568, 1, 248), (390, 844, 2, 248), (844, 390, 3, 140),
+        # The taller desktop workspace now fits two rows of three larger portrait frames.
+        (390, 844, 2, 248), (1440, 960, 3, 108), (844, 390, 3, 140),
+    ]:
+        page.set_viewport_size({"width": width, "height": height})
+        page.evaluate("""async ([cols, minimum]) => {
+          const work = document.querySelector('.workspace'), host = document.querySelector('.mg-grid');
+          const check = (ok, name) => { if (!ok) throw Error(innerWidth + 'px: ' + name); };
+          const frame = () => new Promise(requestAnimationFrame);
+          const landscape = innerWidth === 844;
+          for (const video of host.querySelectorAll('video')) {
+            [video.videoWidth, video.videoHeight] = landscape ? [1920,1080] : [1080,1920];
+            video.dispatchEvent(new Event('loadedmetadata'));
+          }
+          work.scrollTop = 0;
+          await frame(); await frame(); await frame();
+          const tiles = [...host.children], boxes = tiles.map(t => t.getBoundingClientRect());
+          const actual = new Set(boxes.map(b=>b.left)).size;
+          check(tiles.length===6 && actual===cols, `expected ${cols} columns, got ${actual}`);
+          check(boxes.every(b => Math.abs(b.width-boxes[0].width)<1 && Math.abs(b.height-boxes[0].height)<1), 'unequal tiles');
+          check(work.scrollWidth<=work.clientWidth && host.scrollWidth<=host.clientWidth, 'horizontal overflow');
+          check(tiles.every(t=>t.querySelector('.mg-stage').clientHeight>=minimum), 'preview too short');
+          for (const tile of tiles) {
+            const stage = tile.querySelector('.mg-stage').getBoundingClientRect(), video = tile.querySelector('video');
+            check(Math.abs(stage.width - stage.height * video.videoWidth / video.videoHeight) < 1, 'incorrect stage aspect');
+            check(getComputedStyle(video).objectFit === 'contain', 'cropped stream');
+          }
+          if (minimum > 108) {
+            check(host.scrollHeight<=host.clientHeight+1 && work.scrollHeight>work.clientHeight, 'nested vertical scroll');
+            for (const btn of host.querySelectorAll('.mg-btn:not([hidden])')) {
+              const box = btn.getBoundingClientRect(), tile = btn.closest('.mg-tile').getBoundingClientRect();
+              check(box.width>=44 && box.height>=44 && box.left>=tile.left && box.right<=tile.right, 'touch target');
+            }
+            work.scrollTop = work.scrollHeight;
+            const last = tiles.at(-1).querySelector('.mg-actions').getBoundingClientRect();
+            check(last.bottom<=innerHeight && last.top>=work.getBoundingClientRect().top, 'unreachable controls');
+          } else check(work.scrollHeight<=work.clientHeight+1, 'stale mobile height');
+        }""", [columns, minimum])
+    # Mixed streams must keep their own decoded proportions, including when portrait is forced.
+    page.set_viewport_size({"width": 1440, "height": 960})
+    page.evaluate("""async grid => {
+      const host = document.querySelector('.mg-grid'), videos = [...host.querySelectorAll('video')];
+      const sizes = [[960,640],[640,960],[2400,1080],[1080,2400],[1280,720],[800,800]];
+      videos.forEach((video, i) => {
+        [video.videoWidth, video.videoHeight] = sizes[i];
+        video.dispatchEvent(new Event('resize'));
+      });
+      for (const mode of ['device','portrait','device']) {
+        grid.setOrientation(mode);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        if (host.scrollWidth > host.clientWidth + 1 || host.scrollHeight > host.clientHeight + 1)
+          throw Error('mixed streams must fit the desktop workspace');
+        videos.forEach((video, i) => {
+          const stage = video.closest('.mg-stage').getBoundingClientRect(), box = video.getBoundingClientRect();
+          const [w,h] = sizes[i], rotated = mode === 'portrait' && w > h;
+          if (stage.height < 44 || Math.abs(stage.width - stage.height * (rotated ? h/w : w/h)) >= 1 ||
+              Math.abs(box.width - stage.width) >= 1 || Math.abs(box.height - stage.height) >= 1 ||
+              video.closest('.mg-tile').classList.contains('is-rotated') !== rotated)
+            throw Error(`${mode}: incorrect frame geometry for ${w}x${h}`);
+        });
+      }
+    }""", grid)
+    page.close()
+
 
 def main():
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=shutil.which("chromium"))
+        check_grid_layout(browser)
         page = browser.new_page()
         page.route("http://localhost/**", lambda route: route.fulfill(body="<html></html>", content_type="text/html"))
         page.goto("http://localhost/mirror")
@@ -104,7 +205,7 @@ def main():
             throw Error('grid must submit only the preview preset and rate');
         }""")
         # Exercise the page coordinator with delayed HTTP responses, without a live Android device.
-        source = (Path(__file__).resolve().parents[1] / "static/shared/mirror-page.js").read_text()
+        source = (Path(__file__).resolve().parents[1] / "static/shared/mirror-page.js").read_text(encoding="utf-8")
         # Explicitly hidden navigation stays hidden. Migrate only existing secondary navigation.
         dock = source[source.index("var DOCK_MENU_IDS="):source.index("function dockFeatureEnabled(")]
         page.evaluate("""() => {
@@ -210,7 +311,8 @@ def main():
             window.setTimeout=realTimer; window.clearTimeout=realClear;
           }
         }""")
-        page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared/mirror-grid.js"))
+        for script in ("input.js", "mirror-grid-control.js", "mirror-grid.js"):
+            page.add_script_tag(path=str(Path(__file__).resolve().parents[1] / "static/shared" / script))
         # Drive a real tile button and its HTTP/WS adapter. Only the server, decoder,
         # and long backoff delays are simulated; verify decoded input as well as UI state.
         page.evaluate("""async () => {
@@ -221,7 +323,7 @@ def main():
           const host = document.createElement('div');
           document.body.append(host);
           let pending, delayStart = false;
-          const grid = ScrcpyGateMirrorGrid.create({slotCount:1});
+          const grid = ScrcpyGateMirrorGrid.create();
           const settle = () => new Promise(r => realTimer(r, 0));
           const wait = async f => {
             for (let i=0; i<100; i++) { if (f()) return; await new Promise(r => realTimer(r, 10)); }
@@ -307,6 +409,226 @@ def main():
           } finally {
             grid.destroy(); host.remove(); ScrcpyGateApi.request=realRequest;
             window.JMuxer=oldPlayer; window.setTimeout=realTimer;
+          }
+        }""")
+        # Keep real grid, lease and ScrcpyInput handlers; fake only capture and the network.
+        page.evaluate("""async () => {
+          const check = (ok, why) => { if (!ok) throw Error(why); };
+          const settle = () => new Promise(r => setTimeout(r, 0));
+          const realRequest = ScrcpyGateApi.request, oldPlayer = window.JMuxer;
+          const host = document.createElement('div'), controlMode = document.createElement('button');
+          const syncControl = document.createElement('button'), grid = ScrcpyGateMirrorGrid.create();
+          document.body.append(controlMode, syncControl, host);
+          const devices = ['A','B','C'].map(id => ({id, name:id, online:true, permission:true, canControl:true}));
+          const tile = id => host.querySelector(`[data-device-id="${id}"]`);
+          const button = id => tile(id).querySelector('[data-action="control"]');
+          const pressed = el => el.getAttribute('aria-pressed') === 'true';
+          const receive = (ws, msg) => ws.onmessage({data:JSON.stringify(msg)});
+          const commands = [], requests = [], videos = {}, controls = {};
+          async function open(id, kind) {
+            const before = sockets.length;
+            tile(id).querySelector(`[data-action="${kind==='video'?'start':'control'}"]`).click();
+            await settle();
+            const ws = sockets.at(-1);
+            check(sockets.length===before+1 && new URL(ws.url).pathname===`/ws/devices/${id}/${kind}`, 'open '+id+' '+kind);
+            ws.readyState=1; ws.bufferedAmount=0; ws.frames=[];
+            ws.send = data => typeof data==='string' ? commands.push(JSON.parse(data)) : ws.frames.push(new DataView(data));
+            ws.onopen();
+            receive(ws, {type:'hello', device_id:id, client_id:kind+id, video_transport:'legacy-annexb'});
+            return ws;
+          }
+          const tap = (video, types=['mousedown','mouseup']) => {
+            const rect = video.getBoundingClientRect();
+            for (const type of types) video.dispatchEvent(new MouseEvent(type, {
+              bubbles:true, cancelable:true, button:0, buttons:type==='mousedown'?1:0,
+              clientX:rect.left+40, clientY:rect.top+240
+            }));
+          };
+          try {
+            window.JMuxer = class { feed() {} destroy() {} };
+            ScrcpyGateApi.request = async path => { requests.push(path); return {ok:true, viewer_token:path}; };
+            grid.mount(host, {controlMode, syncControl});
+            grid.render([]); check(!host.querySelector('.mg-tile'), 'no empty grid slots');
+            grid.render(devices.slice(0,1)); check(host.querySelectorAll('.mg-tile').length===1, 'one device, one tile');
+            grid.render(devices); await grid.setActive(true);
+            const deferred = grid.startDevice('A', Promise.resolve());
+            await grid.stopAll(); await deferred;
+            check(!requests.length, 'stop-all cancels a delayed linked handoff');
+            for (const {id} of devices) {
+              const ws = videos[id] = await open(id, 'video'), video = tile(id).querySelector('video');
+              ws.onmessage({data:new Uint8Array([0,0,1,0x65]).buffer});
+              const width = id==='B' ? 640 : 320;
+              Object.defineProperties(video, {readyState:{value:2}, videoWidth:{value:width,writable:true},
+                videoHeight:{value:width*2,writable:true}});
+              video.style.cssText='display:block;width:160px;height:320px;object-fit:contain';
+              video.dispatchEvent(new Event('loadedmetadata'));
+              video.dispatchEvent(new Event('loadeddata'));
+            }
+            controlMode.click();
+            const source = tile('A').querySelector('video');
+            for (const {id} of devices) {
+              const ws = controls[id] = await open(id, 'control');
+              check(!pressed(button(id)), 'handshake is not a lease');
+              if (id==='A') { tap(source); check(!ws.frames.length, 'no input before grant'); }
+              const owner = id==='C' ? 'busy' : 'admin';
+              receive(ws, {type:'control_lock', ok:id!=='C', owner, lock:{username:owner}});
+              await settle();
+              check(pressed(button(id))===(id!=='C'), 'lease result '+id);
+            }
+            const {A,B,C} = controls;
+            host.classList.add('is-linked');
+            tap(source);
+            check(A.frames.length===2 && !B.frames.length && !C.frames.length, 'single input stays local');
+            syncControl.click(); check(pressed(syncControl), 'enable sync');
+            tap(source);
+            check(A.frames.length===4 && B.frames.length===2 && !C.frames.length, 'sync only granted devices');
+            grid.render(devices.slice(0,2));
+            check(!tile('C') && !A.closed && !B.closed && pressed(syncControl), 'removing a third tile preserves synced viewers');
+            grid.render(devices);
+            host.classList.remove('is-linked');
+            // Let the resize observer finish ending gestures from the previous layout.
+            const layoutFrame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            await layoutFrame();
+            B.frames.forEach((target, i) => {
+              const origin = A.frames[2+i];
+              check(origin.getInt32(10)===80 && origin.getInt32(14)===479, 'tap at 25%, 75% of source');
+              check(target.getUint8(0)===2 && target.getUint8(1)===i && target.getUint16(18)===640 && target.getUint16(20)===1280,
+                'target touch order and dimensions');
+              for (const [pos,size] of [[10,18],[14,20]]) check(target.getInt32(pos)===Math.round(
+                origin.getInt32(pos)/(origin.getUint16(size)-1)*(target.getUint16(size)-1)), 'scaled touch position');
+            });
+            const other = tile('B').querySelector('video');
+            tap(other, ['mousedown']);
+            syncControl.click();
+            check([A,B].every(ws=>ws.frames.slice(-2).map(f=>f.getUint8(1)).join()==='0,1'), 'turning sync off releases both touches');
+            tap(other);
+            check(A.frames.length===6 && B.frames.length===6, 'independent after switching source');
+            syncControl.click();
+
+            // Touch B so the later mouse checks on A are independent of compatibility mouse suppression.
+            const finger = (identifier, x, y) => {
+              const rect = other.getBoundingClientRect();
+              return new Touch({identifier, target:other, clientX:rect.left+x, clientY:rect.top+y});
+            };
+            const touch = (type, changedTouches, touches=changedTouches) => other.dispatchEvent(new TouchEvent(type, {
+              bubbles:true, cancelable:true, changedTouches, touches, targetTouches:touches
+            }));
+            let frame = B.frames.length;
+            const expectTouch = (action, id, x, y, width=640, height=1280) => {
+              for (const [name, ws, w, h] of [['B',B,width,height], ['A',A,320,640]]) {
+                const f = ws.frames[frame];
+                check(f && f.getUint8(0)===2 && f.getUint8(1)===action && f.getUint32(2)===0 && f.getUint32(6)===id &&
+                  f.getUint16(22)===(action===1 ? 0 : 65535) && f.getUint16(18)===w && f.getUint16(20)===h &&
+                  f.getInt32(10)===Math.round(x/(width-1)*(w-1)) && f.getInt32(14)===Math.round(y/(height-1)*(h-1)),
+                  `${name} frame ${frame}: expected action ${action} for finger ${id} at source (${x},${y})`);
+              }
+              frame++;
+            };
+            const first = finger(7,40,240), second = finger(19,120,80);
+            touch('touchstart', [first]);
+            touch('touchstart', [second], [first,second]);
+            expectTouch(0,7,160,959); expectTouch(0,19,479,320);
+            const moved = finger(19,100,120);
+            touch('touchmove', [finger(7,80,160),moved]); await settle();
+            expectTouch(2,7,320,640); expectTouch(2,19,399,480);
+            touch('touchcancel', [finger(7,0,0)], [moved]);
+            expectTouch(1,7,320,640); // Cancel carries no usable coordinates and must leave finger 19 down.
+            const remaining = finger(19,40,80);
+            touch('touchmove', [remaining]); await settle();
+            expectTouch(2,19,160,320);
+            touch('touchend', [remaining], []);
+            expectTouch(1,19,160,320);
+            tap(other);
+            check([A,B].every(ws=>ws.frames.length===frame), 'no compatibility mouse tap after touch');
+
+            // The browser can move a tile without changing the dimensions of its video stream.
+            host.style.cssText='height:360px;overflow-y:auto';
+            const arrow = action => {
+              document.activeElement.dispatchEvent(new KeyboardEvent(action ? 'keyup' : 'keydown', {
+                key:'ArrowDown', code:'ArrowDown', bubbles:true, cancelable:true
+              }));
+              for (const ws of [A,B]) {
+                const key = ws.frames[frame];
+                check(key && key.getUint8(0)===0 && key.getUint8(1)===action && key.getInt32(2)===20,
+                  'held key must follow the source until physical keyup');
+              }
+              frame++;
+            };
+            const changes = [[window,'resize'], [window,'orientationchange'],
+              [visualViewport,'resize'], [visualViewport,'scroll'], [host,'scroll']];
+            for (const [target, type] of changes) {
+              touch('touchstart', [first,second]);
+              expectTouch(0,7,160,959); expectTouch(0,19,479,320);
+              const focus = document.activeElement;
+              arrow(0);
+              controlMode.dispatchEvent(new Event('scroll'));
+              check([A,B].every(ws=>ws.frames.length===frame), 'unrelated scroll must not cancel a gesture');
+              if (target === host) {
+                host.scrollTop = 100;
+                await new Promise(requestAnimationFrame);
+                check(host.scrollTop===100, 'workspace actually scrolled');
+              } else target.dispatchEvent(new Event(type));
+              expectTouch(1,7,160,959); expectTouch(1,19,479,320);
+              target.dispatchEvent(new Event(type));
+              touch('touchmove', [moved]); touch('touchend', [first,moved], []); await settle();
+              check([A,B].every(ws=>!ws.closed && ws.frames.length===frame) && !C.frames.length,
+                type+' must release each finger exactly once on granted devices');
+              check(document.activeElement===focus && pressed(button('A')) && pressed(button('B')) && pressed(syncControl),
+                type+' must keep focus, leases and sync');
+              arrow(1);
+            }
+
+            // A CSS-only resize does not fire window.resize or a video metadata event.
+            await layoutFrame();
+            touch('touchstart', [finger(22,40,160)]);
+            expectTouch(0,22,160,640);
+            other.style.width = '144px';
+            await layoutFrame();
+            expectTouch(1,22,160,640);
+            touch('touchend', [finger(22,40,160)], []);
+            other.style.width = '160px';
+            await layoutFrame();
+            check([A,B].every(ws=>!ws.closed && ws.frames.length===frame) && pressed(syncControl),
+                  'CSS-only resize must end a touch once and retain synchronized control');
+            touch('touchstart', [finger(23,40,160)]);
+            expectTouch(0,23,160,640);
+            other.videoWidth=1280; other.videoHeight=640;
+            other.dispatchEvent(new Event('resize'));
+            check(tile('B').classList.contains('is-rotated'), 'landscape frame rotates in portrait grid');
+            expectTouch(1,23,160,640); // Release with the old geometry before remapping the next finger.
+            touch('touchend', [finger(23,40,160)], []);
+            touch('touchstart', [finger(31,40,160)]);
+            expectTouch(0,31,640,479,1280,640);
+            try {
+              Object.defineProperty(document,'hidden',{configurable:true,value:true});
+              document.dispatchEvent(new Event('visibilitychange'));
+              expectTouch(1,31,640,479,1280,640);
+            } finally {
+              delete document.hidden;
+              document.dispatchEvent(new Event('visibilitychange'));
+            }
+            touch('touchmove', [finger(31,80,160)]);
+            touch('touchend', [finger(31,80,160)], []); await settle();
+            check([A,B].every(ws=>ws.frames.length===frame) && !C.frames.length, 'no stale or unowned touches');
+
+            tap(source, ['mousedown']);
+            grid.render(devices.map(d=>d.id==='B'?{...d,canControl:false}:d));
+            check(B.closed && !videos.B.closed && !pressed(button('B')) && !pressed(syncControl) && syncControl.disabled,
+              'losing control permission exits sync but retains the preview');
+            check([A,B].every(ws=>ws.frames.at(-1).getUint8(1)===1), 'permission change closes the old gesture');
+            tap(source);
+            check(A.frames.length===frame+4 && B.frames.length===frame+2 && !C.frames.length, 'no input after revocation');
+            videos.A.readyState=3; await videos.A.onclose({code:1006});
+            check(A.closed && !pressed(button('A')), 'video disconnect releases control');
+            await grid.setActive(false);
+            check(C.closed && videos.B.closed && videos.C.closed, 'leave grid closes remaining channels');
+            const acquire = commands.filter(m => m.type==='acquire_control');
+            check(acquire.length===3 && acquire.every(m => m.only_if_free && !m.force) &&
+              !commands.some(m => ['release_control','takeover_control'].includes(m.type)) &&
+              !requests.some(path => path.includes('/control/')), 'never force, take over or release another lease');
+          } finally {
+            grid.destroy(); host.remove(); controlMode.remove(); syncControl.remove();
+            ScrcpyGateApi.request=realRequest; window.JMuxer=oldPlayer;
           }
         }""")
         page.evaluate("""async () => {

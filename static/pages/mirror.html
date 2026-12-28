@@ -23,13 +23,71 @@
   <main class="app" data-viewport-mode="app-shell">
     <header class="topnav">
       <div class="topnav-left">
+        <button class="mobile-menu-btn" id="mobile-menu-btn" aria-expanded="false" type="button" aria-label="展开侧边栏" title="展开侧边栏" aria-controls="sidebar"><i data-lucide="panel-left-open"></i></button>
         <span class="app-icon" aria-hidden="true"><i data-lucide="monitor"></i></span>
         <nav class="topnav-nav" aria-label="页面导航">
           <a class="topnav-link active" href="/mirror" aria-current="page">投屏工作台</a>
         </nav>
-        <div class="view-switch" id="view-switch" role="group" aria-label="视图模式" hidden>
-          <button class="view-switch-btn active" type="button" data-view="single" aria-pressed="true" aria-label="单画面视图" title="单画面"><i data-lucide="square"></i><span>单画面</span></button>
-          <button class="view-switch-btn" type="button" data-view="grid" aria-pressed="false" aria-label="宫格视图（全部设备）" title="宫格：一次显示全部设备"><i data-lucide="layout-grid"></i><span>宫格</span></button>
+        <div class="view-switch" id="view-switch" hidden>
+          <button class="view-switch-btn" type="button" data-view="grid" aria-pressed="false" aria-label="总控台" title="总控台" aria-controls="mirror-grid"><i data-lucide="layout-grid"></i><span>总控台</span></button>
+        </div>
+      </div>
+      <div class="status-pill" id="status-pill" role="region" tabindex="0" aria-label="设备状态">
+        <span class="pill-block" id="pill-device"><span class="pill-label" id="mirror-device-label">设备连接</span><b id="mirror-device-name">未选择</b><i class="dot off" id="mirror-device-dot"></i><span id="mirror-device-status">等待数据</span></span>
+        <span class="pill-sep"></span>
+        <span class="pill-block" id="pill-viewers"><span class="pill-label" id="mirror-viewers-label">观看端</span><span class="pill-viewers" id="mirror-viewers-block"><i data-lucide="eye"></i><span id="mirror-viewers">—</span></span></span>
+
+        <span class="pill-sep"></span>
+        <span class="pill-block" id="pill-control"><span class="pill-label" id="mirror-control-label">控制权</span><span class="ctrl-state" id="ctrl-state"><i data-lucide="shield"></i>未加载</span></span>
+        <span class="pill-sep" id="mirror-alas-sep" hidden></span>
+        <span class="pill-block" id="mirror-alas-status-block" hidden><span class="pill-label" id="mirror-alas-label">ALAS</span><i class="dot off" id="mirror-alas-dot"></i><span id="mirror-alas-status">检查中</span></span>
+        <span class="pill-sep"></span>
+        <span class="pill-block" id="pill-quality"><span class="pill-label" id="mirror-quality-label">画质</span><b id="mirror-quality-name">未加载</b><span class="pill-fps" id="mirror-fps" hidden>—</span><span class="pill-sub" id="mirror-quality-meta">—</span><span id="mirror-uplink-warning" role="status" hidden></span></span>
+        <span class="pill-block" id="mirror-video-route" hidden></span>
+        <span class="pill-block" id="mirror-network" hidden></span>
+      </div>
+      <div class="mg-toolbar">
+        <div id="mg-controls-home">
+          <div class="mg-controls" id="mg-controls" role="group" aria-label="宫格显示设置">
+            <div class="mg-control" id="mg-zoom">
+              <button class="mg-menu-trigger" id="mg-auto-layout" type="button" aria-pressed="true" title="按设备数量自动等分可用区域"><i data-lucide="grid-2x2" aria-hidden="true"></i><span>自动等分</span></button>
+              <label class="mg-control-label" for="mg-zoom-range">缩放</label>
+              <input class="mg-zoom-range" id="mg-zoom-range" type="range" min="40" max="150" step="5" value="80" aria-label="宫格画面缩放百分比">
+              <span class="mg-zoom-value" id="mg-zoom-value">80%</span>
+            </div>
+            <span class="mg-control-sep" aria-hidden="true"></span>
+            <div class="mg-control mg-menu-wrap" id="mg-fps">
+              <span class="mg-control-label">截图帧率</span>
+              <button class="mg-menu-trigger" id="mg-fps-trigger" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="mg-fps-menu" aria-label="截图帧率"><span id="mg-fps-value">1 fps</span><i data-lucide="chevron-down" aria-hidden="true"></i></button>
+              <div class="mg-menu" id="mg-fps-menu" role="menu" aria-label="截图帧率">
+                <button class="mg-menu-item" type="button" role="menuitemradio" data-value="1" aria-checked="true"><i data-lucide="check" aria-hidden="true"></i><span>1 fps</span></button>
+                <button class="mg-menu-item" type="button" role="menuitemradio" data-value="2" aria-checked="false"><i data-lucide="check" aria-hidden="true"></i><span>2 fps</span></button>
+                <button class="mg-menu-item" type="button" role="menuitemradio" data-value="5" aria-checked="false"><i data-lucide="check" aria-hidden="true"></i><span>5 fps</span></button>
+                <button class="mg-menu-item" type="button" role="menuitemradio" data-value="10" aria-checked="false"><i data-lucide="check" aria-hidden="true"></i><span>10 fps</span></button>
+              </div>
+            </div>
+            <span class="mg-control-sep" aria-hidden="true"></span>
+            <div class="mg-control mg-menu-wrap" id="mg-orientation">
+              <span class="mg-control-label">画面方向</span>
+              <button class="mg-menu-trigger" id="mg-orientation-trigger" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="mg-orientation-menu" aria-label="宫格画面方向"><span id="mg-orientation-value">统一竖屏</span><i data-lucide="chevron-down" aria-hidden="true"></i></button>
+              <div class="mg-menu" id="mg-orientation-menu" role="menu" aria-label="宫格画面方向">
+                <button class="mg-menu-item" type="button" role="menuitemradio" data-value="portrait" aria-checked="true"><i data-lucide="check" aria-hidden="true"></i><span>统一竖屏</span></button>
+                <button class="mg-menu-item" type="button" role="menuitemradio" data-value="device" aria-checked="false"><i data-lucide="check" aria-hidden="true"></i><span>跟随设备</span></button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="mg-toolbar-actions" role="group" aria-label="总控台">
+          <button class="mg-refresh" id="mg-control-mode" type="button" title="控制模式" aria-label="控制模式" aria-pressed="false" aria-controls="mg-control-bar"><i data-lucide="mouse-pointer-click" aria-hidden="true"></i><span>控制模式</span></button>
+          <button class="mg-refresh mg-primary" id="mg-start-all" type="button" title="全部截图" aria-label="全部截图"><i data-lucide="play" aria-hidden="true"></i><span>全部截图</span></button>
+          <button class="mg-refresh" id="mg-stop-all" type="button" title="全部停止" aria-label="全部停止"><i data-lucide="square" aria-hidden="true"></i><span>全部停止</span></button>
+          <button class="mg-refresh" id="mg-refresh" type="button" title="刷新" aria-label="刷新"><i data-lucide="refresh-cw" aria-hidden="true"></i><span>刷新</span></button>
+          <button class="mg-refresh" id="mg-settings" type="button" title="显示设置" aria-label="显示设置" aria-haspopup="dialog" aria-controls="mg-settings-dialog"><i data-lucide="sliders-horizontal" aria-hidden="true"></i><span>显示设置</span></button>
+        </div>
+        <div class="mg-control-bar" id="mg-control-bar" role="group" aria-label="总控台控制" hidden>
+          <button class="mg-refresh" id="mg-control-all" type="button"><i data-lucide="list-checks" aria-hidden="true"></i><span>选择可控窗口</span></button>
+          <button class="mg-refresh" id="mg-sync-control" type="button" aria-label="同步控制" title="同步控制" aria-pressed="false" disabled><i data-lucide="link-2" aria-hidden="true"></i><span>同步控制</span></button>
+          <span id="mg-control-status" role="status" aria-live="polite"></span>
         </div>
       </div>
       <div class="topnav-actions">
@@ -58,6 +116,7 @@
         <button class="device-entry" type="button" title="设备管理" aria-label="设备管理"><i data-lucide="smartphone"></i></button>
         <div class="device-head">
           <div class="device-title"><b>设备</b><span id="device-count">—</span></div>
+          <button class="mg-add-device tool-btn" id="mg-add-device" type="button" title="添加 ADB 设备" aria-label="添加 ADB 设备" hidden><i data-lucide="plus" aria-hidden="true"></i></button>
           <button class="collapse-btn" id="sidebarToggle" aria-label="收起侧边栏" title="收起侧边栏" aria-expanded="true"><i data-lucide="panel-left-close"></i></button>
         </div>
         <div class="device-list" id="device-list" data-scroll-region="devices">
@@ -70,6 +129,13 @@
           </div>
         </div>
         <div class="device-scrollbar" id="device-scrollbar" aria-hidden="true"></div>
+        <section class="mg-alas" id="mg-alas" aria-labelledby="mg-alas-title" hidden>
+          <div class="device-head">
+            <div class="device-title"><b id="mg-alas-title">ALAS 实例</b><span id="mg-alas-count"></span></div>
+          </div>
+          <div class="mg-alas-list" id="mg-alas-list" role="list" aria-label="ALAS 运行状态" data-i18n-skip></div>
+          <span id="mg-alas-summary" role="status" hidden></span>
+        </section>
       </section>
       <nav class="workbench-shortcuts" aria-label="投屏设置">
         <a class="menu-item" href="#" id="visual-item" title="画面" aria-haspopup="dialog" aria-controls="vp-panel">
@@ -105,24 +171,9 @@
     <div id="sidebar-resize" role="separator" aria-controls="sidebar" aria-orientation="vertical" tabindex="0" aria-label="调整侧栏宽度" title="拖动调整侧栏宽度，双击恢复默认"></div>
     <div class="mobile-scrim" id="mobile-scrim" aria-hidden="true"></div>
     <div class="workspace overflow-y-auto" id="workspace" data-scroll-region="primary">
-        <button class="mobile-menu-btn" id="mobile-menu-btn" aria-expanded="false" type="button" aria-label="展开侧边栏" title="展开侧边栏" aria-controls="sidebar"><i data-lucide="panel-left-open"></i></button>
       <div class="control-loss-notice" id="control-loss-notice" hidden>
         <span id="control-loss-text" role="status" aria-live="polite" aria-atomic="true"></span>
         <button id="control-loss-dismiss" type="button" aria-label="关闭提示" title="关闭提示"><i data-lucide="x" aria-hidden="true"></i></button>
-      </div>
-      <div class="status-pill" id="status-pill" role="region" tabindex="0" aria-label="设备状态">
-        <span class="pill-block" id="pill-device"><span class="pill-label" id="mirror-device-label">设备连接</span><b id="mirror-device-name">未选择</b><i class="dot off" id="mirror-device-dot"></i><span id="mirror-device-status">等待数据</span></span>
-        <span class="pill-sep"></span>
-        <span class="pill-block" id="pill-viewers"><span class="pill-label" id="mirror-viewers-label">观看端</span><span class="pill-viewers" id="mirror-viewers-block"><i data-lucide="eye"></i><span id="mirror-viewers">—</span></span></span>
-
-        <span class="pill-sep"></span>
-        <span class="pill-block" id="pill-control"><span class="pill-label" id="mirror-control-label">控制权</span><span class="ctrl-state" id="ctrl-state"><i data-lucide="shield"></i>未加载</span></span>
-        <span class="pill-sep" id="mirror-alas-sep" hidden></span>
-        <span class="pill-block" id="mirror-alas-status-block" hidden><span class="pill-label" id="mirror-alas-label">ALAS</span><i class="dot off" id="mirror-alas-dot"></i><span id="mirror-alas-status">检查中</span></span>
-        <span class="pill-sep"></span>
-        <span class="pill-block" id="pill-quality"><span class="pill-label" id="mirror-quality-label">画质</span><b id="mirror-quality-name">未加载</b><span class="pill-fps" id="mirror-fps" hidden>—</span><span class="pill-sub" id="mirror-quality-meta">—</span><span id="mirror-uplink-warning" role="status" hidden></span></span>
-        <span class="pill-block" id="mirror-video-route" hidden></span>
-        <span class="pill-block" id="mirror-network" hidden></span>
       </div>
 
       <section class="mirror-panel" id="mirror-panel" aria-label="设备观看画面">
@@ -195,57 +246,10 @@
         </div>
       </section>
 
-      <section class="mirror-grid" id="mirror-grid" aria-label="全部设备宫格" hidden>
-        <div class="mg-toolbar">
-          <div id="mg-controls-home">
-          <div class="mg-controls" id="mg-controls" role="group" aria-label="宫格显示设置">
-            <div class="mg-control" id="mg-zoom" title="画面缩放（百分比）">
-              <i data-lucide="move-horizontal" aria-hidden="true"></i>
-              <label class="mg-control-label" for="mg-zoom-range">缩放</label>
-              <input class="mg-zoom-range" id="mg-zoom-range" type="range" min="40" max="150" step="5" value="80" aria-label="宫格画面缩放百分比">
-              <span class="mg-zoom-value" id="mg-zoom-value">80%</span>
-            </div>
-            <span class="mg-control-sep" aria-hidden="true"></span>
-            <div class="mg-control mg-menu-wrap" id="mg-fps">
-              <span class="mg-control-label">截图帧率</span>
-              <button class="mg-menu-trigger" id="mg-fps-trigger" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="mg-fps-menu" aria-label="截图帧率"><span id="mg-fps-value">1 fps</span><i data-lucide="chevron-down" aria-hidden="true"></i></button>
-              <div class="mg-menu" id="mg-fps-menu" role="menu" aria-label="截图帧率">
-                <button class="mg-menu-item" type="button" role="menuitemradio" data-value="1" aria-checked="true"><i data-lucide="check" aria-hidden="true"></i><span>1 fps</span></button>
-                <button class="mg-menu-item" type="button" role="menuitemradio" data-value="2" aria-checked="false"><i data-lucide="check" aria-hidden="true"></i><span>2 fps</span></button>
-                <button class="mg-menu-item" type="button" role="menuitemradio" data-value="5" aria-checked="false"><i data-lucide="check" aria-hidden="true"></i><span>5 fps</span></button>
-                <button class="mg-menu-item" type="button" role="menuitemradio" data-value="10" aria-checked="false"><i data-lucide="check" aria-hidden="true"></i><span>10 fps</span></button>
-              </div>
-            </div>
-            <span class="mg-control-sep" aria-hidden="true"></span>
-            <div class="mg-control mg-menu-wrap" id="mg-orientation">
-              <span class="mg-control-label">画面方向</span>
-              <button class="mg-menu-trigger" id="mg-orientation-trigger" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="mg-orientation-menu" aria-label="宫格画面方向"><span id="mg-orientation-value">统一竖屏</span><i data-lucide="chevron-down" aria-hidden="true"></i></button>
-              <div class="mg-menu" id="mg-orientation-menu" role="menu" aria-label="宫格画面方向">
-                <button class="mg-menu-item" type="button" role="menuitemradio" data-value="portrait" aria-checked="true"><i data-lucide="check" aria-hidden="true"></i><span>统一竖屏</span></button>
-                <button class="mg-menu-item" type="button" role="menuitemradio" data-value="device" aria-checked="false"><i data-lucide="check" aria-hidden="true"></i><span>跟随设备</span></button>
-              </div>
-            </div>
-          </div>
-          </div>
-          <div class="mg-toolbar-actions">
-            <button class="mg-refresh mg-primary" id="mg-start-all" type="button" title="全部截图" aria-label="全部截图"><i data-lucide="play" aria-hidden="true"></i><span>全部截图</span></button>
-            <button class="mg-refresh" id="mg-stop-all" type="button" title="全部停止" aria-label="全部停止"><i data-lucide="square" aria-hidden="true"></i><span>全部停止</span></button>
-            <button class="mg-refresh" id="mg-refresh" type="button" title="刷新" aria-label="刷新"><i data-lucide="refresh-cw" aria-hidden="true"></i><span>刷新</span></button>
-            <button class="mg-refresh" id="mg-settings" type="button" title="显示设置" aria-label="显示设置" aria-haspopup="dialog" aria-controls="mg-settings-dialog"><i data-lucide="sliders-horizontal" aria-hidden="true"></i><span>显示设置</span></button>
-          </div>
-        </div>
+      <section class="mirror-grid" id="mirror-grid" aria-label="总控台" hidden>
         <p class="mg-refresh-status" id="mg-refresh-status" role="status" aria-live="polite" hidden></p>
-        <section class="mg-alas" id="mg-alas" aria-label="ALAS 运行状态">
-          <div class="mg-alas-head">
-            <strong>ALAS 运行状态</strong>
-          </div>
-          <div class="mg-alas-list" id="mg-alas-list" role="list" aria-label="ALAS 运行状态"></div>
-          <span id="mg-alas-summary" role="status">未检查</span>
-        </section>
-        <div class="mg-grid" id="mg-grid"></div>
-        <div class="mg-grid-foot">
-          <button class="mg-add-device" id="mg-add-device" type="button" title="添加 ADB 设备" aria-label="添加 ADB 设备"><i data-lucide="plus" aria-hidden="true"></i><span>添加 ADB 设备</span></button>
-        </div>
+        <div class="mg-grid is-auto" id="mg-grid"></div>
+        <span id="mg-empty" hidden>未添加设备</span>
       </section>
       <div class="vp-backdrop" id="mg-settings-backdrop" aria-hidden="true"></div>
       <section class="vp-panel" id="mg-settings-dialog" role="dialog" aria-modal="true" aria-labelledby="mg-settings-title" aria-hidden="true" inert>
