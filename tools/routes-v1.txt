@@ -115,7 +115,6 @@ POST /api/admin/login-guard/unlock
 PUT /api/admin/settings
 POST /api/admin/settings/maintenance
 POST /api/admin/settings/reset
-POST /api/admin/settings/restart
 GET /api/admin/settings/export
 POST /api/admin/settings/import
 GET /api/admin/workbench

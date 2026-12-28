@@ -215,10 +215,6 @@ func (s *Server) siteSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	result := M{}
 	if r.Method != "GET" {
-		if op == "/restart" {
-			fail(w, 400, "maintenance unsupported")
-			return
-		}
 		var p M
 		if op != "/reset" && !body(w, r, &p) {
 			return
