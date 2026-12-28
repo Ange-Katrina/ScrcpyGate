@@ -3518,10 +3518,6 @@ document.addEventListener('DOMContentLoaded',function(){
       var apBottomState=document.getElementById('cb-alas-state');
       var apRefresh=document.getElementById('ap-refresh');
       var apOpenLink=document.getElementById('ap-open');
-      var apExitGuard=document.getElementById('ap-exit-guard');
-      var apExitGuardEnabled=false;
-      var apExitGuardBusy=false;
-      var apExitGuardSeq=0;
       var alasFloatWindow=document.getElementById('alas-float-window');
       var alasFloatAnimation=null;
       var alasFloatMotionEpoch=0;
@@ -3556,7 +3552,6 @@ document.addEventListener('DOMContentLoaded',function(){
         var showAlas=workbenchAlasVisible&&workbenchAlasEnabled;
         var targets=[
           document.getElementById('alas-item'),
-          document.getElementById('sidebar-exit-guard'),
           document.getElementById('cb-alas'),
           document.getElementById('mirror-alas-status-block'),
           document.getElementById('mirror-alas-sep'),
@@ -3579,7 +3574,6 @@ document.addEventListener('DOMContentLoaded',function(){
         renderAlasPill(apConfig&&apConfig.name,apStateData.state);
         if(showAlas){
           apRefreshStatus();
-          if(window.ScrcpyGateSession&&window.ScrcpyGateSession.current()) apLoadExitGuard();
         }
         else apStopPolling();
       }
@@ -5102,57 +5096,10 @@ document.addEventListener('DOMContentLoaded',function(){
         apRenderState();
         apLoadConfigs(false);
       }
-      function apRenderExitGuard(enabled){
-        if(!apExitGuard) return;
-        var on=enabled===true;
-        apExitGuard.classList.toggle('is-on',on);
-        apExitGuard.setAttribute('aria-checked',on?'true':'false');
-        apExitGuard.disabled=!!apExitGuardBusy;
-      }
-      function apLoadExitGuard(){
-        if(!workbenchAlasEnabled) return Promise.resolve();
-        if(!apExitGuard) return Promise.resolve();
-        if(!(window.ScrcpyGateApi&&window.ScrcpyGateApi.isConfigured('alas.exitGuard'))){ apRenderExitGuard(false); return Promise.resolve(); }
-        var requestSeq=++apExitGuardSeq;
-        return window.ScrcpyGateApi.configured('alas.exitGuard').then(function(payload){
-          if(requestSeq!==apExitGuardSeq||apExitGuardBusy) return;
-          var d=payload&&(payload.data&&typeof payload.data==='object'?payload.data:payload)||{};
-          apExitGuardEnabled=d.enabled===true;
-          apRenderExitGuard(apExitGuardEnabled);
-        }).catch(function(error){
-          if(requestSeq!==apExitGuardSeq) return;
-          showToast('退出后检测状态获取失败 · '+apiErrorText(error));
-        });
-      }
-      function apToggleExitGuard(){
-        if(!apExitGuard||apExitGuardBusy) return;
-        if(!(window.ScrcpyGateApi&&window.ScrcpyGateApi.isConfigured('alas.exitGuard.update'))){ showToast('ALAS 服务未连接'); return; }
-        var next=!apExitGuardEnabled;
-        ++apExitGuardSeq;
-        apExitGuardBusy=true;
-        apExitGuardEnabled=next;
-        apRenderExitGuard(next);
-        apSetStatus(next?'正在开启退出后检测…':'正在关闭退出后检测…','busy');
-        window.ScrcpyGateApi.configured('alas.exitGuard.update',{ method:'PUT', body:{ enabled:next } }).then(function(payload){
-          var d=payload&&(payload.data&&typeof payload.data==='object'?payload.data:payload)||{};
-          apExitGuardBusy=false;
-          apExitGuardEnabled=d.enabled===true;
-          apRenderExitGuard(apExitGuardEnabled);
-          apSetStatus(apExitGuardEnabled?'退出后检测已开启 · 关闭浏览器后检测一次':'退出后检测已关闭');
-          showToast(apExitGuardEnabled?'退出后检测已开启 · 关闭浏览器后检测一次':'退出后检测已关闭');
-        }).catch(function(error){
-          apExitGuardBusy=false;
-          apExitGuardEnabled=!next;
-          apRenderExitGuard(apExitGuardEnabled);
-          apSetStatus('设置失败 · '+apiErrorText(error),'error');
-          showToast('设置失败 · '+apiErrorText(error));
-        });
-      }
       function apOpen(){
         if(!workbenchAlasVisible||!workbenchAlasEnabled) return;
         rememberPanelOpener(apPanel);
         apRefreshStatus();
-        apLoadExitGuard();
         vpClose();
         upClose();
         tlClose();
@@ -5352,7 +5299,6 @@ document.addEventListener('DOMContentLoaded',function(){
       apToggle.addEventListener('click',apToggleRun);
       if(apBottomToggle) apBottomToggle.addEventListener('click',function(){ apToggleRun(); });
       apRefresh.addEventListener('click',function(){ if(!apBusy) apLoadConfigs(true); });
-      if(apExitGuard) apExitGuard.addEventListener('click',apToggleExitGuard);
 
       /* ---------- 账户菜单（资料、偏好与安全 · Apple 风格） ---------- */
       var upPanel=document.getElementById('up-panel');
@@ -5605,7 +5551,6 @@ document.addEventListener('DOMContentLoaded',function(){
         }
         watchAutoControl=savedWatchAutoControl();
         renderWatchAutoControlToggle();
-        if(workbenchAlasVisible&&workbenchAlasEnabled) apLoadExitGuard();
         loadMirrorDevices();
         mirrorRefreshTimer=window.setInterval(function(){
           if(document.visibilityState==='visible' && !document.hidden) loadMirrorDevices({silent:true});
