@@ -421,8 +421,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
   }
 
   function destroyPlayer(keepElement) {
-    stopCadence();
-    cancelTouchCadence();
     stopVideoLatencyGuard();
     state.videoPlaying = false;
     state.videoFrameReady = false;
@@ -492,7 +490,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
     if (canvas) canvas.style.display = 'none';
     if (unavailable) unavailable.style.display = 'none';
     recordMediaRoute('frame_ready');
-    startCadence();
     emitVideoLifecycle('scrcpygate:videoplaying');
   }
 
@@ -515,174 +512,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
       state.videoFrameRevealTimer = null;
       markVideoFrameReady(el);
     }, 80);
-  }
-
-  // One bounded diagnostic per interaction burst. Only browser observations:
-  // control send queues bytes locally; a later frame need not be its response.
-  var touchProbe = null;
-  var TOUCH_WINDOW_MS = 2000;
-  function metricDelta(start, end) {
-    return Number.isFinite(start) && Number.isFinite(end) && end >= start && start >= 0 ? end - start : null;
-  }
-  function droppedFrames(el) {
-    try {
-      var count = el.getVideoPlaybackQuality().droppedVideoFrames;
-      return Number.isFinite(count) ? count : null;
-    } catch (e) { return null; }
-  }
-
-  function cancelTouchCadence() {
-    if (touchProbe) touchProbe.cancel();
-  }
-
-  function recordTouchCadence(sentAt) {
-    var el = state.videoEl;
-    var media = mediaRouteSnapshot().media;
-    if (!el || !media || touchProbe || document.hidden || !videoRecordAllowed()) return;
-    var start = Number.isFinite(sentAt) ? sentAt : performance.now();
-    var deadline = start + TOUCH_WINDOW_MS;
-    var droppedStart = droppedFrames(el);
-    var raw = media === 'raw-v2';
-    var rtc = media === 'webrtc' ? state.rtcViewer : null;
-    var ws = state.videoSocket, control = state.controlSocket;
-    var previous = raw && state.rawV2SequenceSeen ? state.rawV2Sequence : null;
-    var stats = {
-      media: media, time_origin: 'browser_websocket_send_call', window_ms: null, send_before_record_ms: null,
-      received: raw ? 0 : null, fed: raw ? 0 : null, decoded: null, decode_total_ms: null, decode_mean_ms: null,
-      receive_source: raw ? 'raw_v2_access_units' : (rtc ? 'rtc_complete_frames_sampled_interval' : null),
-      rtc_sample_start_ms: null, rtc_sample_end_ms: null,
-      missing_sequences: raw ? 0 : null, browser_dropped: null, seeks: 0,
-      display_callbacks: null, compositor_frames_lower_bound: null,
-      first_frame_callback_ms: null, first_compositor_frame_ms: null,
-      receive_gap_ms: null, display_gap_ms: null, server_gap_ms: null,
-      cadence: raw && state.jmuxer ? !!state.jmuxer.useServerCadence : null,
-      android_applied_ms: null, causal_response_frame_ms: null
-    };
-    var lastDisplay = null, lastReceive = null, lastServer = null, lastPresented = null;
-    var firstRtc = null, lastRtc = null, frameHandle = null, timer = null;
-    function current() {
-      return touchProbe === probe && !document.hidden && state.watchActive && state.videoEl === el &&
-        state.videoSocket === ws && state.controlSocket === control &&
-        (rtc ? state.rtcActive && rtc === state.rtcViewer : !state.rtcActive && media === state.rawV2Transport);
-    }
-    function roundMs(value) { return Math.round(value * 10) / 10; }
-    function bounded(now) { return now >= start && now <= deadline; }
-    function probe(packet) {
-      var now = performance.now();
-      if (!raw || !current() || !bounded(now)) return;
-      stats.received++;
-      if (previous !== null && !packet.discontinuity) {
-        var distance = (packet.sequence - previous) >>> 0;
-        // The publisher wraps 0xffffffff to 1, skipping zero.
-        if (distance && distance < 0x80000000)
-          stats.missing_sequences += Math.max(0, distance - (packet.sequence < previous ? 2 : 1));
-      }
-      previous = packet.sequence;
-      if (lastReceive !== null) stats.receive_gap_ms = Math.max(stats.receive_gap_ms || 0, roundMs(now - lastReceive));
-      lastReceive = now;
-      if (!packet.discontinuity && Number.isFinite(packet.publishedMs) && lastServer !== null &&
-          packet.publishedMs >= lastServer) {
-        stats.server_gap_ms = Math.max(stats.server_gap_ms || 0, roundMs(packet.publishedMs - lastServer));
-      }
-      lastServer = Number.isFinite(packet.publishedMs) ? packet.publishedMs : null;
-    }
-    probe.fed = function () {
-      if (raw && current() && bounded(performance.now())) stats.fed++;
-    };
-    probe.rtc = function (sample) {
-      var report = sample && sample.report, observed = sample && sample.observedAt;
-      if (!rtc || !current() || !report || !Number.isFinite(sample.sourceEpoch) ||
-          !Number.isFinite(observed) || !bounded(observed) || !Number.isFinite(report.timestamp) ||
-          !Number.isFinite(performance.timeOrigin)) return;
-      // W3C stats timestamps are timeOrigin + now at collection. Never use a
-      // poll's delivery time to disguise a cached pre-touch reading.
-      var sampled = report.timestamp - performance.timeOrigin;
-      if (!(sampled > start && sampled <= deadline && sampled <= observed + 2)) return;
-      if (!firstRtc || firstRtc.sourceEpoch !== sample.sourceEpoch ||
-          firstRtc.report.id !== report.id || firstRtc.report.ssrc !== report.ssrc) {
-        firstRtc = sample;
-        lastRtc = null;
-      } else if (report.timestamp > (lastRtc || firstRtc).report.timestamp) {
-        lastRtc = sample;
-      }
-    };
-    function onSeek() {
-      if (current() && bounded(performance.now())) stats.seeks++;
-    }
-    function frame(callbackAt, metadata) {
-      frameHandle = null;
-      var now = Number.isFinite(callbackAt) ? callbackAt : performance.now();
-      if (!current() || !bounded(now)) return;
-      var presentedAt = metadata && metadata.presentationTime;
-      // A callback queued before send is not evidence of a new post-send frame.
-      if (!Number.isFinite(presentedAt) || bounded(presentedAt)) {
-        stats.display_callbacks++;
-        if (stats.first_frame_callback_ms === null) stats.first_frame_callback_ms = roundMs(now - start);
-        if (lastDisplay !== null) stats.display_gap_ms = Math.max(stats.display_gap_ms || 0, roundMs(now - lastDisplay));
-        lastDisplay = now;
-        if (Number.isFinite(presentedAt)) {
-          if (stats.first_compositor_frame_ms === null)
-            stats.first_compositor_frame_ms = roundMs(presentedAt - start);
-          var presented = metadata.presentedFrames;
-          if (Number.isInteger(presented) && presented > 0) {
-            // The first callback has no baseline at send. Later differences
-            // can count submissions that happened between observed callbacks.
-            var count = lastPresented !== null && presented > lastPresented ? presented - lastPresented : 1;
-            stats.compositor_frames_lower_bound = (stats.compositor_frames_lower_bound || 0) + count;
-            lastPresented = presented;
-          } else {
-            lastPresented = null;
-          }
-        }
-      }
-      armFrame();
-    }
-    function armFrame() {
-      if (typeof el.requestVideoFrameCallback !== 'function') return;
-      try {
-        frameHandle = el.requestVideoFrameCallback(frame);
-        if (stats.display_callbacks === null) stats.display_callbacks = 0;
-      } catch (e) {}
-    }
-    probe.cancel = function () {
-      if (touchProbe !== probe) return;
-      touchProbe = null;
-      if (timer !== null) window.clearTimeout(timer);
-      if (frameHandle !== null && typeof el.cancelVideoFrameCallback === 'function') {
-        try { el.cancelVideoFrameCallback(frameHandle); } catch (e) {}
-      }
-      el.removeEventListener('seeking', onSeek);
-      document.removeEventListener('visibilitychange', probe.cancel);
-    };
-    function finish() {
-      var keep = current();
-      probe.cancel();
-      if (!keep) return;
-      var elapsed = Math.max(0, performance.now() - start);
-      stats.window_ms = roundMs(Math.min(TOUCH_WINDOW_MS, elapsed));
-      stats.send_before_record_ms = roundMs(elapsed);
-      // The end reading happens at the timer, not a historical timestamp.
-      // Don't attribute a heavily delayed read to the bounded window.
-      if (elapsed <= TOUCH_WINDOW_MS + 100) stats.browser_dropped = metricDelta(droppedStart, droppedFrames(el));
-      var snapshot = rtc && rtc.inboundSnapshot && rtc.inboundSnapshot();
-      if (firstRtc && lastRtc && snapshot && snapshot.sourceEpoch === firstRtc.sourceEpoch &&
-          snapshot.report.id === firstRtc.report.id && snapshot.report.ssrc === firstRtc.report.ssrc) {
-        var a = firstRtc.report, b = lastRtc.report;
-        stats.rtc_sample_start_ms = roundMs(a.timestamp - performance.timeOrigin - start);
-        stats.rtc_sample_end_ms = roundMs(b.timestamp - performance.timeOrigin - start);
-        stats.received = metricDelta(a.framesReceived, b.framesReceived);
-        stats.decoded = metricDelta(a.framesDecoded, b.framesDecoded);
-        var seconds = metricDelta(a.totalDecodeTime, b.totalDecodeTime);
-        stats.decode_total_ms = seconds === null ? null : roundMs(seconds * 1000);
-        if (seconds !== null && stats.decoded > 0) stats.decode_mean_ms = roundMs(seconds * 1000 / stats.decoded);
-      }
-      videoRecord('touch_cadence', 'info', '触控发送后的浏览器取样（非 Android 响应时延）', stats);
-    }
-    touchProbe = probe;
-    el.addEventListener('seeking', onSeek);
-    document.addEventListener('visibilitychange', probe.cancel);
-    timer = window.setTimeout(finish, Math.max(0, deadline - performance.now()));
-    armFrame();
   }
 
   function ensurePlayer() {
@@ -748,16 +577,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
         },
         onError: function () {
           if (state.videoEl !== el) return;
-          // 原始层：播放器/解码器报错的原文（派生事件只记「重建解码器」这个结论）。
-          var mediaError = el && el.error ? { code: el.error.code, message: String(el.error.message || '') } : null;
-          var readyState = el ? Number(el.readyState) : null;
-          rawRecord('player', 'error', {
-            media_error: mediaError,
-            ready_state: readyState,
-            network_state: el ? Number(el.networkState) : null,
-            current_time: el ? Math.round(Number(el.currentTime || 0) * 1000) / 1000 : null,
-            feed_count: state.jmuxerFeedCount || 0
-          });
           schedulePlayerRecovery();
         }
       });
@@ -783,7 +602,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
   var RAW_V2_FLAG_DISCONTINUITY = 0x04;
 
   function resetRawV2State(clearTransport) {
-    stopCadence();
     state.rawV2Sequence = 0;
     state.rawV2SequenceSeen = false;
     state.rawV2KeyframeSeen = false;
@@ -863,14 +681,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
     videoRecord('rebuild', 'warn', '重建解码器', {
       reason: String(reason || 'unknown'),
       sequence: state.rawV2Sequence
-    });
-    rawRecord('player', 'rebuild', {
-      reason: String(reason || 'unknown'),
-      sequence: state.rawV2Sequence,
-      last_fed: state.rawV2LastFedSequence,
-      retry: state.videoRetryCount || 0,
-      had_player: !!state.jmuxer,
-      feed_count: state.jmuxerFeedCount || 0
     });
     var previous = state.videoEl;
     var transition = window.ScrcpyGateVideoTransition;
@@ -952,7 +762,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
     if (!state.videoSocket || state.videoSocket.readyState !== 1) return;
     try {
       state.videoSocket.send(JSON.stringify({ type: 'player_reset' }));
-      rawRecordOut({ type: 'player_reset', reason: String(reason), sequence: state.rawV2Sequence });
     } catch (e) {
       return;
     }
@@ -1041,32 +850,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
   var VIDEO_RATE_WINDOW_MS = 1000;
   var VIDEO_RATE_HISTORY_MS = 5000;
 
-  var cadence = null;
-  function stopCadence(discard) {
-    var old = cadence;
-    cadence = null;
-    if (old) old.stop(discard);
-  }
-
-  function startCadence() {
-    var capture = recordCapture, el = state.videoEl, ws = state.videoSocket;
-    function current() {
-      return capture === recordCapture && capture.device === localRecordDeviceId() && videoRecordAllowed() &&
-        state.videoEl === el && state.videoSocket === ws && ws.readyState === 1 && state.watchActive && state.videoFrameReady;
-    }
-    if (cadence || !capture || !el || !ws || document.hidden || !window.ScrcpyGateCadence || !current()) return;
-    cadence = window.ScrcpyGateCadence.start({
-      element:el, socket:ws, current:current,
-      route:function () {
-        var r = mediaRouteSnapshot();
-        return {media:r.media, device_to_gateway_video:r.device_to_gateway_video, ice_path:r.ice_path};
-      },
-      emit:function (kind, level, text, data, stamp) {
-        if (capture === recordCapture && capture.device === localRecordDeviceId()) videoRecord(kind, level, text, data, stamp);
-      }
-    });
-  }
-
   var playbackSample = null;
   function mediaDelta(value, previous) {
     return Number.isFinite(value) && Number.isFinite(previous) && value >= previous ? value - previous : null;
@@ -1123,7 +906,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
   }
 
   function emitVideoStats(sample, status) {
-    if (cadence) cadence.stats(sample);
     recordVideoHealth(sample);
     var el = state.videoFrameReady && state.videoEl;
     // Measurements and the last target supplied by the server have different
@@ -1376,7 +1158,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
             resetVideoRateMeter('unavailable');
           }
         },
-        receivedStats: function (sample) { if (touchProbe) touchProbe.rtc(sample); },
         fallback: function (reason, active) {
           stopRTC();
           state.rtcFallback = true;
@@ -1433,7 +1214,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
     if (state.viewerToken) queryParts.push('viewer_token=' + encodeURIComponent(state.viewerToken));
     if (queryParts.length) query = '?' + queryParts.join('&');
     var url = wsBase() + '/ws/devices/' + encodeURIComponent(deviceId) + '/video' + query;
-    rawRecord('state', 'video_socket_open', { url: url, retry: state.videoRetryCount || 0 });
     var ws;
     try { ws = new window.WebSocket(url); } catch (e) { attemptVideoReconnect(); return; }
     state.videoSocket = ws;
@@ -1451,15 +1231,10 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
       if (typeof event.data === 'string') {
         var msg;
         try { msg = JSON.parse(event.data); } catch (e) {
-          rawRecord('ws-in', 'unparsed', String(event.data).slice(0, 2000));
           return;
         }
         // 原始层：控制面消息原文（派生事件只保留结论，原文才能看到被摘要掉的字段）。
         // SDP contains ephemeral ICE credentials. Keep it out of diagnostic exports.
-        if (msg.type === 'video_cadence') {
-          if (cadence) cadence.reply(msg);
-          return;
-        }
         if (msg.type === 'video_pong') {
           var probe = ws.sgProbe;
           if (probe && !state.rtcActive && !document.hidden && probe.token === msg.token && probe.rtt === null) {
@@ -1502,7 +1277,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
           return;
         }
         if (typeof msg.type === 'string' && msg.type.startsWith('rtc_')) return;
-        rawRecord('ws-in', String(msg.type || 'unknown'), msg);
         if (msg.type === 'hello') {
           if (msg.policy) adoptViewerStopSettings(msg.policy);
           if (state.videoSocket !== ws) return;
@@ -1572,7 +1346,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
       var bytes = new Uint8Array(event.data);
       if (state.rawV2Transport === 'legacy-annexb') {
         noteVideoBytes(bytes.byteLength, legacyStartsFrame(bytes));
-        rawRecord('packet', 'annexb', { bytes: bytes.byteLength, gap_ms: state.rawV2LastFedAt ? (Date.now() - state.rawV2LastFedAt) : null });
         state.rawV2LastFedAt = Date.now();
         if (!ensurePlayer()) { schedulePlayerRecovery(); return; }
         if (!state.rawV2KeyframeSeen) {
@@ -1588,50 +1361,11 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
       try {
         var packet = parseRawV2Packet(bytes);
         if (!acceptRawV2Packet(packet)) return;
-        if (cadence) cadence.packet(packet);
-        if (touchProbe) touchProbe(packet);
         noteVideoBytes(packet.payload.byteLength);
+        if (!ensurePlayer()) { schedulePlayerRecovery(); return; }
         // 原始层：每个 Raw v2 包的包头（序号/类型/长度/代数/帧间隔），不含像素数据。
         // 派生事件只记「异常」，这里把每一帧的元数据都留下，便于对齐服务端日志与
         // 复现「帧在到但画面不动」这类问题。
-        rawRecord('packet', packet.keyframe ? 'keyframe' : 'frame', {
-          sequence: packet.sequence,
-          flags: packet.flags,
-          keyframe: !!packet.keyframe,
-          discontinuity: !!packet.discontinuity,
-          generation: packet.generation,
-          bytes: bytes.byteLength,
-          payload_bytes: packet.payload.byteLength,
-          gap_ms: state.rawV2LastFedAt ? (Date.now() - state.rawV2LastFedAt) : null
-        });
-        state.rawV2LastFedAt = Date.now();
-        // Do not mark a keyframe as consumed before the player exists. A
-        // transient JMuxer/MSE construction failure must remain recoverable
-        // by the watchdog instead of leaving the UI in a permanent wait state.
-        if (!ensurePlayer()) { schedulePlayerRecovery(); return; }
-        // 关键帧门控（与宫格 mirror-grid.js 同语义）：跳号说明中间缺了若干帧，
-        // 此时继续喂 P 帧会让解码器找不到参考帧而输出黑/绿屏；重建后的新解码器
-        // 更是必须从关键帧开始。命中时保持当前画面不变，并按需向服务端要一个新
-        // 关键帧（服务端会立刻让设备补一个 IDR，通常几十毫秒）。
-        if (state.rawV2KeyframeSeen && !state.rawV2AwaitingKeyframe && !packet.keyframe) {
-          var expectedSequence = ((state.rawV2LastFedSequence + 1) >>> 0) || 1;
-          if (state.rawV2LastFedSequenceSeen && packet.sequence !== expectedSequence) {
-            state.rawV2AwaitingKeyframe = true;
-            videoRecord('gap', 'warn', '画面跳号，丢弃到下一关键帧', {
-              expected: expectedSequence,
-              received: packet.sequence,
-              missing: ((packet.sequence - expectedSequence) >>> 0)
-            });
-          }
-        }
-        if (!state.rawV2KeyframeSeen && !packet.keyframe) {
-          requestFreshKeyframe('before_first_keyframe');
-          return;
-        }
-        if (state.rawV2AwaitingKeyframe && !packet.keyframe) {
-          requestFreshKeyframe(state.rawV2LastFedSequenceSeen ? 'sequence_gap' : 'player_rebuilt');
-          return;
-        }
         if (packet.keyframe) {
           var wasWaitingKeyframe = state.rawV2AwaitingKeyframe || !state.rawV2KeyframeSeen;
           state.rawV2KeyframeSeen = true;
@@ -1670,11 +1404,9 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
           else state.jmuxer.feed({ video: packet.payload, duration: 0, isLastVideoFrameComplete: true });
           state.rawV2LastFedSequence = packet.sequence;
           state.rawV2LastFedSequenceSeen = true;
-          if (touchProbe) touchProbe.fed();
           state.jmuxerFeedCount = (state.jmuxerFeedCount || 0) + 1;
         } catch (e) {
           requestFreshKeyframe('feed_failed');
-          rawRecord('player', 'feed_failed', { error: String((e && e.message) || e), sequence: packet.sequence });
         }
       } catch (e) {
         state.watchActive = false;
@@ -1699,7 +1431,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
       state.videoSocket = null;
       resetVideoRateMeter();
       resetRawV2State(true);
-      cancelTouchCadence();
       recordMediaRoute('video_socket_closed');
       if (!state.watchActive) {
         destroyPlayer();
@@ -1753,7 +1484,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
 
   function closeVideoSocket(destroy) {
     var hadSocket = !!state.videoSocket;
-    cancelTouchCadence();
     stopRTC();
     cancelVideoReconnect();
     clearFirstFrameWatchdog();
@@ -1933,8 +1663,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
   }
 
   function videoRecordClear() {
-    stopCadence(true);
-    cancelTouchCadence();
     state.videoRecord = [];
     state.videoRecordSeq = 0;
     state.videoRecordFirstAt = 0;
@@ -1942,7 +1670,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
     state.videoRecordLastRateMbps = null;
     lastHealth = null;
     state.recordedRouteKey = '';
-    startCadence();
     return true;
   }
 
@@ -1953,7 +1680,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
       warn: 0,
       error: 0,
       kinds: {},
-      maxDisplayGapMs: 0,
       since: state.videoRecordFirstAt || 0,
       until: 0,
       duration_ms: 0,
@@ -1965,9 +1691,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
       if (entry.level === 'warn') stats.warn += 1;
       else if (entry.level === 'error') stats.error += 1;
       stats.kinds[entry.kind] = (stats.kinds[entry.kind] || 0) + 1;
-      if (entry.kind === 'frame_gap' && entry.data && Number.isFinite(entry.data.displayGapMs)) {
-        stats.maxDisplayGapMs = Math.max(stats.maxDisplayGapMs, entry.data.displayGapMs);
-      }
       stats.until = Math.max(stats.until, entry.t);
     }
     stats.duration_ms = stats.since && stats.until ? stats.until - stats.since : 0;
@@ -2068,7 +1791,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
       media_route: route,
       fps: state.videoFps || 0,
       mbps: state.videoRateMbps || 0,
-      raw: videoRecordRawJson(),
       generated_at: new Date().toISOString(),
       stats: videoRecordStats(),
       entries: (state.videoRecord || []).map(function (entry) {
@@ -2082,176 +1804,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
         };
       })
     };
-  }
-
-  /* ---------------- 原始数据层（排查用，用户要求「不要漏掉任何东西」） ----------------
-     派生事件（时间线）只记「我们判断重要的事」，参数被摘要、频次被节流，正好会把
-     问题的关键漏掉。这里再加一层**原始记录**：
-       ws-in   视频通道收到的每一条控制面 JSON（原文）
-       ws-out  本端发出去的每一条控制消息（原文）
-       packet  Raw v2 每个包的包头（序号/关键帧/长度/代数/时间间隔），不含像素数据
-       api     每次接口请求（方法/URL/请求体/状态/耗时/耗时；投屏与记录接口连响应原文）
-       state   页面状态切换（watchState、控制权、全屏/旋转、离开超时决策）
-       env     记录开始时的环境快照（UA/视口/DPR/内核数/解码能力/服务端画质参数）
-     边界：**不记录视频像素**（每秒几 MB，浏览器端受不了）；需要像素级证据时用服务端
-     scrcpy 日志 + 关键帧截图。原始层有独立的条数/字节上限，超了丢最旧的并计数
-     （dropped），导出时能看到有没有丢。 */
-  var RAW_ENTRY_LIMIT = 20000;
-  var RAW_BYTE_LIMIT = 4 * 1024 * 1024;
-  var RAW_UPLOAD_BYTE_BUDGET = 1500 * 1024;
-
-  function rawAllowed() {
-    // 记录中（管理员或已同意参与的观看端）才采集；开关关闭时完全不占内存。
-    if (state.videoRawEnabled === false) return false;
-    return videoRecordAllowed();
-  }
-
-  function rawEnabled() {
-    return state.videoRawEnabled !== false;
-  }
-
-  function rawSetEnabled(enabled) {
-    state.videoRawEnabled = enabled !== false;
-    return state.videoRawEnabled;
-  }
-
-  function rawBytesOf(entry) {
-    try {
-      return JSON.stringify(entry || {}).length;
-    } catch (e) {
-      return 0;
-    }
-  }
-
-  function rawRecord(channel, kind, payload) {
-    if (!rawAllowed()) return null;
-    markLiveRecordScope();
-    if (!state.videoRaw) state.videoRaw = [];
-    var entry = {
-      seq: (state.videoRawSeq = (state.videoRawSeq || 0) + 1),
-      t: Date.now(),
-      channel: String(channel || 'misc'),
-      kind: String(kind || ''),
-      payload: payload === undefined ? null : payload
-    };
-    var size = rawBytesOf(entry);
-    state.videoRaw.push(entry);
-    state.videoRawBytes = (state.videoRawBytes || 0) + size;
-    while (state.videoRaw.length > RAW_ENTRY_LIMIT
-      || (state.videoRawBytes > RAW_BYTE_LIMIT && state.videoRaw.length > 1)) {
-      var dropped = state.videoRaw.shift();
-      state.videoRawBytes -= rawBytesOf(dropped);
-      state.videoRawDropped = (state.videoRawDropped || 0) + 1;
-    }
-    if (!state.videoRawFirstAt) state.videoRawFirstAt = entry.t;
-    var subs = state.videoRawSubs || [];
-    for (var i = 0; i < subs.length; i++) {
-      try { subs[i](entry); } catch (e) {}
-    }
-    return entry;
-  }
-
-  function rawRecordOut(payload) {
-    return rawRecord('ws-out', (payload && payload.type) || 'message', payload);
-  }
-
-  function videoRecordRaw() {
-    return liveRecordMatchesDevice() ? (state.videoRaw || []).slice() : [];
-  }
-
-  function videoRecordRawJson() {
-    return {
-      entries: videoRecordRaw(),
-      stats: videoRecordRawStats()
-    };
-  }
-
-  function videoRecordRawStats() {
-    var list = liveRecordMatchesDevice() ? (state.videoRaw || []) : [];
-    var channels = {};
-    var kinds = {};
-    list.forEach(function (entry) {
-      channels[entry.channel] = (channels[entry.channel] || 0) + 1;
-      var key = entry.channel + ':' + entry.kind;
-      kinds[key] = (kinds[key] || 0) + 1;
-    });
-    return {
-      total: list.length,
-      dropped: state.videoRawDropped || 0,
-      bytes: state.videoRawBytes || 0,
-      entry_limit: RAW_ENTRY_LIMIT,
-      byte_limit: RAW_BYTE_LIMIT,
-      first_at: state.videoRawFirstAt || 0,
-      last_at: list.length ? list[list.length - 1].t : 0,
-      channels: channels,
-      kinds: kinds
-    };
-  }
-
-  function videoRecordRawText() {
-    var lines = ['ScrcpyGate 原始投屏数据', '', '# 时间 通道 类型 内容'];
-    videoRecordRaw().forEach(function (entry) {
-      var time = videoRecordTime(entry.t);
-      var payload = '';
-      try {
-        payload = typeof entry.payload === 'string' ? entry.payload : JSON.stringify(entry.payload);
-      } catch (e) {
-        payload = '<unserializable>';
-      }
-      lines.push(time + ' [' + entry.channel + '/' + entry.kind + '] ' + payload);
-    });
-    return lines.join('\n');
-  }
-
-  function videoRecordRawSubscribe(fn) {
-    if (typeof fn !== 'function') return function () {};
-    if (!state.videoRawSubs) state.videoRawSubs = [];
-    state.videoRawSubs.push(fn);
-    return function () {
-      var list = state.videoRawSubs || [];
-      var index = list.indexOf(fn);
-      if (index >= 0) list.splice(index, 1);
-    };
-  }
-
-  function videoRecordRawClear() {
-    state.videoRaw = [];
-    state.videoRawSeq = 0;
-    state.videoRawBytes = 0;
-    state.videoRawDropped = 0;
-    state.videoRawFirstAt = 0;
-    return true;
-  }
-
-  /* 环境快照：复现问题时「什么浏览器 / 什么视口 / 服务端给了什么参数」经常是关键。 */
-  function rawRecordEnvironment(extra) {
-    var video = (state.session && state.session.video) || {};
-    var route = mediaRouteSnapshot();
-    var env = {
-      user_agent: String((window.navigator && window.navigator.userAgent) || ''),
-      platform: String((window.navigator && window.navigator.platform) || ''),
-      languages: (window.navigator && window.navigator.languages) ? Array.prototype.slice.call(window.navigator.languages) : [],
-      hardware_concurrency: Number((window.navigator && window.navigator.hardwareConcurrency) || 0) || null,
-      device_memory_gb: Number((window.navigator && window.navigator.deviceMemory) || 0) || null,
-      viewport: { width: window.innerWidth || 0, height: window.innerHeight || 0 },
-      screen: { width: (window.screen && window.screen.width) || 0, height: (window.screen && window.screen.height) || 0 },
-      device_pixel_ratio: Number(window.devicePixelRatio) || 1,
-      visibility: String(document.visibilityState || ''),
-      webcodecs: typeof window.VideoDecoder === 'function',
-      media_source: !!(window.MediaSource || window.ManagedMediaSource),
-      secure_context: window.isSecureContext === true,
-      device_id: state.deviceId || '',
-      browser_id: browserDeviceId(),
-      client_id: (state.session && state.session.client_id) || '',
-      video_transport: route.media || '',
-      media_route: route,
-      video_options: video,
-      quality: state.videoQuality || null
-    };
-    if (extra && typeof extra === 'object') {
-      Object.keys(extra).forEach(function (key) { env[key] = extra[key]; });
-    }
-    return rawRecord('env', 'snapshot', env);
   }
 
   var recordCapture = null;
@@ -2274,7 +1826,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
     var deviceId = localRecordDeviceId();
     if (recordLiveScope && recordLiveScope.device === deviceId) return;
     videoRecordClear();
-    videoRecordRawClear();
     recordLiveScope = { device: deviceId };
   }
 
@@ -2282,35 +1833,19 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
   function startLocalRecordCapture() {
     if (!recordAdministrator() || state.authInvalid || recordCapture) return false;
     videoRecordClear();
-    videoRecordRawClear();
     recordCapture = { device: localRecordDeviceId() };
     recordLiveScope = recordCapture;
     recordCapturePaused = true;
-    startCadence();
     return true;
   }
 
   // stopLocalRecordCapture ends the optional local capture and leaves no upload work pending.
   function stopLocalRecordCapture() {
     if (!recordCapture) return false;
-    stopCadence();
-    cancelTouchCadence();
     recordCapture = null;
     recordCapturePaused = true;
     return true;
   }
-
-  // pauseLocalDiagnosticsWhenHidden 在标签页隐藏时暂停采样，恢复可见后重新开始。
-  function pauseLocalDiagnosticsWhenHidden() {
-    if (document.hidden) {
-      stopCadence(true);
-      cancelTouchCadence();
-      return;
-    }
-    startCadence();
-  }
-
-  document.addEventListener('visibilitychange', pauseLocalDiagnosticsWhenHidden);
 
   function cancelVideoReconnect() {
     var attempt = state.videoRetryAttempt;
@@ -2347,7 +1882,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
     recordCapturePaused = false;
     recordLiveScope = null;
     videoRecordClear();
-    videoRecordRawClear();
     state.session = null;
     state.viewerToken = null;
     state.deviceId = null;
@@ -2471,7 +2005,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
       }));
     } catch (e) {}
     if (!ok) {
-      cancelTouchCadence();
       if (state.controlMoveRetryTimer) {
         window.clearTimeout(state.controlMoveRetryTimer);
         state.controlMoveRetryTimer = null;
@@ -2533,9 +2066,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
   function controlSend(msg) {
     if (!state.controlSocket || state.controlSocket.readyState !== 1) return false;
     state.controlSocket.send(typeof msg === 'string' ? msg : JSON.stringify(msg));
-    // 原始层：控制通道发出的每条消息（按键/触摸/导航等），文本消息原样记，二进制记长度。
-    if (typeof msg === 'string') rawRecord('ws-out', 'control-text', String(msg).slice(0, 2000));
-    else rawRecord('ws-out', 'control-binary', { type: (msg && msg.type) || '', bytes: msg ? JSON.stringify(msg).length : 0 });
     return true;
   }
 
@@ -3194,13 +2724,12 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
   };
   const publicApi = {
     rawV2SequenceIsNewer: rawV2SequenceIsNewer,
-    // 管理员排查用：投屏实时记录（只存在本机浏览器内存里）。
+    // 管理员排查用的基础投屏事件（只存在本机浏览器内存里）。
     videoRecord: {
       entries: videoRecordEntries,
       subscribe: videoRecordSubscribe,
       clear: videoRecordClear,
       startLocal: startLocalRecordCapture,
-      markStutter: function () { return !!(cadence && videoRecordAllowed() && cadence.mark()); },
       stopLocal: stopLocalRecordCapture,
       stats: videoRecordStats,
       text: videoRecordText,
@@ -3211,20 +2740,6 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
       limit: VIDEO_RECORD_LIMIT
     },
     // 原始数据层（控制面原文 / 包头元数据 / 接口调用 / 状态 / 环境快照）。
-    videoRecordRaw: {
-      entries: videoRecordRaw,
-      stats: videoRecordRawStats,
-      text: videoRecordRawText,
-      json: videoRecordRawJson,
-      subscribe: videoRecordRawSubscribe,
-      clear: videoRecordRawClear,
-      push: rawRecord,
-      environment: rawRecordEnvironment,
-      setEnabled: rawSetEnabled,
-      isEnabled: rawEnabled,
-      entryLimit: RAW_ENTRY_LIMIT,
-      byteLimit: RAW_BYTE_LIMIT
-    },
 
     suspendWatchForSwitch: resetWatchBinding,
     setVideoRotation: setVideoRotation,
@@ -3233,5 +2748,5 @@ window.ScrcpyGateMirrorTransport = function createMirrorTransport({
     getVideoSourceDimensions: videoSourceDimensions,
     videoReconnect: { retryDelays: VIDEO_RETRY_DELAYS.slice(), stableMs: VIDEO_STABLE_MS }
   };
-  return { handlers, publicApi, rawRecord };
+  return { handlers, publicApi };
 };

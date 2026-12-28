@@ -93,7 +93,7 @@
                 <button class="ap-switch sg-switch" id="fullscreen-auto-control" type="button" role="switch" aria-checked="false" aria-label="全屏时获取控制"><i></i></button>
               </div>
           <a class="menu-item" href="#" id="record-item" data-admin-only style="display:none" title="投屏记录" aria-haspopup="dialog" aria-controls="tl-panel">
-            <i data-lucide="activity"></i><span class="menu-text"><b>投屏记录</b></span><i class="rec-dot" id="record-dot" hidden aria-hidden="true"></i>
+            <i data-lucide="activity"></i><span class="menu-text"><b>投屏记录</b></span>
           </a>
         </div>
       </details>
@@ -340,96 +340,13 @@
         </section>
       </div>
       <div class="vp-backdrop" id="tl-backdrop" aria-hidden="true"></div>
-    <!-- data-i18n-skip：记录里全是原始参数（键=值、序号、码率等），一律不翻译，
-         否则未收录的词条会被 i18n 改写/丢掉，排查时看不到真实数据。 -->
-    <section class="vp-panel" id="tl-panel" role="dialog" aria-modal="true" aria-label="投屏实时记录" aria-hidden="true" data-i18n-skip inert>
-      <header class="tl-head">
-        <div class="tl-title">
-          <b>投屏实时记录</b>
-          <small id="tl-sub">诊断数据保存在本机 · 服务端事件见 <a href="/logs" target="_blank" rel="noopener">运行日志</a></small>
-        </div>
-        <button class="vp-close" id="tl-close" type="button" aria-label="关闭"><i data-lucide="x"></i></button>
-      </header>
-      <div class="tl-stats" id="tl-stats"></div>
-      <details class="tl-recent" id="tl-recent" hidden>
-        <summary id="tl-recent-title"></summary>
-        <div id="tl-recent-evidence"></div>
-      </details>
-      <div class="tl-toolbar">
-        <button class="tl-btn" id="tl-copy" type="button"><i data-lucide="clipboard-copy"></i>复制</button>
-        <button class="tl-btn" id="tl-export" type="button"><i data-lucide="download"></i>导出 JSON</button>
-        <button class="tl-btn" id="tl-clear" type="button"><i data-lucide="trash-2"></i>清空</button>
-        <label class="tl-auto"><input type="checkbox" id="tl-autoscroll" checked><span>自动滚动</span></label>
-      </div>
-      <div class="tl-record-status" id="tl-record-status" hidden>
-        <div class="tl-record-status-head">
-          <b id="tl-record-status-title">本端记录</b>
-          <span class="tl-record-status-state" id="tl-record-status-state">—</span>
-        </div>
-        <p class="tl-record-status-role" id="tl-record-status-role"></p>
-        <div class="tl-record-status-actions">
-          <button class="tl-btn tl-primary" id="tl-stop" type="button"><i data-lucide="square"></i>停止本端记录</button>
-        </div>
-      </div>
-      <!-- 旧记录（自动归档）：记录一结束就把这次记录收进这里，同时清空实时缓冲，
-           下一次记录从干净状态开始。卡片左侧是信息，操作在右下角。 -->
-      <div class="tl-archive" id="tl-archive">
-        <div class="tl-archive-head">
-          <b>本机归档</b>
-          <span class="tl-archive-count" id="tl-archive-count">0 条</span>
-          <button class="tl-btn tl-archive-clear" id="tl-archive-clear" type="button" hidden>全部删除</button>
-        </div>
-        <ul class="tl-archive-list" id="tl-archive-list">
-          <li class="tl-archive-empty">还没有旧记录。结束一次记录后，它会自动出现在这里。</li>
-        </ul>
-      </div>
-      <ol class="tl-list" id="tl-list">
-        <li class="tl-empty">还没有记录。开始投屏后，这里会按时间顺序显示连接、关键帧等待、跳号丢帧、解码器重建、延迟回跳等事件，便于排查「黑一下 / 卡住 / 自己停了」这类问题。</li>
-      </ol>
-      <!-- 原始数据层：视频通道控制面 JSON 原文 / 发出的控制消息 / 每个 Raw v2 包的包头 /
-           每次接口调用 / 页面状态切换 / 环境快照。只记元数据不记像素；有独立的条数与
-           字节上限，超了丢最旧的并计数，导出里能看到丢弃条数。 -->
-      <details class="tl-raw" id="tl-raw">
-        <summary>
-          <b>原始数据</b>
-          <span class="tl-raw-stats" id="tl-raw-stats">—</span>
-          <label class="tl-auto tl-raw-toggle" title="关闭后不再采集原始数据（更省内存）">
-            <input type="checkbox" id="tl-raw-toggle" checked><span>采集</span>
-          </label>
-          <button class="tl-btn tl-raw-clear" id="tl-raw-clear" type="button">清空原始</button>
-        </summary>
-        <ol class="tl-list tl-raw-list" id="tl-raw-list">
-          <li class="tl-empty">还没有原始数据。展开并在开始投屏后，这里会逐条显示控制面 JSON 原文、发出的控制消息、Raw v2 包头、接口调用、状态切换与环境快照。</li>
-        </ol>
-      </details>
-    </section>
-    <!-- 旧记录查看器：只读打开归档内容（派生事件 + 原始数据），不改动实时记录。 -->
-    <div class="vp-backdrop" id="tl-archive-backdrop" aria-hidden="true"></div>
-    <div class="tl-dialog tl-archive-dialog" id="tl-archive-dialog" role="dialog" aria-modal="true" aria-label="查看旧记录" aria-hidden="true" data-i18n-skip inert>
-      <h3 class="tl-dialog-title" id="tl-archive-title">旧记录</h3>
-      <p class="tl-dialog-note" id="tl-archive-meta">—</p>
-      <div class="tl-archive-view-switch" role="group" aria-label="查看内容">
-        <button class="tl-btn active" id="tl-archive-view-events" type="button" aria-pressed="true">事件</button>
-        <button class="tl-btn" id="tl-archive-view-raw" type="button" aria-pressed="false">原始数据</button>
-      </div>
-      <ol class="tl-list tl-archive-view-list" id="tl-archive-view-list"></ol>
-      <div class="tl-dialog-actions tl-dialog-actions-row">
-        <button class="tl-btn" id="tl-archive-copy" type="button">复制</button>
-        <button class="tl-btn" id="tl-archive-export" type="button">导出 JSON</button>
-        <button class="tl-btn tl-primary" id="tl-archive-close" type="button">关闭</button>
-      </div>
-    </div>
-    <!-- 记录中悬浮窗：关掉右侧面板后仍然能看到「正在记录 + 条数 + 错误数」，点一下回到面板。 -->
-    <div class="tl-float" id="tl-float" data-i18n-skip hidden>
-      <button class="tl-float-main" id="tl-float-main" type="button" aria-label="打开投屏记录面板">
-        <span class="tl-float-dot" aria-hidden="true"></span>
-        <b id="tl-float-title">投屏记录中</b>
-        <span class="tl-float-meta" id="tl-float-meta">0 条 · 0 错误</span>
-      </button>
-      <button class="tl-float-mark" id="tl-float-mark" type="button" title="标记最近 3 秒的画面停顿" hidden>刚才卡了</button>
-      <button class="tl-float-stop" id="tl-float-stop" type="button" title="停止记录" aria-label="停止记录"><i data-lucide="square"></i></button>
-    </div>
-    <div class="vp-backdrop" id="vp-backdrop" aria-hidden="true"></div>
+      <section class="vp-panel" id="tl-panel" role="dialog" aria-modal="true" aria-label="投屏实时记录" aria-hidden="true" inert>
+        <header class="tl-head"><b>投屏实时记录</b><button class="vp-close" id="tl-close" type="button" aria-label="关闭">关闭</button></header>
+        <div class="tl-stats" id="tl-stats"></div>
+        <div class="tl-toolbar"><button class="tl-btn" id="tl-export" type="button">导出 JSON</button><button class="tl-btn" id="tl-clear" type="button">清空</button><button class="tl-btn" id="tl-stop" type="button">停止本端记录</button></div>
+        <ol class="tl-list" id="tl-list"></ol>
+      </section>
+
       <section class="vp-panel" id="vp-panel" role="dialog" aria-modal="true" aria-label="画面设置" aria-hidden="true" inert>
         <span class="vp-grabber" aria-hidden="true"></span>
         <header class="vp-head">

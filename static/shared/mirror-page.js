@@ -324,7 +324,6 @@ document.addEventListener('DOMContentLoaded',function(){
         if(e.isComposing||e.keyCode===229||textSendComposing) return;
         if(e.key==='Escape'){
           if(gridSettingsDialog&&gridSettingsDialog.classList.contains('open')) return;
-          if(document.querySelector('.tl-dialog.open')) return;
           if(tlPanel&&tlPanel.classList.contains('open')) return;
           if((vpPanel&&vpPanel.classList.contains('open'))||(apPanel&&apPanel.classList.contains('open'))||(upPanel&&upPanel.classList.contains('open'))){
             vpClose(); apClose(); upClose();
@@ -985,10 +984,7 @@ document.addEventListener('DOMContentLoaded',function(){
         document.getElementById('start-watch').hidden=!selectedDevice;
       }
       function setWatchState(s){
-        // 原始层：状态切换逐次留痕（「到底是哪一步卡住」靠它对齐）。
-        if(watchState!==s) rawState('watch_state',{from:String(watchState||''),to:String(s||'')});
         watchState=s;
-        if(localRecord&&localRecord.active) tlRenderFloat();
         if(s==='idle') renderIdleWatchState();
         var overlayState=(s==='websocket'||s==='hello')?'waiting':s;
         overlays.forEach(function(o){ o.classList.toggle('show',o.getAttribute('data-cstate')===overlayState); });
@@ -1483,7 +1479,6 @@ document.addEventListener('DOMContentLoaded',function(){
         if(lock&&lock.username){
           noteControlOwner(lock.username);
           controlState=snapshotControlState(lock.username);
-          rawState('control_lock',{owner:String(lock.username),acquired_at:lock.acquired_at||null,state:controlState});
         }else if(watchState==='playing'){
           controlOwner='';
           controlState='free';
@@ -1516,7 +1511,6 @@ document.addEventListener('DOMContentLoaded',function(){
         else controlState=owner?'other':'free';
         if(owner) noteControlOwner(owner);
         else if(controlState==='free') controlOwner='';
-        rawState('control_state',{active:active,owner:owner,state:controlState});
         renderControl();
       });
       function clearControlNotice(){
@@ -3422,7 +3416,7 @@ document.addEventListener('DOMContentLoaded',function(){
       }
       document.addEventListener('keydown',function(event){
         if(event.key!=='Tab') return;
-        var panel=document.querySelector('.tl-dialog.open')||[gridSettingsDialog,upPanel,tlPanel,apPanel,vpPanel].find(function(item){
+        var panel=[gridSettingsDialog,upPanel,tlPanel,apPanel,vpPanel].find(function(item){
           return item&&item.classList.contains('open');
         });
         if(!panel) return;
@@ -3685,894 +3679,97 @@ document.addEventListener('DOMContentLoaded',function(){
         });
       }
 
-      /* ---------- 管理员：投屏实时记录（事件时间线） ----------
-         记录由 v2-adapter 的 ScrcpyGateV2.videoRecord 采集（只存在本机内存），
-         这里只负责展示/复制/导出。入口是侧边栏的 data-admin-only 菜单项，非管理员
-         由 session.js 隐藏；这里再兜一层 mirrorIsAdmin() 防止被手动打开。 */
+      /* ---------- 本机投屏诊断时间线 ---------- */
       var tlPanel=document.getElementById('tl-panel');
       var tlBackdrop=document.getElementById('tl-backdrop');
       var tlList=document.getElementById('tl-list');
       var tlStats=document.getElementById('tl-stats');
-      var tlAuto=document.getElementById('tl-autoscroll');
       var tlUnsubscribe=null;
-      var TL_KIND_LABEL={
-        record_start:'开始记录',video_health:'播放质量',
-        frame_gap:'呈现空档',stutter_mark:'手动标记',
-        media_route:'媒体线路',rtc:'WebRTC',startup_ready:'首帧就绪',
-        videoopen:'通道',videohello:'握手',videoplaying:'播放',videodrop:'中断',videofailed:'失败',
-        keyframe:'关键帧',keyframe_wait:'等关键帧',gap:'跳号',rebuild:'重建',seek:'回跳',
-        reset:'服务端重置',socket_close:'断线',rate:'码率',size:'尺寸',rotate:'旋转',
-        control:'控制权',viewer_stop:'自动停播'
-      };
-      function timelineApi(){
-        return (window.ScrcpyGateV2&&window.ScrcpyGateV2.videoRecord)||null;
-      }
-      function tlKindLabel(kind){ return TL_KIND_LABEL[kind]||kind; }
-      function tlDuration(ms){
-        var total=Math.max(0,Math.round(Number(ms)/1000));
-        var minutes=Math.floor(total/60);
-        var seconds=total%60;
-        return minutes?minutes+'分'+seconds+'秒':seconds+'秒';
-      }
-      function tlDataText(data){
-        var parts=[];
-        Object.keys(data||{}).forEach(function(key){
-          var value=data[key];
-          if(value===undefined||value===null) return;
-          // 空串也照原样显示：记录是排查用的，宁可多一行也不要漏掉字段。
-          parts.push(key+'='+(value&&typeof value==='object'?JSON.stringify(value):String(value)));
-        });
-        return parts.join('  ');
-      }
-      function tlGapEvent(entry){ return entry.kind==='frame_gap'||entry.kind==='stutter_mark'; }
-      function tlGapReason(entry){
-        return (window.ScrcpyGateCadence?window.ScrcpyGateCadence.explain(entry.data||{}):entry.text)||'样本不足';
-      }
-      function tlGapInfo(target,entry,compact){
-        var data=entry.data||{}, metrics=[];
-        var labels={displayGapMs:'呈现间隔',nominalMs:'通常',openGapMs:'距上帧',sourcePtsGapMs:'源时间戳间隔',
-          gatewayGapMs:'网关最大收帧间隔',receiveGapMs:'观看端收帧间隔',processMs:'解码处理',lossPercent:'丢包率'};
-        Object.keys(labels).forEach(function(key){
-          if(Number.isFinite(data[key])) metrics.push(labels[key]+' '+data[key]+(key==='lossPercent'?'%':' ms'));
-        });
-        if(compact){
-          target.textContent=metrics.join(' · ')||'未取得连续帧数据';
-          return;
-        }
-        target.appendChild(recNode('span',tlGapReason(entry)));
-        if(!metrics.length&&!Object.keys(data).length) return;
-        var more=recNode('details',null,'tl-measures');
-        more.append(recNode('summary',metrics.join(' · ')||'查看采样数据'),recNode('code',tlDataText(data)));
-        target.appendChild(more);
-      }
-      function tlGapStats(stats){
-        var kinds=stats.kinds||{}, bits=[];
-        if(kinds.frame_gap) bits.push('呈现空档 '+Number(kinds.frame_gap)+' 次');
-        if(stats.maxDisplayGapMs) bits.push('最长 '+Number(stats.maxDisplayGapMs)+' ms');
-        if(kinds.stutter_mark) bits.push('手动标记 '+Number(kinds.stutter_mark)+' 次');
-        return bits.join(' · ');
-      }
-      function tlRenderStats(){
-        if(!tlStats) return;
+      var localRecord=false;
+      // timelineApi returns the browser-local timeline exposed by the transport.
+      function timelineApi(){ return window.ScrcpyGateV2&&window.ScrcpyGateV2.videoRecord; }
+      // renderRecordTimeline refreshes the bounded event list and summary counts.
+      function renderRecordTimeline(){
         var api=timelineApi();
-        if(!api){ tlStats.innerHTML=''; return; }
-        var stats=api.stats();
-        var parts=['<span class="tl-stat">事件 <b>'+stats.total+'</b></span>'];
-        if(stats.warn) parts.push('<span class="tl-stat warn">警告 <b>'+stats.warn+'</b></span>');
-        if(stats.error) parts.push('<span class="tl-stat error">错误 <b>'+stats.error+'</b></span>');
-        if(stats.duration_ms) parts.push('<span class="tl-stat">跨度 <b>'+tlDuration(stats.duration_ms)+'</b></span>');
-        if(stats.last_rate_mbps) parts.push('<span class="tl-stat">码率 <b>'+Number(stats.last_rate_mbps).toFixed(1)+' Mbps</b></span>');
-        var kinds=stats.kinds||{};
-        ['keyframe_wait','gap','rebuild','seek','reset','socket_close'].forEach(function(kind){
-          if(!kinds[kind]) return;
-          var heavy=(kind==='gap'||kind==='rebuild'||kind==='reset'||kind==='socket_close');
-          parts.push('<span class="tl-stat'+(heavy?' warn':'')+'">'+tlKindLabel(kind)+' <b>'+kinds[kind]+'</b></span>');
-        });
-        var gaps=tlGapStats(stats);
-        var recent=document.getElementById('tl-recent');
-        if(recent){
-          recent.hidden=!gaps;
-          if(gaps){
-            // Delayed evidence can arrive after a newer entry. Keep the user's
-            // last explicit mark in focus even when another gap is detected.
-            var entries=api.entries(), latest=null;
-            var kind=stats.kinds.stutter_mark?'stutter_mark':'frame_gap';
-            for(var i=entries.length-1;i>=0;i--){
-              var item=entries[i];
-              if(item.kind===kind&&(!latest||item.t>latest.t)) latest=item;
-            }
-            if(latest){
-              var label=kind==='stutter_mark'?'最近标记':'最近空档';
-              document.getElementById('tl-recent-title').textContent=label+' '+tlTimeText(latest.t)+' · '+tlGapReason(latest);
-              tlGapInfo(document.getElementById('tl-recent-evidence'),latest,true);
-            }
-          }else recent.open=false;
-        }
-        if(gaps) parts.unshift('<span class="tl-stat warn"><b>'+gaps+'</b></span>');
-        tlStats.innerHTML=parts.join('');
-        tlRenderFloat();
-      }
-      function bindRecordFloat(box,button){
-        var drag=null, moved=false;
-        button.addEventListener('pointerdown',function(e){
-          if(drag||!e.isPrimary||e.button!==0) return;
-          var rect=box.getBoundingClientRect();
-          button.setPointerCapture(e.pointerId);
-          drag={id:e.pointerId,x:e.clientX,y:e.clientY,left:rect.left,top:rect.top};
-          moved=false;
-        });
-        button.addEventListener('pointermove',function(e){
-          if(!drag||drag.id!==e.pointerId) return;
-          var dx=e.clientX-drag.x, dy=e.clientY-drag.y;
-          if(!moved&&Math.hypot(dx,dy)<6) return;
-          moved=true;
-          box.style.setProperty('--tl-x',Math.round(drag.left+dx)+'px');
-          box.style.setProperty('--tl-y',Math.round(drag.top+dy)+'px');
-        });
-        // 快速拖动后，避免浏览器将下一次轻点当成停止惯性滚动。
-        button.addEventListener('touchmove',function(e){
-          if(drag&&moved&&e.cancelable) e.preventDefault();
-        },{passive:false});
-        function finish(e){
-          if(drag&&drag.id===e.pointerId) drag=null;
-        }
-        ['pointerup','pointercancel','lostpointercapture'].forEach(function(type){
-          button.addEventListener(type,finish);
-        });
-        button.addEventListener('click',function(e){
-          // 拖动结束可能还会合成 click，键盘激活和下一次轻点仍可打开面板。
-          if(moved&&e.detail!==0) return;
-          tlOpen();
-        });
-      }
-      /* 本端诊断悬浮窗显示当前事件数和错误数。 */
-      function tlRenderFloat(){
-        renderRecordItemState();
-        var box=document.getElementById('tl-float');
-        if(!box) return;
-        if(!localRecord.active){ box.hidden=true; return; }
-        box.hidden=false;
-        var api=timelineApi();
-        var stats=(api&&typeof api.stats==='function')?api.stats():{total:0,warn:0,error:0};
-        var title=document.getElementById('tl-float-title');
-        if(title) title.textContent='本端记录中';
-        var meta=document.getElementById('tl-float-meta');
-        if(meta){
-          var bits=[Number(stats.total||0)+' 条'];
-          if(stats.warn) bits.push(Number(stats.warn)+' 警告');
-          bits.push(Number(stats.error||0)+' 错误');
-          meta.textContent=bits.join(' · ');
-        }
-        var mark=document.getElementById('tl-float-mark');
-        if(mark) mark.hidden=!(localRecord.active&&watchingNow()&&api&&api.markStutter);
-        var stopBtn=document.getElementById('tl-float-stop');
-        if(stopBtn) stopBtn.hidden=false;
-      }
-      function tlRow(entry){
-        var row=document.createElement('li');
-        row.className='tl-row'+(entry.level==='info'?'':' '+entry.level);
-        // 悬停看完整原始记录（含未渲染的键、序号、级别）：排查时不会因为界面裁剪漏信息。
-        try{ row.title=JSON.stringify(entry); }catch(e){}
-        var time=document.createElement('span');
-        time.className='tl-time';
-        var date=new Date(entry.t==null?entry.time:entry.t);
-        row.dataset.eventTime=String(date.getTime());
-        time.textContent=('0'+date.getHours()).slice(-2)+':'+('0'+date.getMinutes()).slice(-2)+':'+('0'+date.getSeconds()).slice(-2);
-        // 序号也显示出来：跳号/丢帧要靠它对齐服务端日志。
-        if(entry.seq!=null){
-          var seq=document.createElement('span');
-          seq.className='tl-seq';
-          seq.textContent='#'+entry.seq;
-          time.appendChild(document.createTextNode(' '));
-          time.appendChild(seq);
-        }
-        var body=document.createElement('span');
-        body.className='tl-body';
-        var main=document.createElement('span');
-        main.className='tl-main';
-        var kind=document.createElement('span');
-        kind.className='tl-kind';
-        // 原始 kind 也留着（中文标签只作可读性补充）：未收录的事件类型照样看得出来。
-        kind.textContent=tlKindLabel(entry.kind)+(entry.kind&&tlKindLabel(entry.kind)!==entry.kind?' / '+entry.kind:'');
-        main.appendChild(kind);
-        if(!tlGapEvent(entry)) main.appendChild(document.createTextNode(entry.text||''));
-        if(entry.level&&entry.level!=='info'){
-          var lvl=document.createElement('span');
-          lvl.className='tl-level tl-level-'+entry.level;
-          lvl.textContent=entry.level;
-          main.appendChild(document.createTextNode(' '));
-          main.appendChild(lvl);
-        }
-        body.appendChild(main);
-        if(tlGapEvent(entry)) tlGapInfo(body,entry);
-        var metaText=tlGapEvent(entry)?'':tlDataText(entry.data);
-        if(metaText){
-          var meta=document.createElement('span');
-          meta.className='tl-meta';
-          meta.textContent=metaText;
-          body.appendChild(meta);
-        }
-        row.appendChild(time);
-        row.appendChild(body);
-        return row;
-      }
-      function tlClearList(target){
-        var node=target||tlList;
-        if(!node) return;
-        node.innerHTML='';
-      }
-      function tlScrollToEnd(){
-        if(tlList&&tlAuto&&tlAuto.checked) tlList.scrollTop=tlList.scrollHeight;
-      }
-      function tlInsertEvent(list,entry){
-        // Only the UI is time ordered. Preserve sequence numbers and the
-        // immutable insertion order used for checkpoint acknowledgements.
-        var row=tlRow(entry), stamp=Number(row.dataset.eventTime);
-        var before=null, prev=list.lastElementChild;
-        while(prev&&Number(prev.dataset.eventTime)>stamp){
-          before=prev;
-          prev=prev.previousElementSibling;
-        }
-        list.insertBefore(row,before);
-      }
-      function tlAppend(entry){
-        if(!tlList||!entry) return;
-        if(tlList.firstElementChild&&tlList.firstElementChild.className==='tl-empty') tlClearList();
-        tlInsertEvent(tlList,entry);
-        var api=timelineApi();
-        var limit=(api&&api.limit)||400;
-        while(tlList.childElementCount>limit) tlList.removeChild(tlList.firstElementChild);
-        tlScrollToEnd();
-        tlRenderStats();
-      }
-      function tlRenderAll(){
+        var entries=api?api.entries():[];
+        if(tlStats){ var stats=api?api.stats():{}; tlStats.textContent=Number(stats.total||0)+' 条 · '+Number(stats.error||0)+' 错误'; }
         if(!tlList) return;
-        var api=timelineApi();
-        var entries=(api&&api.entries())||[];
-        tlClearList();
+        tlList.replaceChildren();
         if(!entries.length){
           var empty=document.createElement('li');
           empty.className='tl-empty';
-          empty.textContent='还没有记录。开始投屏后，这里会按时间顺序显示连接、关键帧等待、跳号丢帧、解码器重建、延迟回跳等事件。';
+          empty.textContent='暂无连接或播放事件';
           tlList.appendChild(empty);
-          tlRenderStats();
-          return;
         }
-        entries.forEach(function(entry){ tlInsertEvent(tlList,entry); });
-        tlScrollToEnd();
-        tlRenderStats();
-      }
-      /* ---------- 原始数据层（面板「原始数据」块） ----------
-         只渲染适配器已经采集到的原始项；采集开关关闭时适配器完全不占内存。 */
-      var tlRawList=document.getElementById('tl-raw-list');
-      var tlRawStats=document.getElementById('tl-raw-stats');
-      var tlRawToggle=document.getElementById('tl-raw-toggle');
-      var tlRawUnsubscribe=null;
-      var TL_RAW_DOM_LIMIT=300;
-      function rawApi(){
-        return (window.ScrcpyGateV2&&window.ScrcpyGateV2.videoRecordRaw)||null;
-      }
-      function tlRawPayloadText(payload){
-        if(payload===null||payload===undefined) return '';
-        if(typeof payload==='string') return payload;
-        try{ return JSON.stringify(payload); }catch(e){ return String(payload); }
-      }
-      function tlRawRow(entry){
-        var row=document.createElement('li');
-        row.className='tl-raw-row';
-        var time=document.createElement('span');
-        time.className='tl-time';
-        var date=new Date(entry.t);
-        time.textContent=('0'+date.getHours()).slice(-2)+':'+('0'+date.getMinutes()).slice(-2)+':'+('0'+date.getSeconds()).slice(-2)+'.'
-          +('00'+date.getMilliseconds()).slice(-3);
-        var chip=document.createElement('span');
-        chip.className='tl-raw-ch '+String(entry.channel||'');
-        chip.textContent=String(entry.channel||'')+(entry.kind?'/'+entry.kind:'');
-        var body=document.createElement('span');
-        body.className='tl-raw-body';
-        // 原文照抄（不翻译、不裁剪），排查时以它为准。
-        body.textContent=tlRawPayloadText(entry.payload);
-        row.appendChild(time);
-        row.appendChild(chip);
-        row.appendChild(body);
-        return row;
-      }
-      function tlRenderRawStats(){
-        if(!tlRawStats) return;
-        var api=rawApi();
-        if(!api||typeof api.stats!=='function'){ tlRawStats.textContent='—'; return; }
-        var stats=api.stats()||{};
-        var parts=[Number(stats.total||0)+' 条'];
-        if(stats.bytes) parts.push(Math.round(Number(stats.bytes)/1024)+' KB');
-        if(stats.dropped) parts.push('已丢弃 '+stats.dropped);
-        tlRawStats.textContent=parts.join(' · ')+((api.isEnabled&&api.isEnabled()===false)?'（采集已关闭）':'');
-      }
-      function tlRenderRaw(){
-        if(!tlRawList) return;
-        var api=rawApi();
-        var entries=(api&&typeof api.entries==='function')?api.entries():[];
-        tlRawList.innerHTML='';
-        if(!entries.length){
-          var empty=document.createElement('li');
-          empty.className='tl-empty';
-          empty.textContent='还没有原始数据。开始投屏后这里会逐条显示控制面 JSON 原文、发出的控制消息、Raw v2 包头、接口调用、状态切换与环境快照。';
-          tlRawList.appendChild(empty);
-          tlRenderRawStats();
-          return;
-        }
-        var tail=entries.slice(Math.max(0,entries.length-TL_RAW_DOM_LIMIT));
-        tail.forEach(function(entry){ tlRawList.appendChild(tlRawRow(entry)); });
-        tlRawList.scrollTop=tlRawList.scrollHeight;
-        tlRenderRawStats();
-      }
-      function tlAppendRaw(entry){
-        if(!tlRawList||!entry) return;
-        if(tlRawList.firstElementChild&&tlRawList.firstElementChild.className==='tl-empty') tlRawList.innerHTML='';
-        tlRawList.appendChild(tlRawRow(entry));
-        while(tlRawList.childElementCount>TL_RAW_DOM_LIMIT) tlRawList.removeChild(tlRawList.firstElementChild);
-        tlRawList.scrollTop=tlRawList.scrollHeight;
-        tlRenderRawStats();
-      }
-      function tlSubscribeRaw(){
-        var api=rawApi();
-        if(!api||typeof api.subscribe!=='function'||tlRawUnsubscribe) return;
-        tlRawUnsubscribe=api.subscribe(function(entry){ tlAppendRaw(entry); });
-      }
-      function tlUnsubscribeRaw(){
-        if(typeof tlRawUnsubscribe==='function'){ tlRawUnsubscribe(); tlRawUnsubscribe=null; }
-      }
-      function tlRawEnabledPref(){
-        try{ return window.localStorage.getItem('scrcpygate-record-raw')!=='0'; }catch(e){ return true; }
-      }
-      function tlApplyRawEnabled(enabled){
-        var api=rawApi();
-        if(api&&typeof api.setEnabled==='function') api.setEnabled(!!enabled);
-        try{ window.localStorage.setItem('scrcpygate-record-raw',enabled?'1':'0'); }catch(e){}
-        if(tlRawToggle) tlRawToggle.checked=!!enabled;
-        tlRenderRawStats();
-      }
-      // 页面侧状态也进原始层（watchState / 控制权 / 显示层操作 / 离开超时决策）。
-      function rawState(kind,payload){
-        var api=rawApi();
-        if(api&&typeof api.push==='function') api.push('state',kind,payload||null);
-      }
-      function rawEnvironment(extra){
-        var api=rawApi();
-        if(api&&typeof api.environment==='function') api.environment(extra||null);
-      }
-
-      // 限制本机归档条数和原始数据量，超出预算时先清理最老的归档。
-      var TL_ARCHIVE_KEY='scrcpygate-record-archive';
-      var TL_ARCHIVE_MAX=8;
-      var TL_ARCHIVE_RAW_BUDGET=512*1024;
-      var TL_ARCHIVE_TOTAL_BUDGET=3.5*1024*1024;
-      var tlArchive=[];
-      var tlArchiveViewId='';
-      var tlArchiveViewMode='events';
-      function tlArchiveBytes(value){ try{ return JSON.stringify(value).length; }catch(e){ return 0; } }
-      function tlTimeText(ms){
-        var date=new Date(Number(ms)||Date.now());
-        return ('0'+date.getHours()).slice(-2)+':'+('0'+date.getMinutes()).slice(-2)+':'+('0'+date.getSeconds()).slice(-2);
-      }
-      // 旧浏览器可能仍存有其他观看端的归档，只读取本机采集的内容。
-      function tlArchiveLoad(){
-        try{
-          var raw=window.localStorage.getItem(TL_ARCHIVE_KEY);
-          var list=raw?JSON.parse(raw):[];
-          return Array.isArray(list)?list.filter(function(item){ return item.mode==='local'; }):[];
-        }catch(e){ return []; }
-      }
-      function tlArchivePersist(allowTrim){
-        // Never discard the latest in-memory capture if storage is unavailable.
-        var candidate=tlArchive.slice();
-        for(;;){
-          try{
-            window.localStorage.setItem(TL_ARCHIVE_KEY,JSON.stringify(candidate));
-            tlArchive=candidate;
-            return true;
-          }catch(error){
-            if(!allowTrim||candidate.length<2||error.name!=='QuotaExceededError') return false;
-            candidate.pop();
-          }
-        }
-      }
-      function tlArchiveTrim(){
-        while(tlArchive.length>TL_ARCHIVE_MAX) tlArchive.pop();
-        while(tlArchive.length>1&&tlArchiveBytes(tlArchive)>TL_ARCHIVE_TOTAL_BUDGET) tlArchive.pop();
-      }
-      function tlArchiveStamp(date){
-        var d=date||new Date();
-        function p(n){ return (n<10?'0':'')+n; }
-        return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds());
-      }
-      function tlArchiveDurationText(ms){
-        var total=Math.max(0,Math.round(Number(ms)/1000));
-        var minutes=Math.floor(total/60);
-        var seconds=total%60;
-        return minutes?minutes+'分'+seconds+'秒':seconds+'秒';
-      }
-      /* 把当前本端实时缓冲归档。没有内容就不归档。 */
-      function tlArchiveCurrent(payload){
-        if(!payload) return null;
-        var entries=payload.entries||[];
-        var rawEntries=(payload.raw&&payload.raw.entries)||[];
-        if(!entries.length&&!rawEntries.length) return null;
-        // 原始数据按预算保留最新的（旧记录要长期留在浏览器里）。
-        var keptRaw=[]; var used=0;
-        for(var i=rawEntries.length-1;i>=0;i--){
-          var size=tlArchiveBytes(rawEntries[i]);
-          if(used+size>TL_ARCHIVE_RAW_BUDGET) break;
-          used+=size;
-          keptRaw.unshift(rawEntries[i]);
-        }
-        var rawTrimmed=rawEntries.length-keptRaw.length;
-        payload.raw=Object.assign({},payload.raw||{},{entries:keptRaw,stats:Object.assign({},(payload.raw&&payload.raw.stats)||{},{total:keptRaw.length,stored:keptRaw.length,trimmed:rawTrimmed})});
-        // The retained local archive must not share nested live buffer objects.
-        try{ payload=JSON.parse(JSON.stringify(payload)); }catch(e){ return null; }
-        var ended=Date.now();
-        var started=localRecord.startedAt||Number(payload.stats&&payload.stats.since)||ended;
-        var duration=Number(payload.stats&&payload.stats.duration_ms)||(ended-started);
-        var selectedId=selectedDevice&&String(selectedDevice.id||selectedDevice.device_id||'');
-        var deviceName=(selectedId&&selectedId===payload.device_id&&selectedDevice.name)
-          ||String(payload.device_id||'')||'未知设备';
-        var name='本端 · '+deviceName+' · '+tlArchiveStamp(new Date(ended));
-        var item={
-          id:'rec-'+ended+'-'+Math.random().toString(16).slice(2,6),
-          name:name,
-          mode:'local',
-          device:deviceName,
-          device_id:String(payload.device_id||''),
-          started_at:started,
-          ended_at:ended,
-          duration_ms:duration,
-          raw_trimmed:rawTrimmed,
-          payload:payload
-        };
-        tlArchive.unshift(item);
-        tlArchiveTrim();
-        var stored=tlArchivePersist(true);
-        tlArchiveRender();
-        showToast('已归档旧记录：'+name+(stored?'':'（仅保留在当前页面，请在刷新前导出）'));
-        return item;
-      }
-      /* 记录结束：先归档，再清空实时缓冲（这就是「自动清理旧记录」）。 */
-      function tlArchiveAndClearLive(){
-        var api=timelineApi();
-        var payload=(api&&typeof api.json==='function')?api.json():null;
-        if(!payload) return null;
-        var item=tlArchiveCurrent(payload);
-        if(api&&typeof api.clear==='function') api.clear();
-        var rawApiRef=rawApi();
-        if(rawApiRef&&typeof rawApiRef.clear==='function') rawApiRef.clear();
-        tlRenderAll();
-        tlRenderRaw();
-        return item;
-      }
-      function tlArchiveMetaText(item){
-        return '记录时间 '+tlArchiveStamp(new Date(Number(item.ended_at)||Date.now()))
-          +' · 设备 '+String(item.device||item.device_id||'未知设备')
-          +' · 时长 '+tlArchiveDurationText(item.duration_ms);
-      }
-      function tlArchiveStatsText(item){
-        var stats=(item.payload&&item.payload.stats)||{};
-        var rawStats=(item.payload&&item.payload.raw&&item.payload.raw.stats)||{};
-        var bits=[Number(stats.total||0)+' 条事件'];
-        var gaps=tlGapStats(stats);
-        if(gaps) bits.push(gaps);
-        if(stats.warn) bits.push(Number(stats.warn)+' 警告');
-        if(stats.error) bits.push(Number(stats.error)+' 错误');
-        bits.push('原始 '+Number(rawStats.total||0)+' 条');
-        if(Number(item.raw_trimmed||rawStats.trimmed||0)>0) bits.push('原始已裁剪 '+Number(item.raw_trimmed||rawStats.trimmed));
-        if(item.payload&&item.payload.browser_id) bits.push('设备标识 '+String(item.payload.browser_id).slice(0,10));
-        return bits.join(' · ');
-      }
-      /* 渲染一组旧记录卡片。面板「旧记录」与「记录方式」弹窗里的「历史记录」共用，
-         卡片结构完全一致（左侧信息 + 右下四个操作）。 */
-      function tlArchiveRenderInto(list){
-        if(!list) return;
-        list.innerHTML='';
-        if(!tlArchive.length){
-          var empty=document.createElement('li');
-          empty.className='tl-archive-empty';
-          empty.textContent='还没有旧记录。结束一次记录后，它会自动出现在这里。';
-          list.appendChild(empty);
-          return;
-        }
-        tlArchive.forEach(function(item){
-          var li=document.createElement('li');
-          li.className='tl-arch-card';
-          li.setAttribute('data-arch-id',item.id);
-          var info=document.createElement('div');
-          info.className='tl-arch-info';
-          var name=document.createElement('b');
-          name.className='tl-arch-name';
-          name.textContent=String(item.name||'未命名记录');
-          var meta=document.createElement('span');
-          meta.className='tl-arch-meta';
-          var chip=document.createElement('span');
-          chip.className='tl-arch-chip';
-          chip.textContent='本端';
-          meta.appendChild(chip);
-          meta.appendChild(document.createTextNode(tlArchiveMetaText(item)));
-          var stats=document.createElement('span');
-          stats.className='tl-arch-stats';
-          stats.textContent=tlArchiveStatsText(item);
-          info.appendChild(name);
-          info.appendChild(meta);
-          info.appendChild(stats);
-          var actions=document.createElement('div');
-          actions.className='tl-arch-actions';
-          var buttons=[['copy','复制'],['export','导出'],['view','查看'],['delete','删除']];
-          buttons.forEach(function(pair){
-            var btn=document.createElement('button');
-            btn.type='button';
-            btn.className='tl-arch-btn'+(pair[0]==='delete'?' danger':'');
-            btn.setAttribute('data-arch-act',pair[0]);
-            btn.textContent=pair[1];
-            actions.appendChild(btn);
-          });
-          li.appendChild(info);
-          li.appendChild(actions);
-          list.appendChild(li);
+        entries.forEach(function(entry){
+          var row=document.createElement('li');
+          var time=document.createElement('time');
+          time.dateTime=new Date(entry.t).toISOString();
+          time.textContent=new Date(entry.t).toLocaleTimeString();
+          var text=document.createElement('span');
+          text.textContent='['+entry.kind+'] '+entry.text;
+          row.className='tl-row'+(entry.level==='error'?' error':entry.level==='warn'?' warn':'');
+          row.append(time,text);
+          tlList.appendChild(row);
         });
       }
-      function tlArchiveRender(){
-        var count=document.getElementById('tl-archive-count');
-        var clearBtn=document.getElementById('tl-archive-clear');
-        if(count) count.textContent=tlArchive.length+' 条';
-        if(clearBtn) clearBtn.hidden=!tlArchive.length;
-        tlArchiveRenderInto(document.getElementById('tl-archive-list'));
-      }
-      /* 两处列表共用的点击处理（复制/导出/查看/删除）。 */
-      function tlArchiveHandleClick(event){
-        var btn=event.target&&event.target.closest?event.target.closest('[data-arch-act]'):null;
-        if(!btn) return;
-        var card=btn.closest('[data-arch-id]');
-        var id=card?card.getAttribute('data-arch-id'):'';
-        var act=btn.getAttribute('data-arch-act');
-        if(!id) return;
-        if(act==='copy') tlArchiveCopyItem(id);
-        else if(act==='export') tlArchiveExportItem(id);
-        else if(act==='view') tlArchiveOpen(id);
-        else if(act==='delete') tlArchiveDeleteItem(id);
-      }
-      function tlArchiveFind(id){
-        var target=String(id||'');
-        for(var i=0;i<tlArchive.length;i++){ if(tlArchive[i].id===target) return tlArchive[i]; }
-        return null;
-      }
-      function tlArchiveText(item){
-        var p=(item&&item.payload)||{};
-        var lines=[];
-        lines.push('ScrcpyGate 投屏记录（旧记录）');
-        lines.push('名称: '+String(item.name||''));
-        lines.push('方式: 本端  设备: '+String(p.device_id||'')+'  通道: '+String(p.transport||''));
-        lines.push('时间: '+tlArchiveStamp(new Date(Number(item.ended_at)||Date.now()))+'  时长: '+tlArchiveDurationText(item.duration_ms));
-        var stats=p.stats||{};
-        lines.push('事件: '+Number(stats.total||0)+'  警告: '+Number(stats.warn||0)+'  错误: '+Number(stats.error||0));
-        lines.push('');
-        lines.push('===== 事件 =====');
-        (p.entries||[]).forEach(function(entry){
-          var data=tlDataText(entry.data);
-          lines.push(tlTimeText(entry.t)+' ['+(entry.level||'info')+'/'+(entry.kind||'event')+'] '+String(entry.text||'')+(data?'  '+data:''));
-        });
-        var rawEntries=(p.raw&&p.raw.entries)||[];
-        if(rawEntries.length){
-          lines.push('');
-          lines.push('===== 原始数据（'+rawEntries.length+' 条） =====');
-          rawEntries.forEach(function(entry){
-            lines.push(tlTimeText(entry.t)+' ['+entry.channel+'/'+entry.kind+'] '+tlRawPayloadText(entry.payload));
-          });
-        }
-        return lines.join('\n');
-      }
-      /* ---------- 旧记录查看器（只读；事件 / 原始数据两个页签） ---------- */
-      var tlArchiveDialog=document.getElementById('tl-archive-dialog');
-      var tlArchiveBackdrop=document.getElementById('tl-archive-backdrop');
-      var tlArchiveViewList=document.getElementById('tl-archive-view-list');
-      function tlArchiveOpen(id){
-        var item=tlArchiveFind(id);
-        if(!item||!tlArchiveDialog) return;
-        tlArchiveViewId=item.id;
-        tlArchiveViewMode='events';
-        var title=document.getElementById('tl-archive-title');
-        if(title) title.textContent=String(item.name||'旧记录');
-        var meta=document.getElementById('tl-archive-meta');
-        if(meta) meta.textContent=tlArchiveMetaText(item)+' · '+tlArchiveStatsText(item);
-        tlArchiveRenderView();
-        tlArchiveSyncTabs();
-        dialogOpen(tlArchiveDialog,tlArchiveBackdrop);
-      }
-      function tlArchiveClose(){ dialogClose(tlArchiveDialog,tlArchiveBackdrop); }
-      function tlArchiveSyncTabs(){
-        var events=document.getElementById('tl-archive-view-events');
-        var raw=document.getElementById('tl-archive-view-raw');
-        if(events){ events.classList.toggle('active',tlArchiveViewMode==='events'); events.setAttribute('aria-pressed',String(tlArchiveViewMode==='events')); }
-        if(raw){ raw.classList.toggle('active',tlArchiveViewMode==='raw'); raw.setAttribute('aria-pressed',String(tlArchiveViewMode==='raw')); }
-      }
-      function tlArchiveRenderView(){
-        if(!tlArchiveViewList) return;
-        var item=tlArchiveFind(tlArchiveViewId);
-        tlArchiveViewList.innerHTML='';
-        if(!item) return;
-        var p=item.payload||{};
-        if(tlArchiveViewMode==='raw'){
-          var rawEntries=(p.raw&&p.raw.entries)||[];
-          if(!rawEntries.length){
-            tlArchiveViewList.innerHTML='<li class="tl-empty">这条旧记录没有原始数据（可能记录时关掉了采集，或已按预算裁剪）。</li>';
-            return;
-          }
-          rawEntries.forEach(function(entry){ tlArchiveViewList.appendChild(tlRawRow(entry)); });
-          return;
-        }
-        var entries=p.entries||[];
-        if(!entries.length){
-          tlArchiveViewList.innerHTML='<li class="tl-empty">这条旧记录没有事件。</li>';
-          return;
-        }
-        entries.forEach(function(entry){ tlInsertEvent(tlArchiveViewList,entry); });
-      }
-      function tlArchiveCopyItem(id){
-        var item=tlArchiveFind(id);
-        if(!item) return;
-        tlCopyText(tlArchiveText(item),'已复制旧记录：'+String(item.name||''));
-      }
-      function tlArchiveExportItem(id){
-        var item=tlArchiveFind(id);
-        if(!item) return;
-        try{
-          var blob=new Blob([JSON.stringify(item.payload,null,2)],{type:'application/json'});
-          var url=URL.createObjectURL(blob);
-          var link=document.createElement('a');
-          var stamp=new Date(Number(item.ended_at)||Date.now()).toISOString().replace(/[:.]/g,'-');
-          link.href=url;
-          link.download='scrcpygate-mirror-record-'+String(item.device_id||'device')+'-'+stamp+'.json';
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-          window.setTimeout(function(){ URL.revokeObjectURL(url); },4000);
-          showToast('已导出旧记录 JSON');
-        }catch(err){
-          showToast('导出失败：'+((err&&err.message)||'未知错误'));
-        }
-      }
-      function tlArchiveDeleteItem(id){
-        var item=tlArchiveFind(id);
-        if(!item) return;
-        if(!window.confirm('删除这条旧记录？删除后无法恢复。')) return;
-        tlArchive=tlArchive.filter(function(entry){ return entry.id!==item.id; });
-        tlArchivePersist();
-        tlArchiveRender();
-        if(tlArchiveViewId===item.id) tlArchiveClose();
-        showToast('已删除旧记录：'+String(item.name||''));
-      }
-      /* 通用复制（旧记录卡片与查看器共用）。 */
-      function tlCopyText(text,doneMessage){
-        var value=String(text==null?'':text);
-        var done=function(){ showToast(doneMessage||'已复制'); };
-        var fallback=function(){
-          try{
-            var area=document.createElement('textarea');
-            area.value=value;
-            area.setAttribute('readonly','');
-            area.style.position='fixed';
-            area.style.left='-9999px';
-            document.body.appendChild(area);
-            area.select();
-            var ok=document.execCommand&&document.execCommand('copy');
-            document.body.removeChild(area);
-            if(ok) done(); else showToast('复制失败，请改用「导出」');
-          }catch(err){ showToast('复制失败，请改用「导出」'); }
-        };
-        if(navigator.clipboard&&navigator.clipboard.writeText){
-          navigator.clipboard.writeText(value).then(done).catch(fallback);
-        }else{
-          fallback();
-        }
-      }
-      var localRecord={active:false,startedAt:0};
-      // renderRecordItemState 根据本机采集状态更新侧栏指示器。
-      function renderRecordItemState(){
-        var item=document.getElementById('record-item');
-        if(!item) return;
-        item.setAttribute('aria-controls','tl-panel');
-        item.classList.toggle('active',localRecord.active);
-        if(localRecord.active) item.setAttribute('aria-current','page'); else item.removeAttribute('aria-current');
-        var dot=document.getElementById('record-dot');
-        if(dot) dot.hidden=!localRecord.active;
-      }
-      // startLocalRecord 开始采集所选设备的本机诊断数据。
-      function startLocalRecord(){
-        if(localRecord.active) return true;
-        var api=timelineApi();
-        if(!api||typeof api.startLocal!=='function'||!api.startLocal()) return false;
-        localRecord.active=true;
-        localRecord.startedAt=Date.now();
-        api.push('record_start','info','开始本端投屏记录',{scope:'local'});
-        rawEnvironment({record_mode:'local'});
-        rawState('record_start',{mode:'local'});
-        tlRenderSession();
-        tlRenderFloat();
-        return true;
-      }
-      // stopLocalRecord 归档本机采集数据并清空实时缓冲。
-      function stopLocalRecord(){
-        if(!localRecord.active) return;
-        localRecord.active=false;
-        var api=timelineApi();
-        if(api&&typeof api.push==='function') api.push('record_stop','info','停止本端投屏记录',{scope:'local'});
-        rawState('record_stop',{mode:'local',duration_ms:Date.now()-(localRecord.startedAt||Date.now())});
-        if(api&&typeof api.stopLocal==='function') api.stopLocal();
-        tlArchiveAndClearLive();
-        tlRenderSession();
-        tlRenderFloat();
-      }
-      // tlOpen 打开本机诊断面板并订阅新事件。
+      // tlOpen opens the admin panel and subscribes only while it is visible.
       function tlOpen(){
         if(!mirrorIsAdmin()||!tlPanel) return;
-        rememberPanelOpener(tlPanel);
-        vpClose();
-        apClose();
-        upClose();
-        tlRenderAll();
-        tlRenderSession();
-        tlRenderRaw();
-        tlSubscribeRaw();
-        tlPanel.classList.add('open');
-        tlBackdrop.classList.add('open');
-        tlPanel.setAttribute('aria-hidden','false');
-        tlPanel.removeAttribute('inert');
+        rememberPanelOpener(tlPanel); vpClose(); apClose(); upClose();
+        renderRecordTimeline();
+        tlPanel.classList.add('open'); tlBackdrop.classList.add('open');
+        tlPanel.setAttribute('aria-hidden','false'); tlPanel.removeAttribute('inert');
         tlBackdrop.setAttribute('aria-hidden','false');
         var api=timelineApi();
-        if(api&&typeof api.subscribe==='function'&&!tlUnsubscribe) tlUnsubscribe=api.subscribe(function(entry){ tlAppend(entry); });
-        var closeBtn=document.getElementById('tl-close');
-        if(closeBtn) closeBtn.focus();
+        if(api&&!tlUnsubscribe) tlUnsubscribe=api.subscribe(renderRecordTimeline);
+        var closeBtn=document.getElementById('tl-close'); if(closeBtn) closeBtn.focus();
       }
-      // tlClose 释放面板焦点并取消实时事件订阅。
+      // tlClose removes the temporary event subscription and restores focus.
       function tlClose(){
-        if(!tlPanel) return;
         if(typeof tlUnsubscribe==='function'){ tlUnsubscribe(); tlUnsubscribe=null; }
-        tlUnsubscribeRaw();
-        tlPanel.classList.remove('open');
-        tlBackdrop.classList.remove('open');
-        releasePanelFocus(tlPanel);
-        tlPanel.setAttribute('aria-hidden','true');
-        tlPanel.setAttribute('inert','');
-        tlBackdrop.setAttribute('aria-hidden','true');
+        if(!tlPanel) return;
+        tlPanel.classList.remove('open'); tlBackdrop.classList.remove('open');
+        releasePanelFocus(tlPanel); tlPanel.setAttribute('aria-hidden','true');
+        tlPanel.setAttribute('inert',''); tlBackdrop.setAttribute('aria-hidden','true');
       }
-      // tlCopy 复制事件时间线和已启用的原始诊断数据。
-      function tlCopy(){
+      // startLocalRecord begins an admin-only local capture for the current device.
+      function startLocalRecord(){
         var api=timelineApi();
-        if(!api){ showToast('记录不可用'); return; }
-        var raw='';
-        var rawApiRef=rawApi();
-        if(rawApiRef&&typeof rawApiRef.text==='function'&&(!rawApiRef.isEnabled||rawApiRef.isEnabled())){
-          try{ raw='\n\n'+rawApiRef.text(); }catch(e){ raw=''; }
-        }
-        tlCopyText(api.text()+raw,'已复制 '+api.stats().total+' 条记录'+(raw?' + 原始数据':''));
+        if(!api||!api.startLocal||!api.startLocal()) return false;
+        localRecord=true; return true;
       }
-      // tlExport 将当前本机事件时间线导出为 JSON。
+      // stopLocalRecord ends local capture while keeping the current timeline visible.
+      function stopLocalRecord(){
+        if(!localRecord) return;
+        localRecord=false;
+        var api=timelineApi(); if(api&&api.stopLocal) api.stopLocal();
+      }
+      // tlExport downloads the current compact timeline as JSON.
       function tlExport(){
-        var api=timelineApi();
-        if(!api){ showToast('记录不可用'); return; }
-        try{
-          var blob=new Blob([JSON.stringify(api.json(),null,2)],{type:'application/json'});
-          var url=URL.createObjectURL(blob);
-          var link=document.createElement('a');
-          var stamp=new Date().toISOString().replace(/[:.]/g,'-');
-          link.href=url;
-          link.download='scrcpygate-mirror-record-'+(api.stats().device_id||'device')+'-'+stamp+'.json';
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-          window.setTimeout(function(){ URL.revokeObjectURL(url); },4000);
-          showToast('已导出记录 JSON');
-        }catch(err){ showToast('导出失败：'+(err&&err.message?err.message:'未知错误')); }
-      }
-      // tlRenderSession 更新本机采集状态和停止按钮。
-      function tlRenderSession(){
-        var box=document.getElementById('tl-record-status');
-        if(!box) return;
-        box.hidden=!localRecord.active;
-        var title=document.getElementById('tl-record-status-title');
-        if(title) title.textContent='仅本端记录';
-        var role=document.getElementById('tl-record-status-role');
-        if(role) role.textContent='诊断记录保存在本机浏览器中，不会上传到服务端。';
-        var state=document.getElementById('tl-record-status-state');
-        if(state){
-          var api=timelineApi();
-          var stats=api&&api.stats?api.stats():{total:0,error:0};
-          state.textContent='进行中 · '+Number(stats.total||0)+' 条 · '+Number(stats.error||0)+' 错误';
-        }
-        var stop=document.getElementById('tl-stop');
-        if(stop){ stop.hidden=!localRecord.active; stop.disabled=!localRecord.active; stop.textContent='停止本端记录'; }
-        tlRenderFloat();
-      }
-      // tlStopRecord 处理面板中的本机停止按钮。
-      function tlStopRecord(){
-        if(!localRecord.active) return;
-        stopLocalRecord();
-        showToast('已停止本端记录，时间线已归档到本机');
+        var api=timelineApi(); if(!api) return;
+        var url=URL.createObjectURL(new Blob([JSON.stringify(api.json())],{type:'application/json'}));
+        var link=document.createElement('a');
+        link.href=url; link.download='scrcpygate-mirror-record.json';
+        document.body.appendChild(link); link.click(); document.body.removeChild(link);
+        window.setTimeout(function(){ URL.revokeObjectURL(url); },4000);
       }
       (function initTimelinePanel(){
         var trigger=document.getElementById('record-item');
         if(trigger) trigger.addEventListener('click',function(event){
-          event.preventDefault();
-          if(!mirrorIsAdmin()) return;
-          if(document.body.classList.contains('sg-mobile-nav')) toggle.click();
-          if(localRecord.active){ tlOpen(); return; }
+          event.preventDefault(); if(!mirrorIsAdmin()) return;
           if(!watchingNow()){ showToast('请先开始投屏'); return; }
-          if(startLocalRecord()) tlOpen();
+          if(!localRecord) startLocalRecord();
+          tlOpen();
         });
-        var closeBtn=document.getElementById('tl-close');
-        if(closeBtn) closeBtn.addEventListener('click',tlClose);
+        var closeBtn=document.getElementById('tl-close'); if(closeBtn) closeBtn.addEventListener('click',tlClose);
         if(tlBackdrop) tlBackdrop.addEventListener('click',tlClose);
-        var copyBtn=document.getElementById('tl-copy');
-        if(copyBtn) copyBtn.addEventListener('click',tlCopy);
-        var exportBtn=document.getElementById('tl-export');
-        if(exportBtn) exportBtn.addEventListener('click',tlExport);
+        var exportBtn=document.getElementById('tl-export'); if(exportBtn) exportBtn.addEventListener('click',tlExport);
         var clearBtn=document.getElementById('tl-clear');
-        if(clearBtn) clearBtn.addEventListener('click',function(){
-          var api=timelineApi();
-          if(!api) return;
-          api.clear();
-          tlRenderAll();
-          showToast('记录已清空');
-        });
-        var floatBox=document.getElementById('tl-float');
-        var floatMain=document.getElementById('tl-float-main');
-        if(floatBox&&floatMain) bindRecordFloat(floatBox,floatMain);
-        var floatMark=document.getElementById('tl-float-mark');
-        if(floatMark) floatMark.addEventListener('click',function(){
-          var api=timelineApi();
-          showToast(api&&localRecord.active&&api.markStutter&&api.markStutter()?'已标记最近 3 秒的画面表现':'当前无法标记，请确认投屏和本端记录仍在进行');
-        });
-        var floatStop=document.getElementById('tl-float-stop');
-        if(floatStop) floatStop.addEventListener('click',tlStopRecord);
+        if(clearBtn) clearBtn.addEventListener('click',function(){ var api=timelineApi(); if(api){api.clear();renderRecordTimeline();} });
         var stopBtn=document.getElementById('tl-stop');
-        if(stopBtn) stopBtn.addEventListener('click',tlStopRecord);
-        if(tlRawToggle) tlRawToggle.addEventListener('change',function(){ tlApplyRawEnabled(this.checked); });
-        var rawClearBtn=document.getElementById('tl-raw-clear');
-        if(rawClearBtn) rawClearBtn.addEventListener('click',function(){
-          var api=rawApi();
-          if(!api||typeof api.clear!=='function') return;
-          api.clear();
-          tlRenderRaw();
-          showToast('原始数据已清空');
-        });
-        tlApplyRawEnabled(tlRawEnabledPref());
-        var archiveList=document.getElementById('tl-archive-list');
-        if(archiveList) archiveList.addEventListener('click',tlArchiveHandleClick);
-        var archiveClearBtn=document.getElementById('tl-archive-clear');
-        if(archiveClearBtn) archiveClearBtn.addEventListener('click',function(){
-          if(!tlArchive.length) return;
-          if(!window.confirm('删除全部 '+tlArchive.length+' 条本机归档？删除后无法恢复。')) return;
-          tlArchive=[];
-          tlArchivePersist();
-          tlArchiveRender();
-          showToast('本机归档已全部删除');
-        });
-        var archiveCloseBtn=document.getElementById('tl-archive-close');
-        if(archiveCloseBtn) archiveCloseBtn.addEventListener('click',tlArchiveClose);
-        if(tlArchiveBackdrop) tlArchiveBackdrop.addEventListener('click',tlArchiveClose);
-        var archiveCopyBtn=document.getElementById('tl-archive-copy');
-        if(archiveCopyBtn) archiveCopyBtn.addEventListener('click',function(){ tlArchiveCopyItem(tlArchiveViewId); });
-        var archiveExportBtn=document.getElementById('tl-archive-export');
-        if(archiveExportBtn) archiveExportBtn.addEventListener('click',function(){ tlArchiveExportItem(tlArchiveViewId); });
-        var archiveEventsBtn=document.getElementById('tl-archive-view-events');
-        if(archiveEventsBtn) archiveEventsBtn.addEventListener('click',function(){ tlArchiveViewMode='events'; tlArchiveSyncTabs(); tlArchiveRenderView(); });
-        var archiveRawBtn=document.getElementById('tl-archive-view-raw');
-        if(archiveRawBtn) archiveRawBtn.addEventListener('click',function(){ tlArchiveViewMode='raw'; tlArchiveSyncTabs(); tlArchiveRenderView(); });
-        tlArchive=tlArchiveLoad();
-        tlArchiveTrim();
-        tlArchiveRender();
-        document.addEventListener('keydown',function(event){
-          if(event.key!=='Escape') return;
-          if(tlArchiveDialog&&tlArchiveDialog.classList.contains('open')){ event.preventDefault(); tlArchiveClose(); return; }
-          if(!tlPanel||!tlPanel.classList.contains('open')) return;
-          event.preventDefault();
-          tlClose();
-        });
+        if(stopBtn) stopBtn.addEventListener('click',stopLocalRecord);
+        document.addEventListener('keydown',function(event){ if(event.key==='Escape'&&tlPanel&&tlPanel.classList.contains('open')) tlClose(); });
       })();
       /* ---------- 底部菜单编排（一级 / 二级 + 顺序） ----------
          一级 = 画面下方控制栏，二级 = 「更多」弹出菜单。拖到哪一级就渲染到哪一级：

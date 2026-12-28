@@ -93,12 +93,6 @@
     videoRateBytes: 0,      // 当前统计窗口内收到的视频字节数
     videoRateFrames: 0,     // 当前统计窗口内收到的帧数（算实测帧率）
     videoFps: 0,            // 最近一个窗口的接收帧率
-    videoRaw: [],           // 原始数据层（ws-in / ws-out / packet / api / state / env）
-    videoRawSeq: 0,
-    videoRawBytes: 0,
-    videoRawDropped: 0,
-    videoRawFirstAt: 0,
-    videoRawSubs: null,
     videoRateMbps: 0,       // 最近一次实测码率(Mbps, 一位小数)
     videoRateTimer: null,
     playerRecoveryTimer: null,
@@ -243,12 +237,8 @@
   }
   function apiRequest(path, opts) {
     opts = opts || {};
-    var startedAt = Date.now();
     var method = String(opts.method || 'GET').toUpperCase();
     var body = opts.body;
-    // Credential forms must never enter optional mirroring diagnostic exports.
-    var privateForm = /^\/api\/(?:auth|account|admin\/(?:users|alas))(?:\/|\?|$)/.test(path);
-    var recordedBody = privateForm || body === undefined ? null : body;
     return Api.request(path, {
       method: method,
       query: opts.query,
@@ -257,48 +247,7 @@
       force: opts.force === true,
       cache: opts.cache,
       coalesce: opts.coalesce
-    }).then(function (payload) {
-      media?.rawRecord('api', method + ' ' + path, {
-        method: method,
-        url: path,
-        query: opts.query || null,
-        body: recordedBody,
-        ok: true,
-        status: Number(payload && payload.status_code) || 200,
-        ms: Date.now() - startedAt,
-        // 响应原文只对投屏相关接口保留（设备列表之类的整页数据太占地方）。
-        response: apiRawResponseWanted(path) ? truncateRaw(payload) : null
-      });
-      return payload;
-    }).catch(function (error) {
-      media?.rawRecord('api', method + ' ' + path + ' FAILED', {
-        method: method,
-        url: path,
-        query: opts.query || null,
-        body: recordedBody,
-        ok: false,
-        status: httpStatus(error),
-        ms: Date.now() - startedAt,
-        error: privateForm ? null : String((error && (error.message || error.detail)) || error)
-      });
-      throw error;
     });
-  }
-
-  function apiRawResponseWanted(path) {
-    var text = String(path || '');
-    return text.indexOf('/mirror/') >= 0 || text.indexOf('/ws') >= 0;
-  }
-
-  function truncateRaw(value, limit) {
-    var max = limit || 4000;
-    try {
-      var text = typeof value === 'string' ? value : JSON.stringify(value);
-      if (text == null) return null;
-      return text.length > max ? (text.slice(0, max) + '…(truncated ' + text.length + ')') : text;
-    } catch (e) {
-      return null;
-    }
   }
 
   function apiGet(path, query) { return apiRequest(path, { query: query }); }

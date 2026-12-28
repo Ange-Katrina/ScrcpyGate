@@ -138,7 +138,6 @@
       "<script src=\"/static/shared/audit-mapping.js\"></script>",
       "<script src=\"/static/shared/dashboard-state.js\"></script>",
       "<script src=\"/static/shared/viewer-policy.js\"></script>",
-      "<script src=\"/static/shared/record-cadence.js\"></script>",
       "<script src=\"/static/shared/mirror-transport.js\"></script>",
       "<script src=\"/static/shared/alas-api.js\"></script>",
       "<script src=\"/static/shared/v2-adapter.js\"></script>",
