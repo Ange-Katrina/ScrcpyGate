@@ -17,19 +17,15 @@ type page struct {
 	revoked                chan struct{}
 }
 type hub struct {
-	mu       sync.Mutex
-	pending  sync.WaitGroup
-	pages    map[*page]bool
-	closing  bool
-	exits    map[string]time.Time
-	lastExit map[string]time.Time
+	mu      sync.Mutex
+	pending sync.WaitGroup
+	pages   map[*page]bool
+	closing bool
 }
 
 // init creates the page registry without starting background workers.
 func (h *hub) init() {
 	h.pages = make(map[*page]bool)
-	h.exits = map[string]time.Time{}
-	h.lastExit = map[string]time.Time{}
 }
 
 // begin counts in-flight requests including connections hijacked by WebSocket upgrades.
@@ -73,9 +69,6 @@ func (h *hub) register(p *page) bool {
 	if h.closing {
 		return false
 	}
-	if !p.webUI && p.device == "" {
-		delete(h.exits, p.user)
-	}
 	h.pages[p] = true
 	return true
 }
@@ -85,9 +78,6 @@ func (h *hub) unregister(p *page) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.pages, p)
-	if !p.webUI && p.device == "" && !h.closing && h.offline(p.user) {
-		h.exits[p.user] = time.Now().Add(time.Minute)
-	}
 }
 
 // acceptSocket relies on the origin allowlist checked by boundary before the upgrade.

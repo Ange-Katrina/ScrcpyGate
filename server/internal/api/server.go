@@ -185,8 +185,6 @@ func New(db *storage.Store, c *config.Config, events *audit.Log, root string) (*
 		r.Get("/api/devices/{device_id}/metrics", s.metrics)
 		r.Get("/api/alas/configs", s.workbenchAlas)
 		r.Get("/api/alas/status", s.workbenchAlas)
-		r.Get("/api/alas/exit-guard", s.exitGuard)
-		r.Put("/api/alas/exit-guard", s.exitGuard)
 		r.Post("/api/alas/toggle", s.workbenchAlas)
 		r.Post("/api/admin/alas/toggle", s.workbenchAlas)
 		r.Put("/api/admin/alas/guard", s.alasGuardPreference)
