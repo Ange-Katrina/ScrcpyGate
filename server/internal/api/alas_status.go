@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -68,6 +70,30 @@ func (s *Server) cachedAlasStatus(ctx context.Context, v alasSettingsSnapshot, n
 func (s *Server) invalidateAlasStatus(v alasSettingsSnapshot, name string) {
 	s.alasStatusMu.Lock()
 	delete(s.alasStatuses, alasClientFingerprint(v)+":"+name)
+	s.alasStatusMu.Unlock()
+}
+
+// cachedAlasStatuses returns known statuses without opening ALAS connections.
+func (s *Server) cachedAlasStatuses(v alasSettingsSnapshot) []M {
+	prefix := alasClientFingerprint(v) + ":"
+	s.alasStatusMu.Lock()
+	defer s.alasStatusMu.Unlock()
+	var statuses []M
+	for key, entry := range s.alasStatuses {
+		if strings.HasPrefix(key, prefix) && entry != nil && entry.value != nil && entry.wait == nil {
+			statuses = append(statuses, copyStatus(entry.value))
+		}
+	}
+	sort.Slice(statuses, func(i, j int) bool {
+		return statuses[i]["config"].(string) < statuses[j]["config"].(string)
+	})
+	return statuses
+}
+
+// clearAlasStatuses prevents results from a disabled or unavailable connection being reused.
+func (s *Server) clearAlasStatuses() {
+	s.alasStatusMu.Lock()
+	s.alasStatuses = nil
 	s.alasStatusMu.Unlock()
 }
 

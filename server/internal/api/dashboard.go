@@ -67,6 +67,9 @@ func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 		state = "error"
 		message = "ALAS unavailable"
 	}
+	if !configured {
+		s.clearAlasStatuses()
+	}
 	if probe && configured {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
@@ -89,7 +92,34 @@ func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 			statuses = s.configStatuses(ctx, v, nil, names)
 		}
 	} else if configured {
-		statuses = s.configStatuses(ctx, v, nil, names)
+		statuses = s.cachedAlasStatuses(v)
+		for _, status := range statuses {
+			name, _ := status["config"].(string)
+			if name != "" && !slices.Contains(names, name) {
+				names = append(names, name)
+				remote = append(remote, name)
+			}
+			checked, _ := status["checked_at"].(int64)
+			if checked == 0 || time.Since(time.Unix(checked, 0)) > 90*time.Second {
+				status["status"], status["task"], status["ok"] = "unknown", "", true
+				delete(status, "error")
+			}
+		}
+		for _, name := range bound {
+			found := false
+			for _, status := range statuses {
+				if status["config"] == name {
+					found = true
+					break
+				}
+			}
+			if !found {
+				statuses = append(statuses, M{"config": name, "status": "unknown", "task": "", "ok": true})
+			}
+		}
+		if len(statuses) > 0 {
+			state = "stopped"
+		}
 	} else {
 		for _, name := range names {
 			statuses = append(statuses, M{"config": name, "status": state, "task": "", "ok": !v.enabled, "error": message})
@@ -108,7 +138,7 @@ func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 		}
 		if st["status"] == "unknown" {
 			state = "unknown"
-		} else if st["ok"] != true {
+		} else if st["ok"] == false {
 			failed++
 		}
 	}

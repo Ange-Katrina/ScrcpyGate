@@ -109,8 +109,8 @@ WHERE g.username=u.username AND g.device_id=b.device_id AND g.can_view=1 AND d.e
 	return err == nil && allowed
 }
 
-// recoverALASGuard applies one shared, bounded retry path for scheduled and exit checks.
-func (s *Server) recoverALASGuard(ctx context.Context, v alasSettingsSnapshot, name, state string, extraAllowed func() bool) bool {
+// recoverALASGuard applies bounded retries to explicit scheduler failures.
+func (s *Server) recoverALASGuard(ctx context.Context, v alasSettingsSnapshot, name, state string) bool {
 	if !confirmedALASFailure(state) || ctx.Err() != nil {
 		return false
 	}
@@ -120,7 +120,7 @@ func (s *Server) recoverALASGuard(ctx context.Context, v alasSettingsSnapshot, n
 	if s.db.QueryRow("SELECT owner,attempts,next_attempt_at FROM alas_instance_guards WHERE config_key=lower(?) AND client_key=? AND enabled=1", name, alasClientFingerprint(v)).Scan(&owner, &attempts, &next) != nil || owner == "" || attempts >= 3 || time.Now().Unix() < next {
 		return false
 	}
-	if !s.guardOwnerAllowed(ctx, v, name, owner) || extraAllowed != nil && !extraAllowed() {
+	if !s.guardOwnerAllowed(ctx, v, name, owner) {
 		return false
 	}
 	backoff := []int64{30, 120, 600}[attempts]
@@ -133,7 +133,7 @@ WHERE config_key=lower(?) AND client_key=? AND owner=? AND enabled=1 AND attempt
 		return false
 	}
 	allowed := func() bool {
-		return s.guardOwnerAllowed(ctx, v, name, owner) && (extraAllowed == nil || extraAllowed())
+		return s.guardOwnerAllowed(ctx, v, name, owner)
 	}
 	if v.control(ctx, "restart", name, allowed)["ok"] == true {
 		s.invalidateAlasStatus(v, name)
@@ -176,6 +176,6 @@ func (s *Server) checkALASGuards(ctx context.Context, v alasSettingsSnapshot) {
 		}
 		status := s.cachedAlasStatus(ctx, v, name)
 		state, _ := status["status"].(string)
-		s.recoverALASGuard(ctx, v, name, state, nil)
+		s.recoverALASGuard(ctx, v, name, state)
 	}
 }

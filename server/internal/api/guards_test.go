@@ -73,13 +73,13 @@ VALUES('demo','Demo',?,'admin',1,0,0,unixepoch())`, alasClientFingerprint(v)); e
 	}
 	other := v
 	other.client.Base = "http://127.0.0.1:22268"
-	if s.recoverALASGuard(t.Context(), other, "Demo", "error", nil) || starts.Load() != 0 {
+	if s.recoverALASGuard(t.Context(), other, "Demo", "error") || starts.Load() != 0 {
 		t.Fatal("guard crossed ALAS endpoints", starts.Load())
 	}
-	if !s.recoverALASGuard(t.Context(), v, "Demo", "error", nil) || starts.Load() != 1 {
+	if !s.recoverALASGuard(t.Context(), v, "Demo", "error") || starts.Load() != 1 {
 		t.Fatal("confirmed failure did not restart", starts.Load())
 	}
-	if s.recoverALASGuard(t.Context(), v, "Demo", "error", nil) || starts.Load() != 1 {
+	if s.recoverALASGuard(t.Context(), v, "Demo", "error") || starts.Load() != 1 {
 		t.Fatal("guard retried before backoff", starts.Load())
 	}
 }

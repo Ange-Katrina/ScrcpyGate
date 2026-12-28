@@ -86,12 +86,12 @@
           var checked = Number(item.checked_at);
           var checkedText = checked > 0 ? new Date(checked * 1000).toLocaleTimeString() : '—';
           var stale = state !== 'disabled' && state !== 'unknown' && (!(checked > 0) || Date.now() / 1000 - checked > 90);
-          var failed = state !== 'disabled' && (item.ok === false || !!item.error || state === 'error');
+          var failed = !stale && state !== 'disabled' && (item.ok === false || !!item.error || state === 'error');
           var tone = failed ? 'error' : stale ? 'pending' : state === 'running' ? 'running' : (state === 'unknown' || state === 'waiting' || state === 'starting' || state === 'stopping') ? 'pending' : 'muted';
           var statusLabel = tr(failed ? state === 'error' ? labels.error : '检查失败' : stale || state === 'unknown' ? '未知' : labels[state]);
           var name = String(item.config || '—');
           var task = !failed && !stale && ['running', 'starting', 'stopping', 'waiting'].indexOf(state) !== -1 ? String(item.task || '') : '';
-          var description = name + ' · ' + statusLabel + (task ? ' · ' + task : '') + ' · ' + tr('最近检查') + ' ' + checkedText + (item.error ? ' · ' + String(item.error) : '');
+          var description = name + ' · ' + statusLabel + (task ? ' · ' + task : '') + ' · ' + tr('最近检查') + ' ' + checkedText + (item.error && !stale ? ' · ' + String(item.error) : '');
           return '<div class="mg-alas-item" role="listitem" tabindex="0" data-tone="' + tone + '" title="' + escHtml(description) + '" aria-label="' + escHtml(description) + '">' +
             '<strong><span class="mg-alas-name">' + escHtml(name) + '</span><span class="mg-alas-state"> · ' + escHtml(statusLabel) + '</span></strong>' +
             '<span class="mg-alas-task">' + escHtml(task || tr('无任务')) + '</span><span class="mg-alas-time">' + escHtml(tr('最近检查') + ' ' + checkedText) + '</span></div>';
@@ -119,7 +119,7 @@
       var panel = document.getElementById('mg-alas');
       if (panel) panel.hidden = !alasVisible || !alasEnabled;
       if (!active || !alasVisible || !alasEnabled || document.hidden) return;
-      refreshAlas();
+      refreshAlas(true);
       alasTimer = global.setInterval(refreshAlas, 30000);
     }
     function onAlasVisibility(event) {

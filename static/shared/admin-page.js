@@ -893,7 +893,7 @@
       if (document.visibilityState && document.visibilityState !== 'visible') return;
       dashDashboardTimer = window.setTimeout(function () {
         dashDashboardTimer = null;
-        loadDashboard({ force: true, runtime: true });
+        loadDashboard({ force: true, runtime: false });
       }, DASHBOARD_REFRESH_MS);
     }
     function loadDashboard(options) {
@@ -1135,7 +1135,7 @@
       }
       if (dashDashboardRefreshPending) {
         dashDashboardRefreshPending = false;
-        loadDashboard({ force: true, runtime: true });
+        loadDashboard({ force: true, runtime: false });
       } else {
         scheduleDashboardRefresh();
       }
