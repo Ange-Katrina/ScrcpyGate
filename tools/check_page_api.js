@@ -124,3 +124,16 @@ test('access, runtime and audit CSV share escaping without the V2 adapter', () =
   const csv = client().toCsv(['account','path'], [{account:'  =1+1',path:'/a,"b"'}]);
   assert.equal(csv, '\ufeffaccount,path\r\n\'  =1+1,"/a,""b"""');
 });
+
+// Advanced stop timers stay editable and reopen when focus mode is disabled.
+test('quality stop policies fold advanced timers without changing mode behavior', () => {
+  const html = fs.readFileSync(require.resolve('../static/pages/quality.html'),'utf8');
+  const quality = fs.readFileSync(require.resolve('../static/shared/quality-page.js'),'utf8');
+  const runtime = fs.readFileSync(require.resolve('../static/shared/runtime-settings.js'),'utf8');
+  for (const id of ['focus-policy-details','idle-policy-details','blur-policy-details','session-policy-details']) {
+    assert.ok(html.includes('id="'+id+'"'), id);
+    assert.ok(quality.includes("'"+id+"'"), id);
+  }
+  assert.match(quality, /\.open = !enabled/);
+  assert.match(runtime, /el\('details', 'runtime-advanced'\)/);
+});
