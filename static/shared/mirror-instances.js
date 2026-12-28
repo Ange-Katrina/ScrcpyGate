@@ -5,7 +5,7 @@
   const labels = {running:'运行中', stopped:'已停止', idle:'空闲', waiting:'等待中',
     error:'异常', disconnected:'连接中断', disabled:'已禁用', unknown:'未检查', starting:'启动中', stopping:'停止中'};
 
-  function create({tr, open, removed}) {
+  function create({tr, open, removed, username}) {
     const panel = document.getElementById('mg-alas');
     const list = document.getElementById('mg-alas-list');
     const count = document.getElementById('mg-alas-count');
@@ -13,6 +13,10 @@
     let active = false, timer = null, pending = null, generation = 0, lastAttempt = 0;
     // null: hidden; empty string: admin overview; otherwise a single public device ID.
     let scope = null, selected = '', names = new Set();
+    const order = global.ScrcpyGateMirrorOrder.create({host:list, tr, scope:() => {
+      const user = username();
+      return user && scope !== null ? JSON.stringify([user, 'alas', scope]) : '';
+    }});
 
     function select(name) {
       selected = name;
@@ -25,6 +29,7 @@
     function clear() {
       names.clear();
       list.replaceChildren();
+      order.sync();
       count.textContent = '';
       notice('');
       if (selected) removed();
@@ -88,11 +93,12 @@
     function render(data) {
       const items = (data.config_statuses || []).filter(item => item && item.config);
       names = new Set(items.map(item => item.config));
-      const rows = items.map((item, index) => {
+      const rows = order.sort(items, item => item.config).map((item, index) => {
         if (!list.children[index]) list.append(document.createElement('div'));
         return card(item, list.children[index]);
       });
       while (list.children.length > items.length) list.lastElementChild.remove();
+      order.sync();
       if (selected && !names.has(selected)) removed();
       select(selected);
       const running = rows.filter(row => row.dataset.tone === 'running').length;

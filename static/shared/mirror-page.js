@@ -495,6 +495,10 @@ document.addEventListener('DOMContentLoaded',function(){
         var u=(window.ScrcpyGateSession&&window.ScrcpyGateSession.current&&window.ScrcpyGateSession.current())||null;
         return u&&u.username ? String(u.username) : '';
       }
+      var deviceOrder=window.ScrcpyGateMirrorOrder.create({host:document.getElementById('device-list'),tr:tr,scope:function(){
+        var user=currentMirrorUsername();
+        return user?JSON.stringify([user,'devices']):'';
+      }});
       /* 服务端快照里的 control_lock 只有用户名，没有 client_id：
          「持有者是我」并不等于「这条连接持有」——同一账号在别的标签页/浏览器里的锁也会显示成我。
          所以只有在本地控制通道确实持有（controlOwnership）时才认 'self'；
@@ -684,14 +688,17 @@ document.addEventListener('DOMContentLoaded',function(){
             :'<div class="device-empty"><div class="device-empty-card"><div class="dev-empty-icon"><i data-lucide="smartphone"></i></div><b>'+escHtml(tr(unbound?'此账户无设备绑定':'暂无可用设备'))+'</b><small>'+escHtml(tr(unbound?'请联系管理员绑定设备后再试':'添加设备并授权后即可在此观看'))+'</small><div class="dev-empty-actions">'+(unbound?'':'<a class="dev-empty-btn primary" data-admin-only href="/devices">前往设备管理</a>')+'<button class="dev-empty-btn" type="button" data-dev-refresh>'+escHtml(tr('刷新'))+'</button></div></div></div>';
           syncAdminOnly();
           list.querySelectorAll('[data-dev-refresh]').forEach(function(btn){ btn.addEventListener('click',function(){ var el=this; el.disabled=true; el.classList.add('loading'); var orig=el.innerHTML; el.innerHTML='<i data-lucide="loader-circle"></i><span>刷新中…</span>'; lucide.createIcons(); loadMirrorDevices().then(done,done); function done(){ el.disabled=false; el.classList.remove('loading'); el.innerHTML=orig; if(window.lucide) lucide.createIcons(); } }); });
+          deviceOrder.sync();
           lucide.createIcons(); return;
         }
+        var ordered=deviceOrder.sort(deviceItems,function(device){return device.id;});
         if(mirrorDeviceTools){
-          mirrorDeviceTools.render(deviceItems,viewMode!=='alas'&&selectedDevice&&selectedDevice.id);
+          mirrorDeviceTools.render(ordered,viewMode!=='alas'&&selectedDevice&&selectedDevice.id);
+          deviceOrder.sync();
           syncAdminOnly();
           return;
         }
-        list.innerHTML=deviceItems.map(function(d){ var state=d.status==='disabled'?'disabled':d.online===true?'online':(d.online===false?'offline':'unknown'); var meta=d.online!==true ? tr('暂不可用') : d.permission && d.canControl!==false ? (d.controller ? '有控制权限' : '可获取控制') : '仅观看'; return '<div class="device-card' + (selectedDevice && selectedDevice.id===d.id ? ' selected' : '') + '" role="button" aria-pressed="'+String(!!selectedDevice && selectedDevice.id===d.id)+'" tabindex="0" data-device-id="'+escHtml(d.id)+'"><span class="dev-icon" aria-hidden="true"><i data-lucide="smartphone"></i></span><span class="dev-name">'+escHtml(d.name)+'</span><span class="dev-status '+state+'">'+escHtml(mirrorStatusText(d))+'</span><span class="dev-meta">'+escHtml(meta)+'</span></div>'; }).join('');
+        list.innerHTML=ordered.map(function(d){ var state=d.status==='disabled'?'disabled':d.online===true?'online':(d.online===false?'offline':'unknown'); var meta=d.online!==true ? tr('暂不可用') : d.permission && d.canControl!==false ? (d.controller ? '有控制权限' : '可获取控制') : '仅观看'; return '<div class="device-card' + (selectedDevice && selectedDevice.id===d.id ? ' selected' : '') + '" role="button" aria-pressed="'+String(!!selectedDevice && selectedDevice.id===d.id)+'" tabindex="0" data-device-id="'+escHtml(d.id)+'"><span class="dev-icon" aria-hidden="true"><i data-lucide="smartphone"></i></span><span class="dev-name">'+escHtml(d.name)+'</span><span class="dev-status '+state+'">'+escHtml(mirrorStatusText(d))+'</span><span class="dev-meta">'+escHtml(meta)+'</span></div>'; }).join('');
         list.querySelectorAll('[data-device-id]').forEach(function(card){
           function choose(){
             chooseSidebarDevice(card.getAttribute('data-device-id'));
@@ -701,6 +708,7 @@ document.addEventListener('DOMContentLoaded',function(){
             if(e.key==='Enter'||e.key===' '){ e.preventDefault(); choose(); }
           });
         });
+        deviceOrder.sync();
         lucide.createIcons();
         syncViewSwitch();
         if(viewMode==='grid'&&gridView) gridView.render(deviceItems);
@@ -3549,7 +3557,7 @@ document.addEventListener('DOMContentLoaded',function(){
       var AP_CACHE_TTL=120000;
       var workbenchAlasVisible=true;
       var workbenchAlasEnabled=false;
-      var instances=window.ScrcpyGateMirrorInstances.create({tr:tr,open:openInstance,removed:closeInstance});
+      var instances=window.ScrcpyGateMirrorInstances.create({tr:tr,open:openInstance,removed:closeInstance,username:currentMirrorUsername});
       function clearInline(){
         inlineTarget=null;
         inlineName.textContent='';

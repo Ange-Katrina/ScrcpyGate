@@ -605,6 +605,7 @@
     '未添加设备': 'No devices yet', '添加 ADB 设备': 'Add ADB device',
     '总控台': 'Console', '总控台控制': 'Console controls',
     '调整侧栏宽度': 'Resize sidebar', '拖动调整侧栏宽度，双击恢复默认': 'Drag to resize sidebar, double-click to reset',
+    '拖动排序，或使用上下方向键调整顺序': 'Drag to reorder or use the up and down arrow keys',
     '自动等分': 'Auto fit', '按设备数量自动等分可用区域': 'Fit the windows to the available space',
     '拖动滑块可切换为手动缩放': 'Drag the slider for manual sizing',
     '控制模式': 'Control mode', '退出控制': 'Exit control',
