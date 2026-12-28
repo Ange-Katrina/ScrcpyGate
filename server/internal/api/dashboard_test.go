@@ -112,6 +112,17 @@ func TestALASOverviewReusesPollingStatusAndRefreshesOnDemand(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &cached) != nil || visits.Load() != checked {
 		t.Fatalf("automatic poll opened another status session: calls %d -> %d, response %s", checked, visits.Load(), w.Body)
 	}
+	statuses, ok := cached["config_statuses"].([]any)
+	var checkedAt float64
+	if ok && len(statuses) == 1 {
+		status, valid := statuses[0].(map[string]any)
+		if valid {
+			checkedAt, _ = status["checked_at"].(float64)
+		}
+	}
+	if checkedAt <= 0 {
+		t.Fatalf("cached status did not include its check time: %#v", cached["config_statuses"])
+	}
 	w = call(s, "GET", "/api/admin/overview/alas?runtime=1", "", sid, "")
 	if w.Code != 200 || visits.Load() <= checked {
 		t.Fatalf("live refresh reused cached ALAS status: calls %d -> %d, response %s", checked, visits.Load(), w.Body)
