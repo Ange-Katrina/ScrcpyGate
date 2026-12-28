@@ -601,6 +601,7 @@
     '全部截图': 'Snapshot all', '刷新截图': 'Refresh snapshots',
     '点击「开始截图」后按所选帧率抓取画面，最多同时预览 {0} 路': 'Tiles capture at the selected frame rate; up to {0} at once',
     '帧率': 'Frame rate', '同时显示': 'Tiles',
+    '调整侧栏宽度': 'Resize sidebar', '拖动调整侧栏宽度，双击恢复默认': 'Drag to resize sidebar, double-click to reset',
     '空坑位': 'Empty slot', '未添加设备': 'No device yet', '添加 ADB 设备': 'Add ADB device',
     '宫格固定 12 个坑位，空坑位可直接添加设备': 'The grid always keeps 12 slots; add a device from any empty slot',
     '需要管理员权限，请联系管理员添加设备': 'Administrator access required — ask an administrator to add the device',

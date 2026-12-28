@@ -4734,6 +4734,7 @@ document.addEventListener('DOMContentLoaded',function(){
           upRenderExpiry();
           if(user.expires_at) window.setInterval(upRenderExpiry,60000);
         }
+        window.ScrcpyGateMirrorResize.create({app:app,handle:document.getElementById('sidebar-resize'),scope:currentMirrorUsername});
         watchAutoControl=savedWatchAutoControl();
         renderWatchAutoControlToggle();
         loadMirrorDevices();
