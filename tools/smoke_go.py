@@ -1,10 +1,12 @@
 """Check a fresh Go preview privately on loopback, with or without Docker."""
 
 import argparse
+from contextlib import contextmanager
 import http.cookiejar
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import subprocess
@@ -35,7 +37,12 @@ def check(port):
             time.sleep(0.2)
     else:
         raise RuntimeError("Go preview did not start")
-    assert b"pow-solver.js" in request("/login")
+    page = request("/login")
+    assert b"window.ScrcpyGateConfig" in page and b'id="app"' in page
+    assets = re.findall(rb'(?:href|src)="(/static/assets/[^"]+)"', page)
+    assert len(assets) >= 2
+    for asset in assets:
+        assert request(asset.decode("ascii"))
     assert json.loads(request("/api/auth/challenge?status=1"))["setup_required"]
     password = secrets.token_urlsafe(24)
     auth = json.loads(request("/api/auth/login", {"username": "admin", "password": password,
@@ -57,8 +64,29 @@ def check(port):
     print("Go preview OK: health, login, admin, PoW, settings, logs, ALAS permissions, logout")
 
 
+@contextmanager
+def preview(exe):
+    """Share a disposable loopback-only gateway between HTTP and browser smoke tests."""
+    exe = exe.resolve()
+    with tempfile.TemporaryDirectory() as tmp, socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "TEMP", "TMP") if k in os.environ}
+        env.update(WEB_SCRCPY_DATA_DIR=tmp, WEB_SCRCPY_INTERNAL_PORT=str(port), WEB_SCRCPY_INTERNAL_BIND="127.0.0.1",
+                   SCRCPYGATE_ROOT=str(Path(__file__).resolve().parents[1]))
+        password_path = Path(tmp, "initial_admin_password.txt")
+        proc = subprocess.Popen([str(exe), "serve"], env=env, cwd=exe.parent)
+        try:
+            yield port
+            assert not password_path.exists()
+        finally:
+            proc.terminate()
+            proc.wait(timeout=20)
+
+
 def main():
-    """Always launch binaries against new disposable data and never use a production password."""
+    """Test a built gateway binary or a caller-provided container port."""
     parser = argparse.ArgumentParser()
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--binary", type=Path)
@@ -67,21 +95,8 @@ def main():
     if args.container_port:
         check(args.container_port)
         return
-    exe = args.binary.resolve()
-    with tempfile.TemporaryDirectory() as tmp, socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-        sock.close()
-        env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "TEMP", "TMP") if k in os.environ}
-        env.update(WEB_SCRCPY_DATA_DIR=tmp, WEB_SCRCPY_INTERNAL_PORT=str(port), WEB_SCRCPY_INTERNAL_BIND="127.0.0.1")
-        password_path = Path(tmp, "initial_admin_password.txt")
-        proc = subprocess.Popen([str(exe), "serve"], env=env, cwd=exe.parent)
-        try:
-            check(port)
-            assert not password_path.exists()
-        finally:
-            proc.terminate()
-            proc.wait(timeout=20)
+    with preview(args.binary) as port:
+        check(port)
 
 
 if __name__ == "__main__":
