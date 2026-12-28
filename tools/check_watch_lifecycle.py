@@ -164,6 +164,7 @@ def check_linked_workbench(browser):
     page.locator("#mg-alas-list .mg-alas-item").first.click()
     field = page.locator("#alas-inline-native input")
     assert field.input_value() == "B" and not page.locator("#alas-inline iframe").count()
+    assert page.locator("#alas-inline-title").is_hidden() and page.locator("#alas-inline-native .alas-native-bar").is_visible()
     field.fill("unsaved")
     divider = page.locator("#linked-resize")
     pane = page.locator("#mirror-pane")
