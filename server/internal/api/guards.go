@@ -15,35 +15,17 @@ func (s *Server) guardEvent(user, name, action string) {
 
 // MonitorALAS checks persisted instance guards while ALAS is enabled.
 func (s *Server) MonitorALAS(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
 	for {
-		if s.db.Setting("alas_enabled", "false") != "true" {
-			timer := time.NewTimer(time.Minute)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
-				continue
-			}
-		}
-		workerCtx, cancel := context.WithCancel(ctx)
-		done := make(chan struct{})
-		go func() { defer close(done); s.monitorHealth(workerCtx) }()
-		check := time.NewTicker(10 * time.Second)
-		active := true
-		for active {
-			select {
-			case <-ctx.Done():
-				active = false
-			case <-check.C:
-				active = s.db.Setting("alas_enabled", "false") == "true"
-			}
-		}
-		check.Stop()
-		cancel()
-		<-done
-		if ctx.Err() != nil {
+		select {
+		case <-ctx.Done():
 			return
+		case <-ticker.C:
+			v, err := s.alasSettingsSnapshot()
+			if err == nil && v.enabled && !v.keyFailed {
+				s.checkALASGuards(ctx, v)
+			}
 		}
 	}
 }
