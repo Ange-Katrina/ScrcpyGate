@@ -4178,7 +4178,7 @@ document.addEventListener('DOMContentLoaded',function(){
         apStopPolling();
         function current(){ return seq===apSyncSeq&&statusSeq===apStatusSeq&&deviceId===apDevice()&&cfg===apConfig; }
         var p=(window.ScrcpyGateApi&&window.ScrcpyGateApi.isConfigured('alas.status'))
-          ? window.ScrcpyGateApi.configured('alas.status',{ query:{ config:cfg.id||cfg.name, device_id:deviceId } })
+          ? window.ScrcpyGateApi.configured('alas.status',{ force:options.force, query:{ config:cfg.id||cfg.name, device_id:deviceId } })
           : Promise.reject(new Error('ALAS 服务未连接'));
         var request=p.then(function(payload){
           if(!current()) return null;

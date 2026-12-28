@@ -278,6 +278,9 @@ func (s *Server) siteSettings(w http.ResponseWriter, r *http.Request) {
 				fail(w, 503, "settings unavailable")
 				return
 			}
+			if op == "/import" {
+				s.clearAlasStatuses()
+			}
 		}
 	}
 	now := time.Now()

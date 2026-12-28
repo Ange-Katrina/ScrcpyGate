@@ -189,6 +189,9 @@ func (s *Server) workbenchAlas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if action == "" {
+		if r.URL.Query().Get("refresh") == "1" {
+			s.invalidateAlasStatus(v, a.Name)
+		}
 		status := s.cachedAlasStatus(r.Context(), v, a.Name)
 		if status["status"] == "running" && a.Run {
 			s.armALASGuard(v, a.Name, u.Name)

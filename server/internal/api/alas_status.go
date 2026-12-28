@@ -53,6 +53,8 @@ func (s *Server) cachedAlasStatus(ctx context.Context, v alasSettingsSnapshot, n
 		ttl := 30 * time.Second
 		if result["ok"] != true {
 			ttl = 10 * time.Second
+		} else if result["status"] == "starting" || result["status"] == "stopping" {
+			ttl = 2 * time.Second
 		}
 		s.alasStatusMu.Lock()
 		if s.alasStatuses[key] == entry {

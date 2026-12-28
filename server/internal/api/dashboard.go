@@ -29,7 +29,7 @@ func (s *Server) adminReports(r chi.Router) {
 	}
 }
 
-// overviewAlas keeps the initial dashboard independent of remote availability.
+// overviewAlas contacts the ALAS WebUI only for initial and manual refreshes.
 func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 	v, err := s.alasSettingsSnapshot()
 	if err != nil {
@@ -67,7 +67,7 @@ func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 		state = "error"
 		message = "ALAS unavailable"
 	}
-	if !configured {
+	if !configured || probe {
 		s.clearAlasStatuses()
 	}
 	if probe && configured {
@@ -86,9 +86,6 @@ func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 			}
 		}
 		if err == nil {
-			for _, n := range names {
-				s.invalidateAlasStatus(v, n)
-			}
 			statuses = s.configStatuses(ctx, v, nil, names)
 		}
 	} else if configured {
@@ -106,14 +103,7 @@ func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 			}
 		}
 		for _, name := range bound {
-			found := false
-			for _, status := range statuses {
-				if status["config"] == name {
-					found = true
-					break
-				}
-			}
-			if !found {
+			if !slices.ContainsFunc(statuses, func(st M) bool { return st["config"] == name }) {
 				statuses = append(statuses, M{"config": name, "status": "unknown", "task": "", "ok": true})
 			}
 		}
@@ -127,7 +117,10 @@ func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 	}
 	running, failed := 0, 0
 	task := ""
+	var checkedAt int64
 	for _, st := range statuses {
+		checked, _ := st["checked_at"].(int64)
+		checkedAt = max(checkedAt, checked)
 		n, _ := st["config"].(string)
 		owner := owners[n]
 		st["username"], st["device_id"] = owner.User, owner.Device
@@ -151,7 +144,7 @@ func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 			state = "unreachable"
 		}
 	}
-	return M{"ok": !v.enabled || configured && failed == 0 && message == "", "settings": v.public(), "enabled": v.enabled, "password_set": v.password != "" || v.keyFailed, "configured": configured, "status": state, "task": task, "config": selected, "configs": names, "bound_configs": bound, "remote_configs": remote, "config_statuses": statuses, "config_count": len(names), "running_count": running, "error": message, "catalog_error": message, "bindings": bindings}, nil
+	return M{"ok": !v.enabled || configured && failed == 0 && message == "", "settings": v.public(), "enabled": v.enabled, "password_set": v.password != "" || v.keyFailed, "configured": configured, "status": state, "task": task, "config": selected, "configs": names, "bound_configs": bound, "remote_configs": remote, "config_statuses": statuses, "config_count": len(names), "running_count": running, "checked_at": checkedAt, "error": message, "catalog_error": message, "bindings": bindings}, nil
 }
 
 // auditRows decodes metadata without exposing any raw serialized field.

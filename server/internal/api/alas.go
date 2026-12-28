@@ -392,7 +392,8 @@ func (s *Server) alasSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if r.Method == "GET" && r.URL.Query().Has("config") {
-		status := v.alasStatus(r.Context(), n)
+		s.invalidateAlasStatus(v, n)
+		status := s.cachedAlasStatus(r.Context(), v, n)
 		if status["status"] == "running" {
 			s.armRunningALASGuard(v, n)
 		}
@@ -404,6 +405,9 @@ func (s *Server) alasSettings(w http.ResponseWriter, r *http.Request) {
 	if e != nil {
 		fail(w, 503, "ALAS unavailable")
 		return
+	}
+	if r.Method == "PUT" || r.URL.Query().Get("refresh") == "1" {
+		s.clearAlasStatuses()
 	}
 	names, discoveryErr := v.activeClient().Discover(r.Context())
 	// Only the overview can choose a displayed instance when the default is absent.

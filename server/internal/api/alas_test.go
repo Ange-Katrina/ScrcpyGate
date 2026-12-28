@@ -163,6 +163,34 @@ func TestALASStatusCacheSharesRecentResult(t *testing.T) {
 	}
 }
 
+// TestALASRefreshBypassesStatusCache checks both manual entry points after a cached status.
+func TestALASRefreshBypassesStatusCache(t *testing.T) {
+	s, db := fixture(t)
+	sid, _ := adminSession(t, s)
+	var visits atomic.Int32
+	up := serveALAS(t, testALAS{names: []string{"Demo"}, visit: func() { visits.Add(1) }})
+	defer up.Close()
+	if err := db.Save(map[string]string{"alas_enabled": "true", "alas_base_url": up.URL, "alas_current_config": "Demo"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		path  string
+		calls int32
+	}{
+		{"/api/alas/status?config=Demo", 1},
+		{"/api/alas/status?config=Demo", 1},
+		{"/api/alas/status?config=Demo&refresh=1", 2},
+		{"/api/admin/alas?refresh=1", 4},
+		{"/api/admin/alas?config=Demo&refresh=1", 5},
+		{"/api/alas/status?config=Demo", 5},
+	} {
+		w := call(s, "GET", step.path, "", sid, "")
+		if w.Code != 200 || visits.Load() != step.calls {
+			t.Fatalf("%s returned %d, got %d sessions, want %d", step.path, w.Code, visits.Load(), step.calls)
+		}
+	}
+}
+
 // TestOverviewTimeout keeps unchecked entries distinct from confirmed failures.
 func TestOverviewTimeout(t *testing.T) {
 	s, db := fixture(t)

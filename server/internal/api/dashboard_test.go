@@ -124,7 +124,7 @@ func TestALASOverviewReusesPollingStatusAndRefreshesOnDemand(t *testing.T) {
 			checkedAt, _ = status["checked_at"].(float64)
 		}
 	}
-	if checkedAt <= 0 || len(statuses) != 2 {
+	if latest, _ := cached["checked_at"].(float64); checkedAt <= 0 || latest < checkedAt || len(statuses) != 2 {
 		t.Fatalf("cached status did not include its check time: %#v", cached["config_statuses"])
 	}
 	w = call(s, "GET", "/api/admin/overview/alas?runtime=1", "", sid, "")
