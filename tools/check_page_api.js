@@ -40,16 +40,54 @@ test('admin controls use direct HTTP routes without loading the player', async (
   }
 });
 
-// A single catalog response contains presets and the effective viewer policy.
-test('quality uses one request per read or save, including administrator sessions', async () => {
+// Run the same dispatcher and snapshot adapter as the workbench without opening a browser.
+function workbenchClient() {
   const window = {ScrcpyGateConfig:{endpoints}};
   const document = {addEventListener() {}};
-  const ctx = {window, document};
+  window.dispatchEvent = () => {};
+  const ctx = {window, document, CustomEvent:class {}};
   for (const name of ['api','session','v2-adapter']) {
     vm.runInNewContext(fs.readFileSync(require.resolve('../static/shared/'+name+'.js'),'utf8'),ctx);
   }
   window.ScrcpyGateSession.current = () => ({roleKey:'admin'});
-  const api = window.ScrcpyGateApi, calls = [];
+  return window.ScrcpyGateApi;
+}
+
+// A failed read must never multiply requests or bypass the permission-scoped snapshot.
+test('devices keep one snapshot per refresh, including network failures', async () => {
+  const api = workbenchClient(), calls = [];
+  let error;
+  api.request = async path => {
+    calls.push(path);
+    if (error) throw error;
+    return {user:{role:'admin'}, devices:[{id:'dev_a',name:'Phone',can_view:true}],
+      admin_devices:[{id:'a',public_id:'dev_a'}], admin_sessions:[], alas_assignments:[]};
+  };
+  const first = await api.configured('devices.list');
+  assert.equal(first.items[0].internalId, 'a');
+  for (error of [{code:'TIMEOUT'}, {code:'NETWORK_ERROR'}, {detail:{status:404}}, {detail:{status:405}}]) {
+    await assert.rejects(api.configured('devices.list'), reason => reason === error);
+  }
+  error = {detail:{status:429}};
+  const last = await api.configured('devices.list');
+  assert.equal(last.stale, true);
+  assert.equal(last.items[0].id, 'dev_a');
+  assert.deepEqual(calls, Array(6).fill('/api/workbench/snapshot'));
+});
+
+// Permissions and expiry are managed by the administrator.
+test('the workbench offers no unsupported permission or renewal action', () => {
+  const api = workbenchClient();
+  for (const name of ['permissions.request','devices.permission.request','account.renewal.request','users.renewal.request']) {
+    assert.equal(api.isConfigured(name), false, name);
+  }
+  const html = fs.readFileSync(require.resolve('../static/pages/mirror.html'), 'utf8');
+  assert.doesNotMatch(html, /noperm-apply|expired-renew/);
+});
+
+// A single catalog response contains presets and the effective viewer policy.
+test('quality uses one request per read or save, including administrator sessions', async () => {
+  const api = workbenchClient(), calls = [];
   api.request = async (path, opts) => {
     calls.push([path,opts.method]);
     return {defaults:{profile:'balanced'}, effective:{profile:'balanced'}, max_session_minutes:90,

@@ -441,15 +441,6 @@ document.addEventListener('DOMContentLoaded',function(){
         return tr(window.ScrcpyGateApi ? window.ScrcpyGateApi.errorMessage(error) : '数据服务不可用');
       };
       function listPayload(payload){ return window.ScrcpyGateApi.list(payload); }
-      function firstConfigured(names){
-        for(var i=0;i<names.length;i++){ if(window.ScrcpyGateApi && window.ScrcpyGateApi.isConfigured(names[i])) return names[i]; }
-        return '';
-      }
-      function configuredCall(names, options){
-        var endpoint=Array.isArray(names)?firstConfigured(names):names;
-        if(!endpoint){ return Promise.reject(new Error('接口尚未配置：'+(Array.isArray(names)?names[0]:names))); }
-        return window.ScrcpyGateApi.configured(endpoint,options||{});
-      }
       function escHtml(value){ return String(value == null ? '' : value).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
       var mirrorDeviceTools=window.ScrcpyGateMirrorDevices&&window.ScrcpyGateMirrorDevices.create
         ? window.ScrcpyGateMirrorDevices.create({
@@ -1402,10 +1393,6 @@ document.addEventListener('DOMContentLoaded',function(){
           });
         });
       });
-      document.getElementById('noperm-apply').addEventListener('click',function(){
-        if(!selectedDevice){ showToast('请先选择设备'); return; }
-        configuredCall(['permissions.request','devices.permission.request'],{method:'POST',body:{deviceId:selectedDevice.id,permission:'watch'}}).then(function(){ showToast('权限申请已提交'); }).catch(function(error){ showToast(apiErrorText(error)); });
-      });
       document.getElementById('fail-retry').addEventListener('click',startWatchFlow);
       document.getElementById('fail-log').addEventListener('click',function(){
         var params=[];
@@ -1475,7 +1462,6 @@ document.addEventListener('DOMContentLoaded',function(){
         }
       });
       document.addEventListener('scrcpygate:account-expired',function(){
-        // 到期账户仍处于登录态（可以浏览与续期），这里只说清投屏已停用。
         showToast(tr('账户已到期：投屏与 ALAS 已停用，请联系管理员续期'));
       });
       document.addEventListener('scrcpygate:auth-invalid',function(){
@@ -1551,9 +1537,6 @@ document.addEventListener('DOMContentLoaded',function(){
       document.getElementById('control-loss-dismiss').addEventListener('click',clearControlNotice);
       document.addEventListener('scrcpygate:viewer-stopped',clearControlNotice);
       document.addEventListener('scrcpygate:session-stopped',clearControlNotice);
-      document.getElementById('expired-renew').addEventListener('click',function(){
-        configuredCall(['account.renewal.request','users.renewal.request'],{method:'POST',body:{deviceId:selectedDevice && selectedDevice.id,sessionId:currentSession && currentSession.id}}).then(function(){ showToast('续期申请已提交'); }).catch(function(error){ showToast(apiErrorText(error)); });
-      });
       function takeoverSetStatus(message,isError){
         if(!takeoverStatus) return;
         takeoverStatus.textContent=message ? tr(message) : '';
