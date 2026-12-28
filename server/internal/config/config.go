@@ -16,19 +16,23 @@ import (
 )
 
 type Config struct {
-	file  map[string]string
-	saved atomic.Pointer[map[string]any]
+	file    map[string]string
+	sources map[string]string
+	saved   atomic.Pointer[map[string]any]
 }
 
 // Load flattens the six supported groups without allowing credentials in runtime YAML.
 func Load() (*Config, error) {
-	c := &Config{file: map[string]string{}}
+	c := &Config{file: map[string]string{}, sources: map[string]string{}}
 	if c.Bool("SCRCPYGATE_COMPOSE_DEFAULTS", false) {
 		c.file["VIDEO_QUEUE_SOFT_LIMIT"] = "0"
+		c.sources["VIDEO_QUEUE_SOFT_LIMIT"] = "compose"
 		c.file["MAX_VIDEO_CONNECTIONS_PER_USER"] = "4"
+		c.sources["MAX_VIDEO_CONNECTIONS_PER_USER"] = "compose"
 		if public := c.String("PUBLIC_BASE_URL", ""); public != "" {
 			if u, err := url.Parse(public); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && rtcAddress(u.Hostname(), true) {
 				c.file["SG_RTC_PUBLIC_HOST"] = u.Hostname()
+				c.sources["SG_RTC_PUBLIC_HOST"] = "compose"
 			}
 			c.file["TRUST_PROXY"] = "true"
 			if route, err := os.ReadFile("/proc/net/route"); err == nil {
@@ -68,6 +72,7 @@ func Load() (*Config, error) {
 				return nil, fmt.Errorf("invalid setting %q", k)
 			}
 			c.file[k] = v
+			c.sources[k] = "yaml"
 		}
 	}
 	return c, nil
@@ -137,7 +142,7 @@ func (c *Config) Encoder(raw string) *Config {
 			values[key] = v
 		}
 	}
-	copy := &Config{file: c.file}
+	copy := &Config{file: c.file, sources: c.sources}
 	copy.saved.Store(&values)
 	return copy
 }

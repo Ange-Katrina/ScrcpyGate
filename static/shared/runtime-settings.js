@@ -66,6 +66,8 @@
         if (!row.hidden) match = true;
       });
       section.hidden = query ? !match : section.dataset.group !== selected;
+      var advanced = section.querySelector('.runtime-advanced');
+      if (advanced && query) advanced.open = true;
       if (!section.hidden) visible = true;
     });
     nav.querySelectorAll('button').forEach(function (button) {
@@ -86,6 +88,8 @@
     filter();
   }
   function reveal(input) {
+    var advanced = input.closest('.runtime-advanced');
+    if (advanced) advanced.open = true;
     selectGroup(input.closest('.runtime-section').dataset.group);
     input.focus();
   }
@@ -139,7 +143,7 @@
       (f.rule || [true, false]).forEach(function (v) { input.add(new Option(display(v), String(v))); });
     }
     function describeSource() {
-      var sources = {yaml:'YAML', compose:'Compose', env:'ENV', default:text('默认', 'Default'), global:text('全局', 'Global')};
+      var sources = {yaml:text('旧版 YAML', 'Legacy YAML'), compose:'Compose', env:'ENV', default:text('默认', 'Default'), global:text('全局', 'Global')};
       var fallback = f.default === '' ? text('空', 'Empty') : display(f.default);
       source.textContent = (custom ? text('已覆盖 · ', 'Override · ') : '') + sources[f.source] + ' ' + fallback +
         (numeric ? '  (' + f.rule.join('–') + ')' : '');
@@ -267,7 +271,14 @@
       });
       if (video) addGroup(name, fields.length, section);
       section.append(title, hint);
-      fields.forEach(function (f) { addField(section, f); });
+      var advanced = fields.some(function (f) { return f.advanced; }) ? el('details', 'runtime-advanced') : null;
+      if (advanced) {
+        var summary = el('summary');
+        translations.push(function () { summary.textContent = text('高级设置', 'Advanced settings'); });
+        advanced.appendChild(summary);
+      }
+      fields.forEach(function (f) { addField(f.advanced ? advanced : section, f); });
+      if (advanced) section.appendChild(advanced);
       root.appendChild(section);
     });
     if (video) {

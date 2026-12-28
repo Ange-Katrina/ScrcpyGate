@@ -437,11 +437,11 @@
             <section class="panel" id="session-panel" aria-labelledby="session-title">
               <div class="panel-header">
                 <h2 class="panel-title" id="session-title">自动停止策略</h2>
-                <span class="panel-subtitle">单画面与宫格共用，最先到期的策略优先执行</span>
+                <span class="panel-subtitle">自动释放空闲控制权、停止无人观看的编码，并在到期前提醒</span>
               </div>
               <div class="param-list">
-                <div class="param-group">
-                  <div class="param-group-title"><i data-lucide="focus"></i>焦点管理</div>
+                <details class="param-group policy-advanced" id="focus-policy-details">
+                  <summary class="param-group-title"><i data-lucide="focus"></i>焦点管理</summary>
                   <div class="param-row" id="row-viewer_focus_enabled">
                     <div class="param-copy">
                       <label class="param-label" for="viewer_focus_enabled">按工作台焦点计时</label>
@@ -478,7 +478,7 @@
                       <div class="param-field-error"><span>1 – 300 秒</span></div>
                     </div>
                   </div>
-                </div>
+                </details>
                 <div class="param-group">
                   <div class="param-group-title"><i data-lucide="hourglass"></i>无操作管理</div>
                   <div class="param-row" id="row-control_idle_minutes">
@@ -491,6 +491,8 @@
                       <div class="param-field-error"><span>请输入 0 至 1440 之间的整数</span></div>
                     </div>
                   </div>
+                  <details class="policy-extra" id="idle-policy-details">
+                    <summary class="param-group-title">无操作管理</summary>
                   <div class="param-row" id="row-viewer_idle_minutes">
                     <div class="param-copy">
                       <label class="param-label" for="viewer_idle_minutes">无操作停止观看</label>
@@ -511,6 +513,7 @@
                       <div class="param-field-error"><span>请输入 0 至 1440 之间的整数</span></div>
                     </div>
                   </div>
+                  </details>
                 </div>
                 <div class="param-group">
                   <div class="param-group-title"><i data-lucide="panel-top-close"></i>页面离开与提醒</div>
@@ -529,6 +532,8 @@
                       <div class="param-field-error" id="err-viewer-hidden-stop"><i data-lucide="circle-alert"></i><span>时长需为 5 至 10 分钟的整数</span></div>
                     </div>
                   </div>
+                  <details class="policy-extra" id="blur-policy-details">
+                    <summary class="param-group-title">页面离开与提醒</summary>
                   <div class="param-row" id="row-viewer-blur-stop">
                     <div class="param-copy">
                       <div class="param-label"><i data-lucide="focus"></i>窗口失去焦点后停止观看</div>
@@ -544,6 +549,7 @@
                       <div class="param-field-error" id="err-viewer-blur-stop"><i data-lucide="circle-alert"></i><span>时长需为 5 至 10 分钟的整数</span></div>
                     </div>
                   </div>
+                  </details>
                   <div class="param-row" id="row-viewer_warning_seconds">
                     <div class="param-copy">
                       <label class="param-label" for="viewer_warning_seconds">提前提醒</label>
@@ -555,8 +561,8 @@
                     </div>
                   </div>
                 </div>
-                <div class="param-group">
-                  <div class="param-group-title"><i data-lucide="timer"></i>视频流资源管理</div>
+                <details class="param-group policy-advanced" id="session-policy-details">
+                  <summary class="param-group-title"><i data-lucide="timer"></i>视频流资源管理</summary>
                   <div class="param-row" id="row-session-limit">
                     <div class="param-copy">
                       <label class="param-label" for="inp-session-limit"><i data-lucide="timer-reset"></i>连续投屏时间上限</label>
@@ -580,7 +586,7 @@
                       <input id="viewer_control_renew_enabled" type="checkbox" class="sg-switch-input">
                     </div>
                   </div>
-                </div>
+                </details>
               </div>
             </section>
           </section>

@@ -37,7 +37,7 @@ PUBLIC_BASE_URL=https://gate.example.com
 - **设备管理** 只需 ADB 地址。修改网络设置后可以再次检查连接。
 - **ALAS 管理** 负责可选接入、WebUI 密码、工作台入口和用户关联。独立版默认关闭。整套版首次配置见 [部署指南](guide.zh.md#整套版的首次启动)。
 - **安全机制** 管理登录保护、会话、IP 封禁和可选访问明细。默认保留登录、权限、设备、控制权及管理操作审计。访问明细采集默认关闭，需要时可开启并按条件查询。
-- **画质与传输** 管理全局或单台设备的编码、连接与运行设置。设备覆盖优先于全局设置，其次是环境变量、兼容 YAML 和内置默认值。选择「继承」恢复上一级的值。
+- **画质与传输** 管理全局或单台设备的编码、连接与运行设置。设备覆盖优先于全局设置，其次是环境变量、兼容 YAML 和内置默认值。设置项会显示来源及是否覆盖上一级，选择「继承」即可清除覆盖。
 - **[通知推送](notifications.zh.md)** 支持 OnePush 的 18 个渠道。按所选渠道填写参数，用指定收件人测试。
 
 ## 自动码率反馈
@@ -46,7 +46,7 @@ PUBLIC_BASE_URL=https://gate.example.com
 
 ## 旧版运行 YAML 和密钥
 
-部署参数放在 `.env`，后台运行设置保存在 SQLite。升级旧站点时，可只读挂载原运行参数 YAML，并用 `SCRCPYGATE_CONFIG_FILE` 指向容器内路径作为兼容读取来源。文件上限为 64 KiB，支持 `encoder`、`adb`、`transport`、`logs`、`sessions` 和 `login`，键名见 [运行参数表](../../server/internal/config/runtime.json)。新部署无需 YAML。请将密钥和部署端口保留在运行参数之外。
+部署参数和自动化运行参数通过 `.env` 中的环境变量配置，交互式运行设置建议在后台调整并保存在 SQLite。升级旧站点时仍可只读挂载原运行参数 YAML，并用 `SCRCPYGATE_CONFIG_FILE` 指向容器内路径作为兼容读取来源。文件上限为 64 KiB，支持 `encoder`、`adb`、`transport`、`logs`、`sessions` 和 `login`，键名见 [运行参数表](../../server/internal/config/runtime.json)。运行 YAML 将逐步废弃，新部署无需 YAML。请将密钥和部署端口保留在运行参数之外。
 
 先在登录页为 `admin` 设置密码，再对外开放。自动化部署可显式指定 `INITIAL_ADMIN_PASSWORD_FILE` 读取预置密码，仅对空库生效。网关不会生成密码或写入明文密码文件。
 
@@ -67,7 +67,7 @@ ALAS 和 OnePush 的加密密钥默认保存在数据卷内的 `.alas-token-encr
 
 点击、拖动、滚动和键盘输入会重置观看空闲时间。心跳和自动重连不会延时。默认提前 60 秒提醒，提醒包含在等待时间内。启用焦点模式时，失焦按宽限期和超时值处理，取代单独的隐藏、失焦和空闲计时。冻结的页面可能延迟显示提醒。
 
-正常离开和网络异常共用传输设置中的断线宽限（`MIRROR_VIEWER_DISCONNECT_GRACE`）。旧版的两项独立等待值已移除。若挂载旧版运行参数 YAML，升级前请删除 adb 组中的 `ADB_ROTATION_RESTART_FALLBACK`、`ADB_ROTATION_POLL_INTERVAL` 和 logs 组中的 `VIEWER_WATCH_RETENTION_DAYS`。数据库中的这些旧设置会自动清除。
+正常离开和网络异常共用传输设置中的断线宽限（`MIRROR_VIEWER_DISCONNECT_GRACE`）。
 
 ## ALAS 实例守护
 

@@ -17,16 +17,17 @@ import (
 var editor []byte
 
 type Field struct {
-	Name    string `json:"name"`
-	Group   string `json:"group"`
-	Area    string `json:"area"`
-	Kind    string `json:"kind"`
-	ZH      string `json:"zh"`
-	EN      string `json:"en"`
-	Default any    `json:"default"`
-	Rule    any    `json:"rule"`
-	Source  string `json:"source"`
-	Global  *bool  `json:"global_enabled,omitempty"`
+	Name     string `json:"name"`
+	Group    string `json:"group"`
+	Area     string `json:"area"`
+	Kind     string `json:"kind"`
+	ZH       string `json:"zh"`
+	EN       string `json:"en"`
+	Default  any    `json:"default"`
+	Rule     any    `json:"rule"`
+	Source   string `json:"source"`
+	Advanced bool   `json:"advanced,omitempty"`
+	Global   *bool  `json:"global_enabled,omitempty"`
 }
 
 var schema []Field
@@ -113,7 +114,10 @@ func (c *Config) Fields(area string, device bool) []Field {
 		}
 		f.Source = "default"
 		if _, ok := c.file[f.Name]; ok {
-			f.Source = "yaml"
+			f.Source = c.sources[f.Name]
+			if f.Source == "" {
+				f.Source = "yaml"
+			}
 		}
 		if environment(f.Name) != "" {
 			f.Source = "env"

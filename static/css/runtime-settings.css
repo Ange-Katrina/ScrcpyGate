@@ -17,6 +17,9 @@
 .runtime-row.is-changed .q-input { border-color:var(--admin-brand); }
 .runtime-row .q-btn:disabled { visibility:hidden; }
 .runtime-row .q-btn { padding-inline:10px; font-size:12px; justify-content:center; }
+.runtime-advanced { margin-top:14px; padding:12px 14px; border:1px solid var(--admin-line); border-radius:10px; background:var(--admin-field); }
+.runtime-advanced > summary { color:var(--admin-muted); font-size:13px; font-weight:600; cursor:pointer; }
+.runtime-advanced[open] > summary { margin-bottom:14px; }
 .runtime-row {
   display:grid; grid-template-columns:minmax(0,1fr) clamp(128px,32%,300px) auto;
   align-items:center; gap:12px; padding:14px 0; border-top:1px solid var(--admin-border); font-size:14px;

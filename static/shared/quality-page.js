@@ -667,6 +667,10 @@
 
       function syncFocusRows() {
         var enabled = !!current.viewer_focus_enabled;
+        $('focus-policy-details').open = !enabled;
+        ['idle-policy-details', 'blur-policy-details', 'session-policy-details'].forEach(function (id) {
+          $(id).open = !enabled;
+        });
         focusFields.slice(1).forEach(function (key) {
           $('row-'+key).hidden = !enabled;
         });

@@ -29,6 +29,7 @@ func TestPrecedence(t *testing.T) {
 
 // TestDeploymentEnvironment checks direct Compose values and the browser source label.
 func TestDeploymentEnvironment(t *testing.T) {
+	t.Setenv("SCRCPYGATE_COMPOSE_DEFAULTS", "true")
 	t.Setenv("SG_RTC_TARGET", "")
 	t.Setenv("SG_RTC_ENABLED", "false")
 	t.Setenv("SG_AUTO_UPLINK_MBPS", "3.5")
@@ -43,6 +44,9 @@ func TestDeploymentEnvironment(t *testing.T) {
 	}
 	for _, f := range c.Fields("quality", false) {
 		if f.Name == "SG_RTC_PUBLIC_PORT" && (f.Default != float64(16500) || f.Source != "env") {
+			t.Fatal(f)
+		}
+		if f.Name == "VIDEO_QUEUE_SOFT_LIMIT" && (f.Default != float64(0) || f.Source != "compose") {
 			t.Fatal(f)
 		}
 	}
@@ -88,5 +92,46 @@ func TestComposePublicHost(t *testing.T) {
 	cfg, err := Load()
 	if err != nil || cfg.String("SG_RTC_PUBLIC_HOST", "") != "media.example.org" {
 		t.Fatal("explicit media host ignored")
+	}
+}
+
+// TestComposeSources keeps derived Compose values distinct from legacy YAML.
+func TestComposeSources(t *testing.T) {
+	t.Setenv("SCRCPYGATE_COMPOSE_DEFAULTS", "true")
+	t.Setenv("SCRCPYGATE_CONFIG_FILE", "")
+	t.Setenv("SG_RTC_PUBLIC_HOST", "")
+	t.Setenv("PUBLIC_BASE_URL", "https://gate.example.org")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]Field{}
+	for _, field := range cfg.Fields("quality", false) {
+		got[field.Name] = field
+	}
+	for name, want := range map[string]any{
+		"VIDEO_QUEUE_SOFT_LIMIT":         float64(0),
+		"MAX_VIDEO_CONNECTIONS_PER_USER": float64(4),
+		"SG_RTC_PUBLIC_HOST":             "gate.example.org",
+	} {
+		if got[name].Default != want || got[name].Source != "compose" {
+			t.Fatalf("%s: got %+v, want %v from compose", name, got[name], want)
+		}
+	}
+}
+
+// TestLegacyYamlQueueSettings preserves values while runtime YAML is phased out.
+func TestLegacyYamlQueueSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("transport:\n  VIDEO_QUEUE_SOFT_LIMIT: 5\n  MAX_VIDEO_CONNECTIONS_PER_USER: 7\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SCRCPYGATE_COMPOSE_DEFAULTS", "")
+	t.Setenv("SCRCPYGATE_CONFIG_FILE", path)
+	t.Setenv("VIDEO_QUEUE_SOFT_LIMIT", "")
+	t.Setenv("MAX_VIDEO_CONNECTIONS_PER_USER", "")
+	cfg, err := Load()
+	if err != nil || cfg.Int("VIDEO_QUEUE_SOFT_LIMIT", 0) != 5 || cfg.Int("MAX_VIDEO_CONNECTIONS_PER_USER", 0) != 7 {
+		t.Fatal(err, cfg)
 	}
 }

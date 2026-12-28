@@ -37,7 +37,7 @@ On upgrade, GeoIP region restrictions are removed. If `geo_mode=enforce` was ena
 - **Devices** accepts an ADB address. Check the connection again after network changes.
 - **ALAS management** controls the optional service, WebUI password, workbench entry and user bindings. Standalone installations start with ALAS disabled. See [full project setup](guide.md#first-boot-of-the-full-project) for automatic initialization.
 - **Security** manages sign-in, sessions, IP bans and optional access details. Audit events cover authentication, permissions, devices, control ownership and admin actions. Access detail collection defaults to off and can be enabled for direct record lookup.
-- **Quality & transfer** manages device and global settings. Device overrides take precedence over global settings, then environment variables, legacy YAML and built-in defaults. Choose **Inherit** to clear an override.
+- **Quality & transfer** manages device and global settings. Device overrides take precedence over global settings, then environment variables, legacy YAML and built-in defaults. Choose **Inherit** to clear an override. The editor shows where each value comes from and whether it overrides its parent.
 - **[Notifications](notifications.md)** offers all 18 OnePush providers. Use the channel-specific fields and test with a designated recipient.
 
 ## Automatic bitrate feedback
@@ -46,7 +46,7 @@ The Auto preset shares one encoder per device. `SG_AUTO_UPLINK_MBPS` defaults to
 
 ## Legacy runtime YAML and secrets
 
-Gateway deployment values belong in `.env`. Browser-managed runtime settings are stored in SQLite. Existing runtime YAML can be mounted read-only and imported as a compatibility source by setting `SCRCPYGATE_CONFIG_FILE` to its container path. The limit is 64 KiB. Supported groups are `encoder`, `adb`, `transport`, `logs`, `sessions` and `login`. See the [runtime catalog](../../server/internal/config/runtime.json) for keys. New deployments do not need YAML. Keep secrets and deployment ports outside runtime settings.
+Set deployment and automated runtime values with environment variables in `.env`. Use the admin editor for interactive runtime tuning, which is stored in SQLite. Existing runtime YAML remains readable for compatibility by mounting it read-only and setting `SCRCPYGATE_CONFIG_FILE` to its container path. The limit is 64 KiB. Supported groups are `encoder`, `adb`, `transport`, `logs`, `sessions` and `login`. See the [runtime catalog](../../server/internal/config/runtime.json) for keys. Runtime YAML is being phased out and is not recommended for new deployments. Keep secrets and deployment ports outside runtime settings.
 
 Set the `admin` password on the login page before publishing the gateway. For unattended deployments, an explicitly supplied `INITIAL_ADMIN_PASSWORD_FILE` still works on an empty database. The gateway never writes a plaintext password file.
 
@@ -61,8 +61,6 @@ New installations release control after 5 minutes without a successful device co
 The 60-second warning is included in the timeout. Clicks, drags, scrolling and keyboard input count as activity. Heartbeats, pointer movement without dragging, automatic reconnects and incoming frames do not. Keep watching resets inactivity only. Restart stopped views manually. The server checks deadlines using the latest browser reports. Frozen tabs may miss warnings.
 
 When all viewers have left or disconnected and no reservations remain, the encoder stops after the transport grace period (`MIRROR_VIEWER_DISCONNECT_GRACE`, 5 seconds by default). Focus mode is enabled by default and uses a 30-second grace period and a 300-second timeout in place of the separate visibility, blur and inactivity timers. With focus mode off, a session limit can be set per viewer. It is disabled by default.
-
-If you mount an older runtime YAML file, remove `ADB_ROTATION_RESTART_FALLBACK` and `ADB_ROTATION_POLL_INTERVAL` from adb and `VIEWER_WATCH_RETENTION_DAYS` from logs before upgrading. The database migration removes these obsolete options automatically.
 
 ## ALAS instance guard
 
