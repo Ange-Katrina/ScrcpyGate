@@ -198,7 +198,8 @@ window.ScrcpyGateAlasApi = function createAlasApi({
     var query = (opts && opts.query) || {};
     var serverQuery = {};
     if (query.device_id) serverQuery.device_id = query.device_id;
-    return apiGet('/api/alas/configs', serverQuery).then(function (payload) {
+    // Never share an in-flight catalog with a previous role on the same device.
+    return apiRequest('/api/alas/configs', {query:serverQuery, coalesce:false}).then(function (payload) {
       var configs = (payload.configs || []).map(function (c) {
         return {
           id: c.config_name,
@@ -234,6 +235,8 @@ window.ScrcpyGateAlasApi = function createAlasApi({
         state: status,
         status: status,
         label: labels[status] || status,
+        checked_at: payload.checked_at,
+        task: payload.task,
         detail: payload.error || '',
         message: payload.error || '',
         stopReason: null,

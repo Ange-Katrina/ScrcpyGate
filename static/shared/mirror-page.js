@@ -421,6 +421,9 @@ document.addEventListener('DOMContentLoaded',function(){
       var deviceListStale=false;
       var deviceRenderSignature=null;
       var viewMode='single';
+      var alasInline=document.getElementById('alas-inline');
+      var inlineName=document.getElementById('alas-inline-title');
+      var inlineTarget=null;
       var VIEW_MODE_KEY='scrcpygate-view-mode';
       function savedViewMode(){ try{ return localStorage.getItem(VIEW_MODE_KEY)==='grid'?'grid':'single'; }catch(e){ return 'single'; } }
       function persistViewMode(mode){ try{ localStorage.setItem(VIEW_MODE_KEY,mode); }catch(e){} }
@@ -572,34 +575,37 @@ document.addEventListener('DOMContentLoaded',function(){
         if(!admin&&viewMode==='grid') setViewMode('single');
       }
       function setViewMode(mode){
-        var next=mode==='grid'?'grid':'single';
+        var next=mode==='grid'||mode==='alas'?mode:'single';
         if(next===viewMode||(next==='grid'&&!mirrorIsAdmin())) return Promise.resolve();
         closeGridSettings();
-        var app=document.querySelector('.app');
+        closeFixedPops();
         var gridEl=document.getElementById('mirror-grid');
         var stopped=Promise.resolve();
-        if(next==='grid'){
+        if(viewMode==='grid'&&gridView) stopped=gridView.setActive(false);
+        if(viewMode==='single'){
           recentlyWatchedDevices=Object.create(null);
-          var pending=watchState==='playing'||watchState==='connecting'||watchState==='waiting'||watchState==='websocket'||watchState==='hello'||watchState==='keyframe'||watchState==='resuming';
-          if(pending) cancelCurrentWatch();
-          viewMode='grid';
-          if(app) app.classList.add('is-grid');
-          if(gridEl) gridEl.hidden=false;
+          if(streamLive()) stopped=cancelCurrentWatch();
+          else if(fullscreenActive) exitFullscreen();
+        }
+        var wasAlas=viewMode==='alas';
+        viewMode=next;
+        app.classList.toggle('is-grid',next==='grid');
+        app.classList.toggle('is-alas',next==='alas');
+        gridEl.hidden=next!=='grid';
+        alasInline.hidden=next!=='alas';
+        if(wasAlas) clearInline();
+        if(wasAlas||next==='alas') renderDeviceList();
+        if(next==='grid'){
           var grid=ensureGridView();
           if(grid){ grid.setActive(true); grid.render(deviceItems); }
           instances.refresh();
-        }else{
-          viewMode='single';
-          if(app) app.classList.remove('is-grid');
-          if(gridEl) gridEl.hidden=true;
-          if(gridView) stopped=gridView.setActive(false);
         }
         document.querySelectorAll('#view-switch [data-view]').forEach(function(btn){
           var on=btn.getAttribute('data-view')===viewMode;
           btn.classList.toggle('active',on);
           btn.setAttribute('aria-pressed',on?'true':'false');
         });
-        persistViewMode(viewMode);
+        if(viewMode!=='alas') persistViewMode(viewMode);
         updateFullscreenDockToggle();
         renderControl();
         scheduleAdaptiveFrameRefresh();
@@ -639,7 +645,10 @@ document.addEventListener('DOMContentLoaded',function(){
       // 只有主动选择设备才退出宫格，设备列表后台刷新仍走 selectDevice。
       function chooseSidebarDevice(id){
         if(viewMode==='grid') openDeviceFromGrid(id);
-        else selectDevice(id);
+        else {
+          if(viewMode==='alas') setViewMode('single');
+          selectDevice(id);
+        }
         if(document.body.classList.contains('sg-mobile-nav')) toggle.click();
       }
       function openDeviceFromGrid(deviceId){
@@ -678,7 +687,7 @@ document.addEventListener('DOMContentLoaded',function(){
           lucide.createIcons(); return;
         }
         if(mirrorDeviceTools){
-          mirrorDeviceTools.render(deviceItems,selectedDevice&&selectedDevice.id);
+          mirrorDeviceTools.render(deviceItems,viewMode!=='alas'&&selectedDevice&&selectedDevice.id);
           syncAdminOnly();
           return;
         }
@@ -1475,6 +1484,8 @@ document.addEventListener('DOMContentLoaded',function(){
         }
       });
       document.addEventListener('scrcpygate:account-expired',function(){
+        syncWorkbenchAlasVisibility(false,false);
+        if(gridView) gridView.setActive(false);
         showToast(tr('账户已到期：投屏与 ALAS 已停用，请联系管理员续期'));
       });
       document.addEventListener('scrcpygate:auth-invalid',function(){
@@ -2187,7 +2198,7 @@ document.addEventListener('DOMContentLoaded',function(){
       var adaptiveFrameRaf=0;
       var adaptiveFrameTimer=0;
       function adaptiveFrameWanted(){
-        return !!(workspace&&mirrorPanel&&viewMode!=='grid');
+        return !!(workspace&&mirrorPanel&&viewMode==='single');
       }
       function runAdaptiveFrameRefresh(){
         if(!adaptiveFrameWanted()) return;
@@ -2336,7 +2347,7 @@ document.addEventListener('DOMContentLoaded',function(){
 
       function updateFullscreenDockToggle(){
         if(!fullscreenDockToggle) return;
-        var visible=viewMode!=='grid';
+        var visible=viewMode==='single';
         fullscreenDockToggle.setAttribute('aria-hidden',String(!visible));
         fullscreenDockToggle.tabIndex=visible?0:-1;
         fullscreenDockToggle.setAttribute('aria-expanded',String(!dockHidden));
@@ -3538,10 +3549,47 @@ document.addEventListener('DOMContentLoaded',function(){
       var AP_CACHE_TTL=120000;
       var workbenchAlasVisible=true;
       var workbenchAlasEnabled=false;
-      var instances=window.ScrcpyGateMirrorInstances.create({tr:tr});
-      function syncInstances(){
-        instances.sync(workbenchAlasEnabled&&workbenchAlasVisible&&mirrorIsAdmin(),apPageHidden);
+      var instances=window.ScrcpyGateMirrorInstances.create({tr:tr,open:openInstance,removed:closeInstance});
+      function clearInline(){
+        inlineTarget=null;
+        inlineName.textContent='';
+        instances.select('');
+        window.ScrcpyGateAlas.closeInline();
       }
+      function closeInstance(){
+        if(viewMode==='alas') setViewMode('single');
+      }
+      function openInstance(name,device){
+        if(!workbenchAlasEnabled||!workbenchAlasVisible||!instances.allowed(name,device)) return;
+        if(mirrorIsAdmin()?device!=='':!device||device!==apDevice()) return;
+        if(document.body.classList.contains('sg-mobile-nav')) toggle.click();
+        alasFloatClose();
+        apClose();
+        setViewMode('alas');
+        // This selection is independent of the device's start/stop configuration.
+        if(inlineTarget&&inlineTarget.name===name&&inlineTarget.device===device&&document.querySelector('#alas-inline-native fieldset')) return;
+        inlineTarget={name:name,device:device};
+        inlineName.textContent='ALAS · '+name;
+        instances.select(name);
+        window.ScrcpyGateAlas.openInline(name,device);
+      }
+      function syncInstances(){
+        var scope=workbenchAlasEnabled&&workbenchAlasVisible?(mirrorIsAdmin()?'':apDevice()||null):null;
+        instances.sync(scope,apPageHidden);
+      }
+      window.addEventListener('scrcpygate:workbench-role',function(event){
+        // The snapshot can revoke an admin role before /api/me is reloaded.
+        apCache=Object.create(null);
+        closeInstance();
+        syncViewSwitch();
+        apOnDeviceChange();
+        if(window.ScrcpyGateSession.current()?.roleKey!==event.detail.role){
+          window.ScrcpyGateSession.start({force:true}).then(function(){
+            syncViewSwitch();
+            apOnDeviceChange();
+          }).catch(function(){ syncWorkbenchAlasVisibility(false,false); });
+        }
+      });
       function syncWorkbenchAlasVisibility(visible, enabled){
         workbenchAlasVisible=visible!==false;
         if(enabled!==undefined) workbenchAlasEnabled=enabled!==false;
@@ -3565,6 +3613,8 @@ document.addEventListener('DOMContentLoaded',function(){
         if(!showAlas){
           apClose();
           alasFloatClose();
+          apCache=Object.create(null);
+          apOnDeviceChange();
         }
         normalizeDockSeparators();
         scheduleDockDensity();
@@ -4104,6 +4154,7 @@ document.addEventListener('DOMContentLoaded',function(){
         if(!force&&cached&&!cached.promise&&Date.now()-cached.at<AP_CACHE_TTL){
           // Cache configuration discovery, never a runtime status snapshot.
           apConfig=cached.config;
+          instances.assigned(deviceId,cached.names||[],cached.status);
           apRenderConfig();
           apRenderState();
           return apLoadStatus();
@@ -4132,15 +4183,18 @@ document.addEventListener('DOMContentLoaded',function(){
             can_run:c.can_run!==false,
             admin_fallback:c.admin_fallback===true,
           }:null;
-          apCache[deviceId]={ at:Date.now(), config:apConfig };
+          var names=configs.map(function(item){return item.config_name;}).filter(Boolean);
+          apCache[deviceId]={ at:Date.now(), config:apConfig, names:names };
+          instances.assigned(deviceId,names);
           apRenderConfig();
           apRenderState();
           return apLoadStatus({force:true});
         }).catch(function(error){
           if(seq===apSyncSeq&&deviceId===apDevice()){
+            instances.assigned(deviceId,[]);
             var previousConfig=apConfig;
             var previousState=alasStateKey(apLastKnownState);
-            var transient=!!previousConfig && (Date.now()<apTransientUntil || ['running','starting','stopping','restarting','updating','update'].indexOf(previousState)>=0);
+            var transient=!!previousConfig && error?.detail?.status!==403 && (Date.now()<apTransientUntil || ['running','starting','stopping','restarting','updating','update'].indexOf(previousState)>=0);
             if(transient){
               apTransientUntil=Date.now()+30000;
               apConfig=previousConfig;
@@ -4187,6 +4241,11 @@ document.addEventListener('DOMContentLoaded',function(){
           if(!current()) return null;
           var d=payload&&(payload.data&&typeof payload.data==='object'?payload.data:payload)||{};
           var state=String(d.state||d.status||'unknown').toLowerCase();
+          var cache=apCache[deviceId];
+          if(cache&&cache.names){
+            cache.status={config:cfg.name,status:state,checked_at:d.checked_at,task:d.task,ok:d.ok};
+            instances.assigned(deviceId,cache.names,cache.status);
+          }
           if(alasStateIsTransient(state)) apTransientUntil=Date.now()+30000;
           else if(state==='running') apTransientUntil=0;
           if(state!=='unknown'&&!alasStateIsTransient(state)&&state!=='unreachable'&&state!=='disconnected') apLastKnownState=state;
@@ -4271,6 +4330,7 @@ document.addEventListener('DOMContentLoaded',function(){
         });
       }
       function apOnDeviceChange(){
+        syncInstances();
         if(alasFloatWindow && alasFloatWindow.open) alasFloatClose();
         ++apSyncSeq;
         ++apStatusSeq;
@@ -4472,7 +4532,7 @@ document.addEventListener('DOMContentLoaded',function(){
       window.addEventListener('focus',function(){
         if(!alasFloatWindow || !alasFloatWindow.open) apRefreshStatus();
       });
-      window.addEventListener('pagehide',function(){ apPageHidden=true; apStopPolling(); syncInstances(); });
+      window.addEventListener('pagehide',function(){ apPageHidden=true; apStopPolling(); closeInstance(); syncInstances(); });
       window.addEventListener('pageshow',function(){ apPageHidden=false; apRefreshStatus(); syncInstances(); });
       document.addEventListener('visibilitychange',function(){
         syncInstances();

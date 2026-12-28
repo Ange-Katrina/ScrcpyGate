@@ -816,6 +816,7 @@
   function applyDeviceSnapshot(payload) {
       var user = payload.user || {};
       var admin = user.role === 'admin' || user.is_admin === true;
+      var previousRole = state.userRole;
       state.userRole = admin ? 'admin' : 'user';
       var visible = payload.workbench_alas_visible !== false;
       if (visible !== state.workbenchAlasVisible) {
@@ -884,6 +885,9 @@
       state.publicDevices = list;
       state.publicDevicesStale = false;
       state.publicDevicesStaleAt = 0;
+      if (previousRole && previousRole !== state.userRole) {
+        window.dispatchEvent(new CustomEvent('scrcpygate:workbench-role', {detail:{role:state.userRole}}));
+      }
       return list;
   }
 

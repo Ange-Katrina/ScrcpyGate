@@ -99,6 +99,18 @@ test('ALAS availability is announced initially and only when it changes', async 
   assert.deepEqual(events, [false,true,false]);
 });
 
+test('only a change of workbench role invalidates the current role scope', async () => {
+  const roles = [];
+  const api = workbenchClient(event => {
+    if (event.type === 'scrcpygate:workbench-role') roles.push(event.detail.role);
+  });
+  for (const role of ['admin','admin','user','user','admin']) {
+    api.request = async () => ({user:{role}, devices:[], alas_enabled:true});
+    await api.configured('devices.list', {force:true});
+  }
+  assert.deepEqual(roles, ['user','admin']);
+});
+
 // Permissions and expiry are managed by the administrator.
 test('the workbench offers no unsupported permission or renewal action', () => {
   const api = workbenchClient();
