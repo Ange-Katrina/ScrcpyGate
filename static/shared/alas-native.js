@@ -1,9 +1,10 @@
 /* The browser only receives normalized fields from ScrcpyGate. */
 (function () {
   'use strict';
-  const root = document.getElementById('alasNative');
+  const dialog = {root:document.getElementById('alasNative')};
+  const inline = {root:document.getElementById('alas-inline-native')};
   const tr = text => window.ScrcpyGateI18n.t(text);
-  let current;
+  let authInvalid = false;
 
   // Never interpret labels, options, or configuration values as HTML.
   function element(tag, text, className) {
@@ -14,10 +15,14 @@
   }
 
   // Invalidate pending reads and event handlers before switching devices.
-  function close() {
-    if (!current) return;
-    current = null;
-    root.replaceChildren();
+  function close(editor) {
+    editor.current = null;
+    editor.root?.replaceChildren();
+  }
+
+  function closeAll() {
+    close(dialog);
+    close(inline);
   }
 
   // Preserve native option types. A select's DOM value is always a string.
@@ -71,6 +76,10 @@
 
   // A successful PUT already contains ALAS's independently read-back values.
   async function load(view, change) {
+    const {editor} = view;
+    if (view !== editor.current || view.saving) return;
+    const request = ++view.sequence;
+    view.saving = !!change;
     view.fields.disabled = view.task.disabled = true;
     view.notice.textContent = tr(change ? '保存中…' : '加载中…');
     const query = {...view.query};
@@ -79,7 +88,7 @@
       const page = await window.ScrcpyGateApi.request('/api/alas/config-fields', {
         query, method:change ? 'PUT' : 'GET', body:change, cache:false, coalesce:false, timeout:22000
       });
-      if (view !== current) return;
+      if (view !== editor.current || request !== view.sequence) return;
       view.task.replaceChildren(...page.tasks.map(t => new Option(t.label, t.id)));
       view.task.value = page.task;
       const top = change ? view.fields.scrollTop : 0;
@@ -89,24 +98,29 @@
       view.notice.textContent = tr(!page.can_edit ? '只读' : page.status === 'running' ? '运行中，停止后可编辑' :
         change ? '已保存并回读' : '每次保存一项');
     } catch (error) {
-      if (view !== current) return;
+      if (view !== editor.current) return;
       const status = error.detail && error.detail.status;
       if (status === 401 || status === 403) {
-        close();
-        root.textContent = tr('没有访问权限');
+        close(editor);
+        editor.root.textContent = tr('没有访问权限');
         return;
       }
+      if (request !== view.sequence) return;
       view.task.disabled = false;
       view.notice.textContent = connectionMessage(error.detail?.payload?.detail) ||
         tr(status === 409 ? '配置已变化或正在运行，请刷新' :
           status === 502 && !change ? 'ALAS 连接失败，请联系管理员' : '操作失败，请刷新后核对配置');
+    } finally {
+      if (change) view.saving = false;
     }
   }
 
-  // The existing management dialog and workbench window share a single scoped view.
-  function open(config, device) {
-    close();
-    const view = current = {
+  // Keep the dialog and inline workbench independently scoped to their own grants.
+  function open(editor, config, device) {
+    close(editor);
+    if (!editor.root || !config || authInvalid) return;
+    const view = editor.current = {
+      editor, sequence:0,
       query:device ? {config, device_id:device} : {config},
       task:element('select'), fields:element('fieldset'), notice:element('span')
     };
@@ -119,10 +133,22 @@
     view.fields.setAttribute('aria-label', tr('ALAS 配置'));
     for (const node of [view.fields,view.task]) node.setAttribute('data-i18n-skip','');
     toolbar.append(view.task, refresh, view.notice);
-    root.replaceChildren(toolbar, view.fields);
+    editor.root.replaceChildren(toolbar, view.fields);
     load(view);
   }
 
-  window.addEventListener('pagehide', close);
-  window.ScrcpyGateAlas = {open, close, connectionMessage, refresh:() => { if (current) load(current); }};
+  window.addEventListener('pagehide', closeAll);
+  document.addEventListener?.('scrcpygate:auth-invalid', () => {
+    authInvalid = true;
+    closeAll();
+  });
+  window.ScrcpyGateAlas = {
+    connectionMessage,
+    open:(config, device) => open(dialog, config, device),
+    close:() => close(dialog),
+    refresh:() => { if (dialog.current) load(dialog.current); },
+    openInline:(config, device) => open(inline, config, device),
+    closeInline:() => close(inline),
+    refreshInline:() => { if (inline.current) load(inline.current); }
+  };
 })();

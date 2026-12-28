@@ -111,3 +111,47 @@ test('admin and workbench pages load only the adapters their actions use', () =>
     }
   }
 });
+
+test('inline ALAS isolates dialog grants and ignores late replies after switch, denial or close', async () => {
+  const node = () => ({
+    children:[], setAttribute() {}, append(...items) { this.children.push(...items); },
+    replaceChildren(...items) { this.textContent = ''; this.children = items; }
+  });
+  const inline = node(), dialog = node(), calls = [];
+  const document = {createElement:node, getElementById:id => id === 'alasNative' ? dialog : inline};
+  const window = {ScrcpyGateI18n:{t:s => s}, addEventListener() {}, ScrcpyGateApi:{
+    request(path, {query}) { return new Promise((resolve, reject) => calls.push({path, query, resolve, reject})); }
+  }};
+  vm.runInNewContext(read('static/shared/alas-native.js'), {window, document});
+  const editor = window.ScrcpyGateAlas;
+  const page = {tasks:[], task:'Main', fields:[{name:'value'}], can_edit:false};
+  const denied = {detail:{status:403}};
+  editor.open('Admin');
+  editor.openInline('A', 'dev_A');
+  const oldRefresh = inline.children[0].children[1];
+  editor.openInline('B', 'dev_B');
+  oldRefresh.onclick();
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].path, '/api/alas/config-fields');
+  assert.equal(calls[2].query.device_id, 'dev_B');
+  assert.equal(calls[2].query.config, 'B');
+  calls[0].resolve(page);
+  calls[1].reject(denied);
+  calls[2].resolve(page);
+  await new Promise(setImmediate);
+  assert.equal(inline.children[1].children.length, 1);
+  editor.refreshInline();
+  editor.refreshInline();
+  calls[4].reject(denied);
+  calls[3].resolve(page);
+  await new Promise(setImmediate);
+  assert.equal(inline.textContent, '没有访问权限');
+  assert.equal(inline.children.length, 0);
+  editor.openInline('C', 'dev_C');
+  editor.closeInline();
+  calls[5].reject(denied);
+  await new Promise(setImmediate);
+  assert.equal(inline.textContent, '');
+  assert.equal(inline.children.length, 0);
+  assert.equal(dialog.children[1].children.length, 1);
+});
