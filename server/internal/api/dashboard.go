@@ -83,9 +83,14 @@ func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 			}
 		}
 		if err == nil {
+			for _, n := range names {
+				s.invalidateAlasStatus(v, n)
+			}
 			statuses = s.configStatuses(ctx, v, nil, names)
 		}
-	} else if !configured {
+	} else if configured {
+		statuses = s.configStatuses(ctx, v, nil, names)
+	} else {
 		for _, name := range names {
 			statuses = append(statuses, M{"config": name, "status": state, "task": "", "ok": !v.enabled, "error": message})
 		}
@@ -170,7 +175,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	only := strings.HasSuffix(r.URL.Path, "/alas")
 	probe, _ := strconv.ParseBool(r.URL.Query().Get("runtime"))
-	alas, e := s.overviewAlas(r.Context(), probe || only)
+	alas, e := s.overviewAlas(r.Context(), probe)
 	if e != nil {
 		fail(w, 503, "overview unavailable")
 		return

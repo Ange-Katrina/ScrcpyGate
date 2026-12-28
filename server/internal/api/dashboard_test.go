@@ -89,6 +89,35 @@ func TestDashboardAndAudit(t *testing.T) {
 	}
 }
 
+// TestALASOverviewReusesPollingStatusAndRefreshesOnDemand separates automatic polling from live refresh.
+func TestALASOverviewReusesPollingStatusAndRefreshesOnDemand(t *testing.T) {
+	s, db := fixture(t)
+	sid, _ := adminSession(t, s)
+	var visits atomic.Int32
+	up := serveALAS(t, testALAS{names: []string{"Demo"}, visit: func() { visits.Add(1) }})
+	defer up.Close()
+	if err := db.Save(map[string]string{"alas_enabled": "true", "alas_base_url": up.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if code, detail := s.saveGrant(grant{User: "admin", Name: "Demo"}); code != 200 {
+		t.Fatal(code, detail)
+	}
+	call(s, "GET", "/api/admin/overview/alas?runtime=1", "", sid, "")
+	if visits.Load() == 0 {
+		t.Fatal("live refresh did not contact ALAS")
+	}
+	checked := visits.Load()
+	w := call(s, "GET", "/api/admin/overview/alas", "", sid, "")
+	var cached M
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &cached) != nil || visits.Load() != checked {
+		t.Fatalf("automatic poll opened another status session: calls %d -> %d, response %s", checked, visits.Load(), w.Body)
+	}
+	w = call(s, "GET", "/api/admin/overview/alas?runtime=1", "", sid, "")
+	if w.Code != 200 || visits.Load() <= checked {
+		t.Fatalf("live refresh reused cached ALAS status: calls %d -> %d, response %s", checked, visits.Load(), w.Body)
+	}
+}
+
 // TestDisabledAlasIsHiddenAndCanBeEnabledDynamically checks workbench visibility and runtime gating.
 func TestDisabledAlasIsHiddenAndCanBeEnabledDynamically(t *testing.T) {
 	s, db := fixture(t)

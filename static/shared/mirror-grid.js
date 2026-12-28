@@ -75,7 +75,7 @@
       var generation = alasGeneration;
       summary.textContent = tr('检查中');
       summary.classList.toggle('is-visually-hidden', !!list.children.length);
-      alasPromise = global.ScrcpyGateApi.configured('alas.grid.status', { cache: false }).then(function (payload) {
+      alasPromise = global.ScrcpyGateApi.configured('alas.grid.status', { cache: false, runtime: force === true }).then(function (payload) {
         if (generation !== alasGeneration || !active) return;
         var data = payload || {};
         var items = Array.isArray(data.config_statuses) ? data.config_statuses : [];
@@ -84,16 +84,17 @@
         list.innerHTML = items.map(function (item) {
           var state = Object.prototype.hasOwnProperty.call(labels, item.status) ? item.status : 'unknown';
           var checked = Number(item.checked_at);
+          var checkedText = checked > 0 ? new Date(checked * 1000).toLocaleTimeString() : '—';
           var stale = state !== 'disabled' && state !== 'unknown' && (!(checked > 0) || Date.now() / 1000 - checked > 90);
           var failed = state !== 'disabled' && (item.ok === false || !!item.error || state === 'error');
           var tone = failed ? 'error' : stale ? 'pending' : state === 'running' ? 'running' : (state === 'unknown' || state === 'waiting' || state === 'starting' || state === 'stopping') ? 'pending' : 'muted';
           var statusLabel = tr(failed ? state === 'error' ? labels.error : '检查失败' : stale || state === 'unknown' ? '未知' : labels[state]);
           var name = String(item.config || '—');
           var task = !failed && !stale && ['running', 'starting', 'stopping', 'waiting'].indexOf(state) !== -1 ? String(item.task || '') : '';
-          var description = name + ' · ' + statusLabel + (task ? ' · ' + task : '') + (item.error ? ' · ' + String(item.error) : '');
+          var description = name + ' · ' + statusLabel + (task ? ' · ' + task : '') + ' · ' + tr('最近检查') + ' ' + checkedText + (item.error ? ' · ' + String(item.error) : '');
           return '<div class="mg-alas-item" role="listitem" tabindex="0" data-tone="' + tone + '" title="' + escHtml(description) + '" aria-label="' + escHtml(description) + '">' +
             '<strong><span class="mg-alas-name">' + escHtml(name) + '</span><span class="mg-alas-state"> · ' + escHtml(statusLabel) + '</span></strong>' +
-            '<span class="mg-alas-task">' + escHtml(task || tr('无任务')) + '</span></div>';
+            '<span class="mg-alas-task">' + escHtml(task || tr('无任务')) + '</span><span class="mg-alas-time">' + escHtml(tr('最近检查') + ' ' + checkedText) + '</span></div>';
         }).join('');
         var running = items.filter(function (item) { return item.status === 'running' && item.ok !== false && !item.error && Number(item.checked_at) > Date.now() / 1000 - 90; }).length;
         var hasError = data.error || items.some(function (item) { return item.ok === false || !!item.error; });

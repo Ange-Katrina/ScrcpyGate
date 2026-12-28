@@ -269,8 +269,10 @@ window.ScrcpyGateAlasApi = function createAlasApi({
     'alas.relations.bulkUpdate': handlerAlasRelationBulk,
     'alas.connection.check': handlerAlasConnectionCheck,
     'alas.config.status': handlerAlasConfigStatus,
-    'alas.grid.status': function () {
-      return apiRequest('/api/admin/overview/alas', { force: true, cache: false });
+    'alas.grid.status': function (opts) {
+      return apiRequest('/api/admin/overview/alas', {
+        query: opts && opts.runtime ? { runtime: '1' } : {}, force: true, cache: false
+      });
     },
     // 仅在管理员明确发起匹配时写入设备绑定。
     'alas.autoBind': function () {

@@ -48,7 +48,7 @@ func (s *Server) cachedAlasStatus(ctx context.Context, v alasSettingsSnapshot, n
 		s.alasStatusMu.Unlock()
 
 		result := v.alasStatus(ctx, name)
-		ttl := 2 * time.Second
+		ttl := 30 * time.Second
 		if result["ok"] != true {
 			ttl = 10 * time.Second
 		}

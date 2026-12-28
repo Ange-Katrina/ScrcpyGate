@@ -49,7 +49,7 @@ func (s *Server) configStatuses(ctx context.Context, v alasSettingsSnapshot, sel
 		wg.Go(func() {
 			for i := range jobs {
 				if names[i] == selected["config"] {
-					out[i] = M{"config": names[i], "status": selected["status"], "task": selected["task"], "ok": selected["ok"]}
+					out[i] = M{"config": names[i], "status": selected["status"], "task": selected["task"], "ok": selected["ok"], "checked_at": selected["checked_at"]}
 				} else if ctx.Err() == nil {
 					out[i] = s.cachedAlasStatus(ctx, v, names[i])
 				} else {
