@@ -45,10 +45,10 @@ let synchronizedTargets: () => Viewer[] = () => [];
 const syncReceivers = new WeakMap<Viewer, (packet: ArrayBuffer) => void>();
 const watches = new WeakMap<Viewer, ReturnType<typeof joinWatch>>();
 
-/** 试验只对可用的安全上下文开启，禁用站点存储时继续兼容播放。 */
+/** 安全页面默认尝试 WebCodecs，显式关闭或无法读取会话设置时使用兼容播放。 */
 function nativePlayback() {
   try {
-    return window.isSecureContext && typeof VideoDecoder !== 'undefined' && sessionStorage.getItem('sg.webcodecs') === '1';
+    return window.isSecureContext && typeof VideoDecoder === 'function' && sessionStorage.getItem('sg.webcodecs') !== '0';
   } catch {
     return false;
   }
@@ -74,7 +74,7 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
   let decoder: ReturnType<typeof openDecoder> | undefined;
   let useNative = false;
   let drawnFrames = 0;
-  let nextReset = 0;
+  let nextReset = 0, resetTimer = 0;
   let owned = false;
   let destroyed = false;
   let generation = 0;
@@ -126,6 +126,7 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
   /** 清空解码器与视频源，避免会话切换显示上一设备画面。 */
   function disposePlayer(): void {
     playerEpoch++;
+    clearTimeout(resetTimer);
     decoder?.close();
     decoder = undefined;
     if (useNative) void options.mountCanvas?.(false);
@@ -143,10 +144,15 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
     video.load();
   }
 
-  /** 无法恢复原压缩链时，按服务端限制合并刷新请求。 */
+  /** 限频期间合并为一次延后刷新，静止屏可能不会再主动发帧。 */
   function requestKeyframe() {
     awaitingKeyframe = true;
-    if (performance.now() < nextReset) return;
+    clearTimeout(resetTimer);
+    const wait = nextReset - performance.now();
+    if (wait > 0) {
+      resetTimer = window.setTimeout(requestKeyframe, Math.ceil(wait));
+      return;
+    }
     if (sendToSocket(videoSocket, JSON.stringify({ type: 'player_reset' }))) nextReset = performance.now() + 1000;
   }
 
@@ -492,7 +498,10 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
       lastSequence = packet.sequence;
       lastGeneration = packet.configGeneration;
       if (awaitingKeyframe && !packet.keyframe) return;
-      if (packet.keyframe) awaitingKeyframe = false;
+      if (packet.keyframe) {
+        awaitingKeyframe = false;
+        clearTimeout(resetTimer);
+      }
       if (packet.width && packet.height) options.onStats?.({ width: packet.width, height: packet.height });
       if (decoder) return decoder.feed(packet);
       startup.feed(player, video, packet);
