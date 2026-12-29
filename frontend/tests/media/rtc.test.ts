@@ -61,9 +61,90 @@ it('declines unsupported H.264 before opening any peer', () => {
   const peer = vi.fn();
   vi.stubGlobal('RTCPeerConnection', peer);
   const decline = vi.fn();
-  openReceiver(document.createElement('video'), { send: vi.fn(), fallback: decline, show: vi.fn(), stats: vi.fn() });
+  openReceiver(document.createElement('video'), { suspend: vi.fn(), send: vi.fn(), fallback: decline, show: vi.fn(), stats: vi.fn() });
   expect(decline).toHaveBeenCalled();
   expect(peer).not.toHaveBeenCalled();
+});
+
+it.each(['timeout', 'recovered', 'failed', 'before-show', 'late-frame', 'early-frame'])('bounds recovery from the disconnect event (%s)', async (scenario) => {
+  vi.useFakeTimers();
+  let pc!: Peer;
+  class Peer {
+    connectionState = 'connected';
+    onconnectionstatechange = vi.fn();
+    ontrack = vi.fn();
+    constructor() { pc = this; }
+    addTransceiver = () => ({ setCodecPreferences: vi.fn() });
+    createOffer = vi.fn(() => new Promise(() => {}));
+    close = vi.fn();
+  }
+  vi.stubGlobal('RTCRtpReceiver', {
+    getCapabilities: () => ({ codecs: [{ mimeType: 'video/H264', sdpFmtpLine: 'packetization-mode=1' }] }),
+  });
+  vi.stubGlobal('RTCPeerConnection', Peer);
+  const video = document.createElement('video');
+  video.play = vi.fn().mockResolvedValue(undefined);
+  let present!: VideoFrameRequestCallback;
+  video.requestVideoFrameCallback = (fn) => { present = fn; return 1; };
+  Object.defineProperties(video, {
+    videoWidth: { value: 1280 }, videoHeight: { value: 720 }, readyState: { value: 2 },
+  });
+  const hooks = { send: vi.fn(), fallback: vi.fn(), show: vi.fn(), stats: vi.fn(), suspend: vi.fn() };
+  const session = openReceiver(video, hooks)!;
+  pc.ontrack({ track: { kind: 'video', muted: true }, streams: [{}] });
+  if (scenario === 'before-show') {
+    video.dispatchEvent(new Event('loadeddata'));
+    pc.connectionState = 'disconnected';
+    pc.onconnectionstatechange();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(hooks.show).not.toHaveBeenCalled();
+    session.close();
+    return;
+  }
+  if (scenario === 'early-frame') pc.connectionState = 'connecting';
+  present(0, {} as VideoFrameCallbackMetadata);
+  if (scenario === 'early-frame') {
+    expect(hooks.show).not.toHaveBeenCalled();
+    pc.connectionState = 'connected';
+    pc.onconnectionstatechange();
+    expect(hooks.show).toHaveBeenCalledOnce();
+    session.close();
+    return;
+  }
+  await vi.advanceTimersByTimeAsync(12500);
+  expect(hooks.suspend).not.toHaveBeenCalled();
+  pc.connectionState = scenario === 'failed' ? 'failed' : 'disconnected';
+  pc.onconnectionstatechange();
+  expect(hooks.suspend).toHaveBeenCalledOnce();
+  if (scenario === 'failed') expect(hooks.fallback).toHaveBeenCalledOnce();
+  else if (scenario === 'late-frame') {
+    pc.connectionState = 'connected';
+    pc.onconnectionstatechange();
+    const late = present;
+    pc.connectionState = 'disconnected';
+    pc.onconnectionstatechange();
+    pc.connectionState = 'connected';
+    pc.onconnectionstatechange();
+    late(1, {} as VideoFrameCallbackMetadata);
+    expect(hooks.show).toHaveBeenCalledOnce();
+    present(2, {} as VideoFrameCallbackMetadata);
+    expect(hooks.show).toHaveBeenCalledTimes(2);
+  } else if (scenario === 'recovered') {
+    pc.connectionState = 'connected';
+    pc.onconnectionstatechange();
+    expect(hooks.show).toHaveBeenCalledOnce();
+    present(1, {} as VideoFrameCallbackMetadata);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(hooks.show).toHaveBeenCalledTimes(2);
+    expect(hooks.fallback).not.toHaveBeenCalled();
+  } else {
+    await vi.advanceTimersByTimeAsync(450);
+    expect(pc.createOffer).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(hooks.fallback).toHaveBeenCalledOnce();
+  }
+  session.close();
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it('keeps the one decoded frame on the very same element until shutdown', async () => {
@@ -73,6 +154,7 @@ it('keeps the one decoded frame on the very same element until shutdown', async 
     getCapabilities: () => ({ codecs: [{ mimeType: 'video/H264', sdpFmtpLine: 'packetization-mode=1' }] }),
   });
   vi.stubGlobal('RTCPeerConnection', class {
+    connectionState = 'connected';
     ontrack = vi.fn();
     constructor() { pc = this; }
     addTransceiver = () => ({ setCodecPreferences: vi.fn() });
@@ -83,7 +165,7 @@ it('keeps the one decoded frame on the very same element until shutdown', async 
   video.play = vi.fn().mockResolvedValue(undefined);
   const stream = {};
   const show = vi.fn(), fallback = vi.fn();
-  const session = openReceiver(video, { send: vi.fn(), fallback, show, stats: vi.fn() });
+  const session = openReceiver(video, { suspend: vi.fn(), send: vi.fn(), fallback, show, stats: vi.fn() });
   pc.ontrack({ track: { kind: 'video' }, streams: [stream] });
   expect(video.srcObject).toBe(stream);
   Object.defineProperties(video, {
@@ -118,7 +200,7 @@ it('tears down an outstanding offer so its late answer cannot replace a new stre
       close = close;
     },
   );
-  const session = openReceiver(document.createElement('video'), { send, fallback, show: vi.fn(), stats: vi.fn() });
+  const session = openReceiver(document.createElement('video'), { suspend: vi.fn(), send, fallback, show: vi.fn(), stats: vi.fn() });
   session!.close();
   resolve({ type: 'offer', sdp: 'old' });
   await vi.advanceTimersByTimeAsync(10000);

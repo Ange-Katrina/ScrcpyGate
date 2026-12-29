@@ -58,16 +58,15 @@ func (s *Session) Ack(v *Viewer, token string, now time.Time, rtc bool, media ma
 	}
 	f.token = ""
 	f.received = now
-	using := rtc && media != nil
-	if f.media != using {
-		f.media = using
+	if f.media != rtc {
+		f.media = rtc
 		f.bad = 0
 		f.baseline = 0
 		f.floor = 0
 		f.mediaAt = time.Time{}
 	}
 	var bad bool
-	if using {
+	if rtc {
 		if now.Sub(f.mediaAt) >= evidenceAge {
 			f.bad = 0
 		}
@@ -121,6 +120,14 @@ func (r *rateState) decide(count int, bad, healthy bool, now time.Time) int {
 	return r.target
 }
 
+// fresh requires a valid media sample for RTC, where a socket ACK alone cannot describe loss.
+func (f *feedback) fresh(now time.Time) bool {
+	if f.media {
+		return now.Sub(f.mediaAt) < evidenceAge
+	}
+	return now.Sub(f.received) < evidenceAge
+}
+
 // evaluate projects the same compressed stream onto the current fanout, including spectators.
 func (r *rateState) evaluate(now time.Time, total uint64, viewers map[string]*Viewer, user, client string) int {
 	n := len(viewers)
@@ -158,7 +165,7 @@ func (r *rateState) evaluate(now time.Time, total uint64, viewers map[string]*Vi
 				controller = v
 			}
 		}
-		if controller != nil && controller.feedback.received.IsZero() {
+		if controller != nil && !controller.feedback.fresh(now) {
 			controller = nil
 		}
 	}
@@ -176,9 +183,8 @@ func (r *rateState) evaluate(now time.Time, total uint64, viewers map[string]*Vi
 		}
 		supported := !f.received.IsZero()
 		known = known || supported
-		fresh := now.Sub(f.received) < evidenceAge
+		fresh := f.fresh(now)
 		if f.media {
-			fresh = now.Sub(f.mediaAt) < evidenceAge
 			if fresh && f.bad >= 2 {
 				weak++
 			}

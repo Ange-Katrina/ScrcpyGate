@@ -1,9 +1,9 @@
-import { isNewerSequence, parseRawPacket, RawStartupQueue, type JMuxerPlayer } from './raw-v2';
+import { isNewerSequence, parseRawPacket, RawStartupQueue, type JMuxerPlayer, type RawPacket } from './raw-v2';
+import { openDecoder } from './webcodecs';
 import { errorText, t } from '../app';
 import { ApiError, request, wsUrl } from '../api';
-import { attachPointer, remapInput } from './pointer';
+import { attachPointer, remapInput, type Screen } from './pointer';
 import { attachKeyboard } from './keyboard';
-import JMuxer from 'jmuxer';
 import { joinWatch } from './watch';
 import { openReceiver } from './rtc';
 
@@ -12,6 +12,7 @@ export interface ViewerOptions {
   deviceId: string;
   grid?: boolean;
   fps?: number;
+  mountCanvas?: (mount: boolean) => Promise<HTMLCanvasElement | undefined>;
   mountRtc?: (mount: boolean) => Promise<HTMLVideoElement | undefined>;
   onState: (state: ViewerState, detail?: string) => void;
   onControl: (owned: boolean, owner?: string) => void;
@@ -41,9 +42,17 @@ interface StartResponse {
   viewer_token?: string;
 }
 let synchronizedTargets: () => Viewer[] = () => [];
-const viewerVideos = new WeakMap<Viewer, HTMLVideoElement>();
-const viewerControlSockets = new WeakMap<Viewer, WebSocket>();
+const syncReceivers = new WeakMap<Viewer, (packet: ArrayBuffer) => void>();
 const watches = new WeakMap<Viewer, ReturnType<typeof joinWatch>>();
+
+/** 试验只对可用的安全上下文开启，禁用站点存储时继续兼容播放。 */
+function nativePlayback() {
+  try {
+    return window.isSecureContext && typeof VideoDecoder !== 'undefined' && sessionStorage.getItem('sg.webcodecs') === '1';
+  } catch {
+    return false;
+  }
+}
 
 /** 设置触控同步目标，由工作台返回当前已授权的同步组。 */
 export function setTargets(targets: () => Viewer[]): void {
@@ -62,6 +71,10 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
     frameTimeout = 0;
   let controlSocket: WebSocket | null = null;
   let player: JMuxerPlayer | null = null;
+  let decoder: ReturnType<typeof openDecoder> | undefined;
+  let useNative = false;
+  let drawnFrames = 0;
+  let nextReset = 0;
   let owned = false;
   let destroyed = false;
   let generation = 0;
@@ -77,6 +90,8 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
   let loaded: (() => void) | undefined;
   let lastRate = 1;
   let frameReported = false;
+  let surface: Screen | undefined;
+  const syncedDown = new Map<string, ArrayBuffer>();
   let retryTimer = 0;
   let retryCount = 0;
   let controlHeartbeat = 0;
@@ -88,6 +103,9 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
   let pointer: ReturnType<typeof attachPointer> | undefined;
   let clipboardSequence = 0;
   const startup = new RawStartupQueue();
+  let playerEpoch = 0;
+  let legacyBytes = 0;
+  const legacy: ArrayBuffer[] = [];
 
   /** 在 WebSocket 可写时发送媒体控制数据。 */
   function sendToSocket(socket: WebSocket | null, data: string | ArrayBuffer): boolean {
@@ -107,6 +125,13 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
 
   /** 清空解码器与视频源，避免会话切换显示上一设备画面。 */
   function disposePlayer(): void {
+    playerEpoch++;
+    decoder?.close();
+    decoder = undefined;
+    if (useNative) void options.mountCanvas?.(false);
+    sampleFrames = drawnFrames = sampleBytes = 0;
+    sampleAt = performance.now();
+    legacy.length = legacyBytes = 0;
     if (loaded) video.removeEventListener('loadeddata', loaded);
     loaded = undefined;
     startup.clear(player || undefined);
@@ -118,33 +143,99 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
     video.load();
   }
 
-  // Use a fresh MSE pipeline after RTC fallback; a destroyed SourceBuffer cannot resume.
-  function startMuxer() {
+  /** 无法恢复原压缩链时，按服务端限制合并刷新请求。 */
+  function requestKeyframe() {
+    awaitingKeyframe = true;
+    if (performance.now() < nextReset) return;
+    if (sendToSocket(videoSocket, JSON.stringify({ type: 'player_reset' }))) nextReset = performance.now() + 1000;
+  }
+
+  /** 在同一连接内退回兼容播放器，重用仍连续的原始启动帧。 */
+  function useMuxer(reason: string, frames: RawPacket[]) {
+    suspendInput();
+    disposePlayer();
+    useNative = false;
+    options.onStats?.({ protocol, fallback: reason });
+    for (const frame of frames) startup.keep(frame);
+    if (!frames.length) requestKeyframe();
+    void startMuxer();
+  }
+
+  /** WebSocket 播放与 RTC 协商并行，只允许当前播放器激活画面。 */
+  async function startPlayback() {
+    lastSequence = lastGeneration = null;
+    awaitingKeyframe = true;
+    if (!useNative) return startMuxer();
+    const epoch = ++playerEpoch;
+    const canvas = await options.mountCanvas?.(true);
+    if (epoch !== playerEpoch) return;
+    if (!canvas) return useMuxer('canvas', startup.take());
+    decoder = openDecoder(canvas, () => {
+      drawnFrames++;
+      if (!frameReported) {
+        options.onStats?.({ protocol, player: 'webcodecs', width: canvas.width, height: canvas.height });
+        reportFrameOnce(canvas);
+      }
+    }, useMuxer, requestKeyframe, suspendInput);
+    const frames = startup.take();
+    if (!frames.length && !awaitingKeyframe) requestKeyframe();
+    for (const frame of frames) decoder?.feed(frame);
+  }
+
+  /** 旧协议逐个发送 NAL，参数集和图像必须保持原顺序。 */
+  function feedLegacy(data: ArrayBuffer) {
+    if (!player?.mseReady) {
+      legacyBytes += data.byteLength;
+      if (legacy.length >= 24 || legacyBytes > 4_194_304) {
+        videoSocket?.close(4000, 'legacy startup overflow');
+        return;
+      }
+      legacy.push(data);
+      return;
+    }
+    player.feed({
+      video: new Uint8Array(data),
+      duration: Math.round(1000 / (options.fps || 30)),
+      isLastVideoFrameComplete: true,
+    });
+    if (video.readyState >= 2) reportFrameOnce();
+  }
+
+  /** 只为兼容播放加载模块，已经被替换的连接不能重新挂载 MSE。 */
+  async function startMuxer() {
     if (player || !videoSocket) return;
     const socket = videoSocket;
-    awaitingKeyframe = true;
-    lastSequence = lastGeneration = null;
-    video.muted = video.autoplay = video.playsInline = true;
-    loaded = () => {
-      if (socket !== videoSocket || !player || rtcActive) return;
-      reportFrameOnce();
-    };
-    video.addEventListener('loadeddata', loaded);
-    const muxer = new JMuxer({
-      node: video,
-      mode: 'video',
-      flushingTime: 0,
-      fps: options.fps || 30,
-      videoCodec: 'H264',
-      clearBuffer: true,
-      onReady: () => {
-        if (player !== muxer || socket !== videoSocket) return;
-        if (protocol === 'raw-v2' && !startup.flush(player, video))
-          sendToSocket(socket, JSON.stringify({ type: 'player_reset' }));
-      },
-    });
-    player = muxer;
-    player.useServerCadence = true;
+    const epoch = ++playerEpoch;
+    try {
+      const { default: JMuxer } = await import('jmuxer');
+      if (epoch !== playerEpoch || socket !== videoSocket || rtcActive) return;
+      video.muted = video.autoplay = video.playsInline = true;
+      loaded = () => {
+        if (epoch === playerEpoch && video.readyState >= 2) reportFrameOnce();
+      };
+      video.addEventListener('loadeddata', loaded);
+      // Flush once MSE opens, including a stream received entirely during import.
+      const ready = () => {
+        if (epoch !== playerEpoch || !player?.mseReady) return;
+        if (protocol === 'legacy-annexb') {
+          for (const data of legacy) feedLegacy(data);
+          legacy.length = legacyBytes = 0;
+        } else if (!startup.flush(player, video)) {
+          requestKeyframe();
+        } else if (video.readyState >= 2) reportFrameOnce();
+      };
+      player = new JMuxer({
+        node: video, mode: 'video', flushingTime: 0, fps: options.fps || 30,
+        videoCodec: 'H264', clearBuffer: true, onReady: ready,
+      });
+      player.useServerCadence = true;
+      options.onStats?.({ protocol, player: 'jmuxer' });
+      if (player.mseReady) ready();
+    } catch (error) {
+      if (epoch !== playerEpoch) return;
+      options.onNotice(errorText(error));
+      if (!receiver) socket.close(4000, 'player failed');
+    }
   }
 
   // Both the initial handshake and RTC fallback must deliver a playable frame.
@@ -160,20 +251,15 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
     receiver?.close();
     receiver = undefined;
     if (rtcEpoch >= 0) void options.mountRtc?.(false);
-    if (rtcActive) setSurface(video);
     rtcActive = false;
   }
 
   // Stop the retired receiver before switching to a new epoch or returning to MSE.
   function fallbackRtc(reason: string, notify = true) {
     const wasActive = rtcActive;
+    if (wasActive) suspendInput();
     closeRtc();
-    if (wasActive) {
-      frameReported = false;
-      if (videoSocket) awaitFrame(videoSocket);
-      options.onState('starting');
-      startMuxer();
-    }
+    if (wasActive) void startPlayback();
     options.onStats?.({ protocol, fallback: reason });
     if (notify) sendToSocket(videoSocket, JSON.stringify({ type: 'rtc_fallback', rtc_epoch: rtcEpoch, reason }));
   }
@@ -190,12 +276,15 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
     receiver = openReceiver(screen, {
       send: (message) => sendToSocket(socket, JSON.stringify({ ...message, rtc_epoch: epoch })),
       stats: (data) => options.onStats?.(data),
+      suspend: suspendInput,
       show: () => {
-        if (socket !== videoSocket || epoch !== rtcEpoch) return;
+        if (!receiver || socket !== videoSocket || epoch !== rtcEpoch) return;
+        if (!rtcActive) {
+          setSurface(screen);
+          disposePlayer();
+        }
         rtcActive = true;
-        setSurface(screen);
-        disposePlayer();
-        reportFrameOnce();
+        reportFrameOnce(screen);
         options.onStats?.({ protocol: 'webrtc' });
       },
       fallback: (reason) => {
@@ -207,6 +296,7 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
   /** 关闭当前视频 socket、RTC peer 和 MSE 解码器。 */
   function closeVideo(): void {
     const socket = videoSocket;
+    setSurface(undefined);
     clearTimeout(frameTimeout);
     watches.get(viewer)?.leave();
     watches.delete(viewer);
@@ -221,20 +311,56 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
     disposePlayer();
   }
 
-  /** 切换画面时先抬起旧触点，控制租约和心跳保持不变。 */
-  function setSurface(screen: HTMLVideoElement) {
-    viewerVideos.set(viewer, screen);
-    if (owned) bindInput(screen);
+  /** 等到新画面真正出图后再接受输入，保留控制租约和心跳。 */
+  function suspendInput() {
+    if (!surface || !videoSocket) return;
+    setSurface(undefined);
+    frameReported = false;
+    awaitFrame(videoSocket);
+    options.onState('starting');
+  }
+
+  /** 切换画面前先按原画面尺寸释放手势。 */
+  function setSurface(screen?: Screen) {
+    if (surface === screen) return;
+    if (owned) bindInput();
+    surface = screen;
+    if (owned && surface) bindInput(surface);
+  }
+
+  /** 同步目标单独掉线时只释放该目标收到的操作，恢复后忽略旧手势。 */
+  function receiveSynced(data: ArrayBuffer) {
+    if (!owned || !surface) return;
+    const packet = remapInput(data, surface);
+    if (!packet) return;
+    const view = new DataView(packet);
+    const type = view.getUint8(0);
+    if (type === 0 || type === 2 || type === 4) {
+      const id = type === 2 ? view.getBigInt64(2) : type === 0 ? view.getInt32(2) : 0;
+      const key = `${type}:${id}`;
+      const action = view.getUint8(1);
+      if (action !== 0 && !syncedDown.has(key)) return;
+      if (action === 1) syncedDown.delete(key);
+      else syncedDown.set(key, packet);
+    }
+    if (sendToSocket(controlSocket, packet)) watches.get(viewer)?.control(true);
   }
 
   /** 仅在当前受控画面上监听输入。 */
-  function bindInput(screen?: HTMLVideoElement) {
+  function bindInput(screen?: Screen) {
     if (!clearing) {
       clearing = true;
       keyboard?.cleanup();
       keyboard = undefined;
       pointer?.();
       pointer = undefined;
+      for (const packet of syncedDown.values()) {
+        const up = new DataView(packet.slice(0));
+        up.setUint8(1, 1);
+        if (up.getUint8(0) === 2) up.setUint16(22, 0);
+        sendToSocket(controlSocket, up.buffer);
+      }
+      syncedDown.clear();
       clearing = false;
     }
     if (screen) {
@@ -257,7 +383,7 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
       window.clearInterval(controlHeartbeat);
       controlHeartbeat = 0;
     } else {
-      bindInput(viewerVideos.get(viewer));
+      bindInput(surface);
       controlHeartbeat = window.setInterval(
         () => sendToSocket(controlSocket, JSON.stringify({ type: 'control_keepalive' })),
         30_000,
@@ -271,7 +397,7 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
     const now = performance.now(),
       elapsed = now - sampleAt;
     if (elapsed < 800) return;
-    const frames = video.getVideoPlaybackQuality?.().totalVideoFrames;
+    const frames = useNative ? drawnFrames : video.getVideoPlaybackQuality?.().totalVideoFrames;
     options.onStats({
       protocol,
       kbps: Math.round((sampleBytes * 8) / elapsed),
@@ -327,7 +453,9 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
         protocol = String(message.video_transport || 'legacy-annexb');
         options.onStats?.({ protocol, session: message.session });
         options.onState('starting');
-        if (protocol === 'raw-v2' || protocol === 'legacy-annexb') startMuxer();
+        nextReset = 0;
+        useNative = !options.grid && !!options.mountCanvas && protocol === 'raw-v2' && message.video_codec === 'h264' && nativePlayback();
+        if (protocol === 'raw-v2' || protocol === 'legacy-annexb') void startPlayback();
         if (message.rtc === true) void startRtc(Number(message.rtc_epoch || 0));
       } else if (message.type === 'rtc_ready') {
         void startRtc(Number(message.rtc_epoch));
@@ -341,17 +469,10 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
       }
       return;
     }
-    if (!player || rtcActive) return;
+    if (rtcActive) return;
     sampleBytes += data.byteLength;
-    if (protocol === 'legacy-annexb') {
-      player.feed({
-        video: new Uint8Array(data),
-        duration: Math.round(1000 / (options.fps || 30)),
-        isLastVideoFrameComplete: true,
-      });
-      if (video.readyState >= 2) reportFrameOnce();
-      return;
-    }
+    if (protocol === 'legacy-annexb') return feedLegacy(data);
+    if (protocol !== 'raw-v2') return;
     try {
       const packet = parseRawPacket(data);
       if (lastSequence !== null && !isNewerSequence(packet.sequence, lastSequence)) return;
@@ -364,16 +485,18 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
       const sequenceGap = lastSequence !== null && (lastSequence + 1) >>> 0 !== packet.sequence;
       const configChanged = lastGeneration !== null && packet.configGeneration !== lastGeneration;
       if (sequenceGap || configChanged || packet.discontinuity) {
-        startup.clear(player);
-        awaitingKeyframe = true;
-        sendToSocket(videoSocket, JSON.stringify({ type: 'player_reset' }));
+        startup.clear(player ?? undefined);
+        decoder?.reset();
+        if (!packet.keyframe) requestKeyframe();
       }
       lastSequence = packet.sequence;
       lastGeneration = packet.configGeneration;
       if (awaitingKeyframe && !packet.keyframe) return;
       if (packet.keyframe) awaitingKeyframe = false;
       if (packet.width && packet.height) options.onStats?.({ width: packet.width, height: packet.height });
+      if (decoder) return decoder.feed(packet);
       startup.feed(player, video, packet);
+      if (!player?.mseReady) return;
       if (video.readyState >= 2) reportFrameOnce();
       if (video.buffered.length) {
         const edge = video.buffered.end(video.buffered.length - 1);
@@ -383,15 +506,16 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
         if (lag > 1.5 && !video.seeking) video.currentTime = edge - 0.12;
       }
     } catch (error) {
-      awaitingKeyframe = true;
-      startup.clear(player);
-      sendToSocket(videoSocket, JSON.stringify({ type: 'player_reset' }));
+      startup.clear(player ?? undefined);
+      decoder?.reset();
+      requestKeyframe();
       options.onNotice(error instanceof Error ? error.message : '视频帧无效');
     }
   }
 
   // Do not wait for another packet after the only frame of a static screen.
-  function reportFrameOnce() {
+  function reportFrameOnce(screen: Screen = video) {
+    setSurface(screen);
     if (frameReported) return;
     clearTimeout(frameTimeout);
     frameReported = true;
@@ -495,7 +619,6 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
     finish?.(false);
     setOwned(false);
     controlSocket = null;
-    viewerControlSockets.delete(viewer);
     if (!socket) return;
     if (held) sendToSocket(socket, JSON.stringify({ type: 'release_control' }));
     socket.onclose = socket.onerror = socket.onmessage = socket.onopen = null;
@@ -510,7 +633,6 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
     const socket = (controlSocket = new WebSocket(
       wsUrl(`/ws/devices/${encodeURIComponent(options.deviceId)}/control`),
     ));
-    viewerControlSockets.set(viewer, socket);
     pending = new Promise<boolean>((resolve) => {
       const timer = window.setTimeout(release, 8000);
       finish = (ok) => {
@@ -592,7 +714,7 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
     acquire,
     release,
     send(data) {
-      if (!owned) return false;
+      if (!owned || !surface) return false;
       const sent = sendToSocket(controlSocket, data);
       if (!sent && !clearing) release();
       if (sent) {
@@ -600,13 +722,7 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
         const targets = synchronizedTargets();
         if (!targets.includes(viewer)) return true;
         for (const target of targets) {
-          if (target !== viewer && target.owned) {
-            const destination = viewerVideos.get(target);
-            if (!destination) continue;
-            const packet = remapInput(data, destination);
-            if (packet && sendToSocket(viewerControlSockets.get(target) || null, packet))
-              watches.get(target)?.control(true);
-          }
+          if (target !== viewer) syncReceivers.get(target)?.(data);
         }
       }
       return sent;
@@ -689,6 +805,6 @@ export function createViewer(video: HTMLVideoElement, options: ViewerOptions): V
       return rtcActive ? 'webrtc' : protocol;
     },
   };
-  viewerVideos.set(viewer, video);
+  syncReceivers.set(viewer, receiveSynced);
   return viewer;
 }

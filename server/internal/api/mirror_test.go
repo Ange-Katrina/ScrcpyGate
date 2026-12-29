@@ -29,9 +29,6 @@ func TestMirrorSockets(t *testing.T) {
 	t.Setenv("SCRCPY_CODEC_PROBE", "false")
 	s, db := fixture(t)
 	admin, key := adminSession(t, s)
-	if _, e := db.Exec("INSERT OR REPLACE INTO settings(key,value) VALUES('video_bandwidth_profile','h264:auto')"); e != nil {
-		t.Fatal(e)
-	}
 	sid, csrf := addViewer(t, s)
 	l, e := net.Listen("tcp", "127.0.0.1:0")
 	if e != nil {
@@ -253,6 +250,9 @@ func TestMirrorSockets(t *testing.T) {
 	if receive(other, "control_lock")["ok"] != true {
 		t.Fatal("takeover failed")
 	}
+	if receive(ctrl, "control_released")["reason"] != "takeover" {
+		t.Fatal("old controller was not notified")
+	}
 	releases := map[byte][]byte{1: touch(1, 1, 60), 2: touch(1, 2, 90), 3: touch(1, 3, 120)}
 	for len(releases) > 0 {
 		got := next()
@@ -278,6 +278,13 @@ func TestMirrorSockets(t *testing.T) {
 	if receive(ctrl, "control_lock")["ok"] != true {
 		t.Fatal("transfer did not target active websocket")
 	}
+	// A delayed release from a different administrator tab must not cancel the transfer.
+	stale, _ := dial("/control", admin)
+	wsjson.Write(ctx, stale, M{"type": "release_control"})
+	if receive(stale, "control_released")["ok"] != false {
+		t.Fatal("a different control connection removed the active lease")
+	}
+	stale.CloseNow()
 	inject(ctrl, touch(0, 1, 21))
 	s.release(id, "admin", otherHello["client_id"].(string), false)
 	inject(ctrl, touch(2, 1, 22))

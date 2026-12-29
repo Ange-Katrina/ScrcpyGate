@@ -4,11 +4,11 @@ import { expect, it, vi } from 'vitest';
 import type { ViewerOptions } from '../../src/media';
 import ViewerTile from '../../src/mirror/ViewerTile.vue';
 
-const media = vi.hoisted(() => ({ key: vi.fn(), setRotation: vi.fn(), options: {} as ViewerOptions }));
+const media = vi.hoisted(() => ({ key: vi.fn(), acquire: vi.fn(), setRotation: vi.fn(), options: {} as ViewerOptions }));
 vi.mock('../../src/media', () => ({
   createViewer: (_video: HTMLVideoElement, options: ViewerOptions) => {
     media.options = options;
-    return { key: media.key, release: vi.fn(), destroy: vi.fn(), setRotation: media.setRotation };
+    return { key: media.key, acquire: media.acquire, release: vi.fn(), destroy: vi.fn(), setRotation: media.setRotation };
   },
 }));
 
@@ -19,6 +19,14 @@ function mountTile() {
     actions: ['watch', 'acquire', 'nav', 'rotate'], moreActions: [], features: {},
   } });
 }
+
+it('does not reacquire a lease when only the player recovers', async () => {
+  const tile = mountTile();
+  await tile.setProps({ watchAuto: true });
+  for (const state of ['starting', 'playing', 'starting', 'playing'] as const) media.options.onState(state);
+  expect(media.acquire).toHaveBeenCalledOnce();
+  tile.unmount();
+});
 
 it('keeps preview and open in the card header and moves control into the menu on narrow tiles', async () => {
   const tile = mountTile();
@@ -107,6 +115,25 @@ it('uses only the active decoder dimensions and preserves manual input rotation 
   expect(ws.style.transform).toBe('rotate(180deg)');
   expect(media.setRotation).toHaveBeenLastCalledWith(180);
   expect(tile.emitted('ratio')?.at(-1)).toEqual([2]);
+  tile.unmount();
+});
+
+it('exposes only the drawn canvas for input until RTC takes over', async () => {
+  const tile = mountTile();
+  const canvas = (await media.options.mountCanvas!(true))!;
+  canvas.width = 720;
+  canvas.height = 1280;
+  media.options.onStats?.({ protocol: 'raw-v2', player: 'webcodecs' });
+  media.options.onState('playing');
+  await nextTick();
+  expect(tile.get('[aria-label^="设备画面"]').element).toBe(canvas);
+  expect(tile.get('video').attributes('tabindex')).toBe('-1');
+  const rtc = await media.options.mountRtc!(true);
+  media.options.onStats?.({ protocol: 'webrtc' });
+  await nextTick();
+  expect(tile.get('[aria-label^="设备画面"]').element).toBe(rtc);
+  await media.options.mountCanvas!(false);
+  expect(tile.find('canvas').exists()).toBe(false);
   tile.unmount();
 });
 
