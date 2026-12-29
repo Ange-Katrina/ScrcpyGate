@@ -26,20 +26,24 @@ import { createViewer, type Viewer, type ViewerState } from '../media';
 import { request } from '../api';
 import { errorText, t, toast } from '../app';
 import Dialog from '../components/Dialog.vue';
-import { alasStatus as formatAlas, canControlDevice, deviceStatus, type MirrorDevice } from './model';
+import { alasStatus as formatAlas, canControlDevice, deviceStatus, displayAngle, type MirrorDevice, type Orientation } from './model';
 
 const props = defineProps<{
   device: MirrorDevice;
   grid: boolean;
+  narrow?: boolean;
+  hideHeader?: boolean;
   fps: number;
-  portrait: boolean;
+  orientation: Orientation;
   controlMode: boolean;
+  synced?: boolean;
   watchAuto: boolean;
   fullscreenAuto: boolean;
   actions: string[];
   moreActions: string[];
   features: Record<string, boolean>;
   alasStatus?: string;
+  alasDetails?: string[];
 }>();
 const emit = defineEmits<{
   stats: [summary: string];
@@ -55,6 +59,7 @@ const emit = defineEmits<{
 const screens: Record<string, HTMLVideoElement | null> = {};
 const rtcMounted = ref(false);
 const tile = ref<HTMLElement>(),
+  stage = ref<HTMLElement>(),
   viewer = shallowRef<Viewer>();
 const state = ref<ViewerState>('idle'),
   owned = ref(false),
@@ -62,13 +67,15 @@ const state = ref<ViewerState>('idle'),
   detail = ref('');
 const fullscreen = ref(false),
   dockHidden = ref(false),
-  ratio = ref(16 / 9),
-  rotation = ref(0),
+  sourceRatio = ref(16 / 9),
+  viewportRatio = ref(1),
+  manualAngle = ref<number>(),
   menu = ref(''),
   textOpen = ref(false),
   textValue = ref('');
 const stats = ref<Record<string, unknown>>({});
 const compact = computed(() => props.grid && !fullscreen.value);
+watch(() => props.hideHeader, () => { menu.value = ''; });
 const activeScreen = computed(() => rtcMounted.value && stats.value.protocol === 'webrtc' ? 'rtc' : 'ws');
 const playing = computed(() => state.value === 'playing');
 const live = computed(() => playing.value || state.value === 'starting' || state.value === 'retrying');
@@ -85,7 +92,7 @@ const status = computed(
 );
 const labels = computed<Record<string, string>>(() => ({
   watch: compact.value
-    ? live.value ? t('停止截图', 'Stop preview') : t('开始截图', 'Preview')
+    ? live.value ? t('停止预览', 'Stop preview') : t('开始预览', 'Preview')
     : live.value ? t('停止观看', 'Stop watching') : t('开始观看', 'Start watching'),
   acquire: owned.value ? t('释放控制', 'Release') : t('获取控制', 'Take control'),
   '@alas': 'ALAS',
@@ -134,7 +141,8 @@ function expandActions(ids: string[]) {
 const secondary = computed(() => expandActions(props.moreActions));
 const visible = computed(() => props.actions.filter((id) =>
   (id !== 'acquire' || allowed.value || owned.value) && (id !== 'more' || secondary.value.length)));
-const gridExtras = computed(() => visible.value.filter((id) => id === 'fullscreen' || id === 'rotate'));
+const gridExtras = computed(() => visible.value.filter((id) =>
+  id === 'fullscreen' || id === 'rotate' || (props.narrow && id === 'acquire')));
 const gridMenu = computed(() => [...gridExtras.value, ...(visible.value.includes('more') ? secondary.value : [])]);
 const diagnostics = computed(() => {
   const s = stats.value;
@@ -186,22 +194,29 @@ async function acquire() {
   if (!(await viewer.value.acquire(force, !force))) toast(t('控制权暂不可用', 'Control is unavailable'), 'info');
 }
 
-// Keep the painted rectangle, input transform and layout aspect ratio in step.
-function rotate(degrees: number) {
-  rotation.value = degrees % 360;
-  viewer.value?.setRotation(rotation.value);
+// Keep the last known dimensions while a decoder is idle or switching transports.
+function measureSource() {
   const v = screens[activeScreen.value];
-  if (v?.videoHeight && v.videoWidth) {
-    ratio.value = Math.abs(rotation.value) % 180 ? v.videoHeight / v.videoWidth : v.videoWidth / v.videoHeight;
-    emit('ratio', ratio.value);
-  }
+  if (v?.videoHeight && v.videoWidth) sourceRatio.value = v.videoWidth / v.videoHeight;
 }
 
-// Automatic portrait orientation only turns landscape frames.
-function orient() {
-  const v = screens[activeScreen.value];
-  rotate(props.portrait && v && v.videoWidth > v.videoHeight ? 90 : 0);
-}
+const rotation = computed(() => manualAngle.value ?? displayAngle(props.orientation, sourceRatio.value, viewportRatio.value));
+const ratio = computed(() => rotation.value % 180 ? 1 / sourceRatio.value : sourceRatio.value);
+watch(rotation, angle => viewer.value?.setRotation(angle));
+watch(ratio, value => emit('ratio', value));
+watch(activeScreen, measureSource, { flush: 'post' });
+watch(() => props.orientation, () => { manualAngle.value = undefined; });
+// Grid layout depends on the emitted ratio, so only a single viewer may adapt to its stage.
+watch([stage, () => props.orientation, () => props.grid], ([element, direction, grid], _, cleanup) => {
+  viewportRatio.value = 1;
+  if (!element || grid || direction !== 'auto' || !window.ResizeObserver) return;
+  const observer = new ResizeObserver(([entry]) => {
+    const { width, height } = entry.contentRect;
+    if (width && height) viewportRatio.value = width / height;
+  });
+  observer.observe(element);
+  cleanup(() => observer.disconnect());
+});
 
 // A fullscreen profile is temporary. The gateway decides whether other viewers prevent a change.
 async function syncFullscreen() {
@@ -295,9 +310,11 @@ async function run(id: string) {
         v.send(Uint8Array.of(7).buffer);
         return;
       case 'reset_view':
-        return orient();
+        manualAngle.value = undefined;
+        return;
       case 'rotate':
-        return rotate(rotation.value + 90);
+        manualAngle.value = (rotation.value + 90) % 360;
+        return;
       case 'auto_control':
         return emit('toggleAuto');
       case 'shot':
@@ -323,7 +340,6 @@ async function mountRtc(mount: boolean) {
   return screens.rtc ?? undefined;
 }
 
-watch([() => props.portrait, activeScreen], orient);
 watch(allowed, (ok) => {
   if (!ok) viewer.value?.release();
 });
@@ -346,6 +362,8 @@ onMounted(() => {
       emit('control', ok);
     },
   });
+  viewer.value.setRotation(rotation.value);
+  emit('ratio', ratio.value);
   emit('ready', viewer.value);
 });
 onBeforeUnmount(() => {
@@ -357,24 +375,35 @@ onBeforeUnmount(() => {
   <article
     ref="tile"
     class="tile"
-    :class="{ compact, playing, owned }"
+    :class="{ compact, playing, owned, synced, bare: compact && hideHeader }"
     :style="{ '--ratio': ratio }"
     @fullscreenchange="syncFullscreen"
     @keydown.esc="menu = ''"
     @focusout="!($event.currentTarget as HTMLElement).contains($event.relatedTarget as Node) && (menu = '')"
   >
-    <header v-if="compact">
-      <i :class="{ online: device.online }" />
-      <strong class="truncate">{{ device.name }}</strong>
+    <header v-if="compact && !hideHeader">
+      <i :class="{ online: device.online }" :title="deviceStatus(device)" />
+      <strong class="truncate" :title="device.name">{{ device.name }}</strong>
       <span class="truncate">{{ deviceStatus(device) }}</span>
-      <button v-if="visible.includes('acquire')" data-action="acquire" :disabled="disabled('acquire')"
+      <small v-if="alasStatus" class="alas-state" :data-state="alasStatus"
+        :title="alasDetails?.join('\n')" :aria-label="'ALAS · ' + formatAlas(alasStatus)">
+        <Bot /><b>{{ formatAlas(alasStatus) }}</b>
+      </small>
+      <button v-if="!narrow && visible.includes('acquire')" data-action="acquire" :disabled="disabled('acquire')"
         :title="labels.acquire" :aria-label="labels.acquire" :class="{ active: owned }" @click="run('acquire')">
         <MousePointerClick />
       </button>
-      <button v-if="gridMenu.length" class="extras" :data-action="visible.includes('more') ? 'more' : 'grid-tools'" :title="labels.more" :aria-label="labels.more"
+      <button v-if="visible.includes('watch')" data-action="watch" :disabled="disabled('watch')"
+        :class="{ stop: live }" :title="labels.watch" :aria-label="labels.watch" @click="run('watch')">
+        <component :is="icons.watch" />
+      </button>
+      <button data-action="open" :title="t('打开', 'Open')" :aria-label="t('打开', 'Open')" @click="$emit('open')">
+        <MonitorUp />
+      </button>
+      <button v-if="gridMenu.length" :data-action="visible.includes('more') ? 'more' : 'grid-tools'" :title="labels.more" :aria-label="labels.more"
         :aria-expanded="!!menu" @click="run('more')"><Ellipsis /></button>
     </header>
-    <div class="stage" @pointerdown="menu = ''">
+    <div ref="stage" class="stage" @pointerdown="menu = ''">
       <div class="screen">
         <video
           v-for="kind in rtcMounted ? ['rtc', 'ws'] : ['ws']"
@@ -388,7 +417,7 @@ onBeforeUnmount(() => {
           :aria-label="kind === activeScreen ? t('设备画面', 'Device screen') + ' ' + device.name : undefined"
           :class="{ turned: rotation % 180 !== 0, 'pointer-events-none opacity-0': kind !== activeScreen }"
           :style="{ transform: 'rotate(' + rotation + 'deg)' }"
-          @resize="kind === activeScreen && orient()"
+          @resize="kind === activeScreen && measureSource()"
         />
         <div v-if="!playing" class="overlay">
           <LoaderCircle v-if="live" class="spin" />
@@ -399,7 +428,9 @@ onBeforeUnmount(() => {
             {{ state === 'error' ? t('重试', 'Retry') : labels.watch }}
           </button>
         </div>
-        <span v-if="owned && compact" class="control-dot">{{ t('控制中', 'In control') }}</span>
+        <span v-if="owned && compact" class="control-dot">
+          {{ synced ? t('同步中', 'Synced') : t('控制中', 'In control') }}
+        </span>
       </div>
     </div>
     <footer v-if="compact || visible.length">
@@ -409,16 +440,7 @@ onBeforeUnmount(() => {
         </strong>
         <span v-if="features.status_quality !== false">{{ diagnostics }}</span>
       </div>
-      <div v-if="compact" class="pair">
-        <button v-if="visible.includes('watch')" data-action="watch" :disabled="disabled('watch')"
-          :class="{ stop: live }" :aria-label="labels.watch" @click="run('watch')">
-          <component :is="icons.watch" /><span>{{ labels.watch }}</span>
-        </button>
-        <button data-action="open" :aria-label="t('打开', 'Open')" @click="$emit('open')">
-          <MonitorUp /><span>{{ t('打开', 'Open') }}</span>
-        </button>
-      </div>
-      <div v-else-if="!dockHidden" class="dock">
+      <div v-if="!compact && !dockHidden" class="dock">
         <template v-for="id in visible" :key="id">
           <div v-if="id === 'nav'" role="group" data-action="nav" :aria-label="labels.nav">
             <button v-for="key in navActions" :key="key" :data-action="key" :disabled="disabled(key)"
@@ -450,6 +472,10 @@ onBeforeUnmount(() => {
         <ChevronUp v-if="dockHidden" /><ChevronDown v-else />
       </button>
       <div v-if="menu" class="popup" role="group">
+        <div v-if="compact && alasDetails?.length" class="alas-details">
+          <strong>ALAS</strong>
+          <div v-for="item in alasDetails" :key="item">{{ item }}</div>
+        </div>
         <button v-for="id in compact ? gridMenu : secondary" :key="id" :data-action="id" :disabled="disabled(id)" @click="run(id)">
           <component :is="icons[id]" v-if="icons[id]" />{{ labels[id] }}
         </button>
@@ -478,13 +504,13 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 .compact {
-  min-height: 175px;
   padding: 4px;
   gap: 5px;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 11px;
 }
+.compact.bare { padding: 0; gap: 0; overflow: hidden; }
 .compact.playing {
   border-color: var(--blue);
   box-shadow: 0 10px 28px -14px #007aff73;
@@ -492,6 +518,11 @@ onBeforeUnmount(() => {
 .compact.owned {
   box-shadow: inset 0 0 0 1px var(--solid);
 }
+.compact.synced {
+  border-color: var(--sync-color);
+  box-shadow: inset 0 0 0 1px var(--sync-color);
+}
+.synced .control-dot { background: var(--sync-color); }
 .tile:fullscreen {
   width: 100vw;
   height: 100dvh;
@@ -500,11 +531,13 @@ onBeforeUnmount(() => {
 header {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 1px 4px 0;
-  height: 21px;
-  font-size: 13px;
+  flex: none;
+  gap: 3px;
+  padding-left: 4px;
+  height: var(--tile-header, 28px);
+  font-size: var(--ui-font);
 }
+header strong { margin: 0 4px; }
 header i {
   flex: none;
   width: 7px;
@@ -519,23 +552,37 @@ header i.online {
 header span {
   margin-left: auto;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--ui-meta);
+}
+.alas-state {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 3px;
+  padding: 3px 5px;
+  border-radius: 6px;
+  color: var(--muted);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  font-size: var(--ui-meta);
+}
+.alas-state svg.lucide { width: 15px; height: 15px; }
+.alas-state[data-state='running'] { color: var(--success); }
+.alas-state:is([data-state='paused'], [data-state='waiting'], [data-state='updating']) { color: var(--warning); }
+.alas-state:is([data-state='error'], [data-state='missing'], [data-state='disconnected']) { color: var(--danger); }
+.alas-details {
+  font-size: var(--ui-meta);
+  padding: 4px 6px;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--border);
 }
 header button {
   flex: none;
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 24px;
+  width: min(var(--tile-header, 28px), 22cqw);
+  height: 100%;
   border-radius: 6px;
   color: var(--primary);
-}
-@media (hover: hover) {
-  .compact:not(:hover, :focus-within) .extras:not([aria-expanded='true']) {
-    position: absolute;
-    right: 5px;
-    opacity: 0;
-  }
 }
 .stage {
   position: relative;
@@ -569,11 +616,6 @@ header button {
   background: #000;
   color: #fff;
 }
-.tile:not(.playing) .screen {
-  width: 100%;
-  height: 100%;
-  aspect-ratio: auto;
-}
 video {
   display: block;
   position: absolute;
@@ -584,6 +626,8 @@ video {
   height: 100%;
   outline: none;
 }
+/* The input handler owns touch gestures only while the device is under control. */
+.compact:not(.owned) video { touch-action: auto !important; }
 .tile:not(.playing) video {
   opacity: 0;
 }
@@ -630,7 +674,7 @@ video.turned {
   color: #fff;
   padding: 3px 8px;
   pointer-events: none;
-  font-size: 12px;
+  font-size: var(--ui-meta);
 }
 footer {
   position: relative;
@@ -658,7 +702,7 @@ footer {
   gap: 10px;
   min-width: 0;
   white-space: nowrap;
-  font: 12px/1.6 system-ui;
+  font: var(--ui-meta)/1.6 system-ui;
   color: var(--muted);
   overflow: auto;
 }
@@ -678,7 +722,6 @@ footer {
   box-shadow: 0 10px 28px #0000001a;
 }
 .dock button,
-.pair button,
 .popup button {
   display: flex;
   flex: none;
@@ -686,13 +729,13 @@ footer {
   justify-content: center;
   gap: 5px;
   border-radius: 8px;
-  font-size: 12px;
-  font-weight: 550;
+  font-size: var(--ui-meta);
+  font-weight: var(--ui-weight);
   padding: 0 8px;
   min-height: 32px;
   white-space: nowrap;
 }
-.dock svg.lucide, .pair svg.lucide {
+.dock svg.lucide {
   width: 14px;
   height: 14px;
 }
@@ -714,9 +757,10 @@ footer {
   opacity: .65;
 }
 .dock small {
-  font-size: 10px;
+  font-size: var(--ui-meta);
   font-weight: 400;
 }
+header button:hover:enabled,
 .dock button:hover:enabled,
 .popup button:hover:enabled,
 .active {
@@ -733,7 +777,7 @@ footer {
   background: #30d1581f;
 }
 .dock [data-state]:is([data-state='error'], [data-state='missing'], [data-state='disconnected']),
-.dock .stop, .pair .stop {
+.dock .stop, header .stop {
   color: var(--danger);
   background: #ff453a1a;
   border-color: #ff453a55;
@@ -753,22 +797,6 @@ footer {
   box-shadow: 0 2px 12px #0002;
 }
 .toggle:hover { background: var(--blue); }
-.pair {
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
-  gap: 4px;
-  width: 100%;
-}
-.pair button {
-  min-height: 36px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow);
-}
-.pair button:hover:enabled {
-  border-color: currentColor;
-}
 .popup {
   position: absolute;
   right: 9px;
@@ -785,11 +813,12 @@ footer {
   box-shadow: 0 10px 35px #081a3933;
   z-index: 3;
 }
-.compact footer { position: static; }
+.compact footer { display: contents; }
 .compact .popup {
-  top: 28px;
+  max-width: min(260px, 90%);
+  top: calc(var(--tile-header, 28px) + 8px);
   bottom: auto;
-  max-height: calc(100% - 34px);
+  max-height: calc(100% - var(--tile-header, 28px) - 12px);
 }
 @container viewer (max-width: 970px) {
   .dock .caption, .dock small, .dock button::before { display: none; }
@@ -812,14 +841,25 @@ footer {
   .dock button { min-width: 38px; }
 }
 @container viewer (max-width: 280px) {
-  .pair span, header span { display: none; }
+  header span { display: none; }
   header strong { margin-right: auto; }
 }
+@container viewer (max-width: 265px) {
+  .alas-state b { display: none; }
+  .alas-state { padding: 2px; }
+}
+/* Preserve distinguishing suffixes such as device numbers when names are truncated. */
+@container viewer (max-width: 190px) {
+  header strong { direction: rtl; text-align: left; }
+}
+@container viewer (max-width: 160px) {
+  header { gap: 1px; padding-left: 2px; }
+  header button { width: min(24px, 20cqw); }
+  .alas-state { padding: 0; background: none; }
+  header strong { margin-left: 2px; font-size: var(--ui-meta); }
+}
 @media (pointer: coarse), (max-width: 720px) {
-  .dock button, .popup button, .pair button { min-height: 44px; }
-  header, header button { height: 32px; }
-  header button { width: 32px; }
-  .compact .popup { top: 38px; max-height: calc(100% - 44px); }
+  .dock button, .popup button { min-height: 44px; }
   .stage { padding: 5px; }
   .screen { box-shadow: 0 0 0 4px var(--bg), 0 0 0 5px var(--border); }
 }

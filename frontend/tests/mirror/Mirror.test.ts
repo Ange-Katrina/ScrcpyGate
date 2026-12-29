@@ -103,6 +103,26 @@ describe('mirror workbench', () => {
     history.replaceState(null, '', '/mirror');
   });
 
+  it('opens only authorized ALAS links and consumes the initial selection once', async () => {
+    history.replaceState(null, '', '/mirror?alas=Unbound');
+    const page = mountWorkbench();
+    await flushPromises();
+    expect(page.get('.editor').text()).toBe('Unbound');
+    expect(location.search).toBe('');
+    page.unmount();
+    session.is_admin = false;
+    history.replaceState(null, '', '/mirror?device=a&alas=Unbound');
+    const user = mountWorkbench();
+    await flushPromises();
+    expect(user.find('.editor').exists()).toBe(false);
+    user.unmount();
+    history.replaceState(null, '', '/mirror?device=a&alas=Demo');
+    const allowed = mountWorkbench();
+    await flushPromises();
+    expect(allowed.get('.editor').text()).toBe('Demo');
+    allowed.unmount();
+  });
+
   it('updates counts during a snapshot request and resyncs on presence reconnect', async () => {
     const page = mountWorkbench();
     const send = (detail: object) => document.dispatchEvent(new CustomEvent('scrcpygate:event', { detail }));
@@ -168,6 +188,265 @@ describe('mirror workbench', () => {
     page.unmount();
   });
 
+  it('keeps single and console directions separate and never links implicitly', async () => {
+    const page = mountWorkbench();
+    await flushPromises();
+    await page.get('.direction').setValue('portrait');
+    await page.get('[data-layout="grid"]').trigger('click');
+    expect(page.get<HTMLSelectElement>('.direction').element.value).toBe('device');
+    await page.get('.direction').setValue('landscape');
+    const fit = page.get('[data-grid="fit"]');
+    const slider = page.get<HTMLInputElement>('.zoom');
+    expect(fit.attributes('aria-pressed')).toBe('false');
+    expect(slider.element.value).toBe('40');
+    expect(page.get<HTMLElement>('.tiles.flow .tile').element.style.width).toBe('522px');
+    await slider.setValue('30');
+    await fit.trigger('click');
+    expect(fit.attributes('aria-pressed')).toBe('true');
+    await fit.trigger('click');
+    expect(slider.element.value).toBe('30');
+    expect(page.get<HTMLElement>('.tiles.flow .tile').element.style.width).toBe('394px');
+    await fit.trigger('click');
+    await slider.setValue('50');
+    expect(fit.attributes('aria-pressed')).toBe('false');
+    expect(JSON.parse(localStorage.getItem('scrcpygate-workspace:desktop:operator')!).zoom).toBe(50);
+    await page.get('[data-device="b"]').trigger('click');
+    await flushPromises();
+    expect(page.findAll('video')).toHaveLength(1);
+    expect(page.get<HTMLSelectElement>('.direction').element.value).toBe('portrait');
+    await page.get('[data-config="Demo"]').trigger('click');
+    expect(page.get('[data-layout="split"]').attributes('aria-pressed')).toBe('false');
+    expect(page.find('[data-layout="single"]').exists()).toBe(false);
+    expect(page.get<HTMLElement>('.workspace').element.style.display).toBe('none');
+    page.unmount();
+  });
+
+  it('hides all preview headers without remounting viewers or removing the restore button', async () => {
+    const page = mountWorkbench();
+    await flushPromises();
+    await page.get('[data-layout="grid"]').trigger('click');
+    const viewer = state.viewers.get('a')!;
+    const button = page.get('[data-grid="headers"]');
+    await button.trigger('click');
+    expect(page.find('.tile header').exists()).toBe(false);
+    expect(page.findAll('.tile.bare')).toHaveLength(3);
+    expect(button.attributes('aria-label')).toBe('显示设备栏');
+    await button.trigger('click');
+    expect(page.findAll('.tile header')).toHaveLength(3);
+    expect(viewer.destroy).not.toHaveBeenCalled();
+    page.unmount();
+  });
+
+  it('retains preview zoom at both endpoints independently of ALAS', async () => {
+    for (const value of ['20', '150']) {
+      const page = mountWorkbench();
+      await flushPromises();
+      await page.get('[data-layout="grid"]').trigger('click');
+      const slider = page.get<HTMLInputElement>('.zoom');
+      expect([slider.element.min, slider.element.max, slider.element.step]).toEqual(['20', '150', '5']);
+      await slider.setValue(value);
+      page.unmount();
+      const again = mountWorkbench();
+      await flushPromises();
+      expect(again.get<HTMLInputElement>('.zoom').element.value).toBe(value);
+      expect(localStorage.getItem('scrcpygate-alas-scale:operator')).toBeNull();
+      again.unmount();
+    }
+  });
+
+  it('remembers ALAS zoom separately and removes the toolbar outside the editor', async () => {
+    localStorage.setItem('scrcpygate-alas-scale:operator', 'bad');
+    const page = mountWorkbench();
+    await flushPromises();
+    expect(page.find('.alas-tools').exists()).toBe(false);
+    await page.get('[data-config="Demo"]').trigger('click');
+    const slider = page.get<HTMLInputElement>('.bar .alas-tools input');
+    expect(slider.element.value).toBe('100');
+    await slider.setValue('80');
+    expect(page.get<HTMLElement>('.edit-area').element.style.getPropertyValue('--alas-scale')).toBe('0.8');
+    expect(localStorage.getItem('scrcpygate-alas-scale:operator')).toBe('80');
+    expect(localStorage.getItem('scrcpygate-grid-scale')).toBeNull();
+    await page.get('[data-layout="grid"]').trigger('click');
+    expect(page.find('.alas-tools').exists()).toBe(false);
+    page.unmount();
+    const again = mountWorkbench();
+    await flushPromises();
+    await again.get('[data-config="Demo"]').trigger('click');
+    expect(again.get<HTMLInputElement>('.alas-tools input').element.value).toBe('80');
+    await again.get('#alas-controls > button').trigger('click');
+    expect(again.get('.alas-tools output').text()).toBe('100%');
+    again.unmount();
+  });
+
+  it('shows ALAS only on the bound card and honors status visibility', async () => {
+    const page = mountWorkbench();
+    await flushPromises();
+    await page.get('[data-layout="grid"]').trigger('click');
+    expect(page.findAll('.alas-state')).toHaveLength(1);
+    expect(page.get('.tile header .alas-state').attributes('data-state')).toBe('running');
+    expect(page.get('.alas-state').attributes('title')).toBe('Demo · 运行中');
+    await page.get('.tile header [aria-expanded]').trigger('click');
+    expect(page.get('.alas-details').text()).toContain('Demo · 运行中');
+    state.toggles = { status_alas: false };
+    await page.get('button[aria-label="刷新设备"]').trigger('click');
+    await flushPromises();
+    expect(page.find('.alas-state').exists()).toBe(false);
+    expect(page.find('.alas-details').exists()).toBe(false);
+    page.unmount();
+  });
+
+  it('keeps account expiry beside preferences and shows remaining days only near expiry', async () => {
+    const page = mountWorkbench();
+    try {
+      await flushPromises();
+      const button = page.get('.side-options .expiry');
+      expect(button.attributes('title')).toContain('长期有效');
+      expect(button.text()).toBe('');
+      session.expires_at = Math.floor(Date.now() / 1000) + 2 * 86400;
+      await flushPromises();
+      expect(button.attributes('data-state')).toBe('urgent');
+      expect(button.text()).toBe('2天');
+      await button.trigger('click');
+      expect(page.findComponent({ name: 'Account' }).exists()).toBe(true);
+    } finally {
+      session.expires_at = null;
+      page.unmount();
+    }
+  });
+
+  it('stops at four full desktop rows, refits the headers and allows five only when zoomed out', async () => {
+    vi.stubGlobal('innerWidth', 1920);
+    vi.stubGlobal('innerHeight', 868); // Before the first resize, paneSize uses the window dimensions.
+    const linked = ['a', 'b', 'c', 'd', 'e', 'f'];
+    state.rows.push(...linked.slice(3).map(id => ({ ...state.rows[0], id })));
+    localStorage.setItem('scrcpygate-workspace:desktop:operator', JSON.stringify({
+      mode: 'split', linked, width: 0.6, gridDirection: 'landscape',
+    }));
+    const page = mountWorkbench();
+    try {
+      await flushPromises();
+      const bar = page.get('.divider.pane');
+      const width = () => Number(bar.attributes('aria-valuenow'));
+      const card = () => page.get<HTMLElement>('.tiles.column .tile').element.style;
+      expect(page.findAll('.tiles.column .tile')).toHaveLength(6);
+      expect(width()).toBe(317);
+      await bar.trigger('keydown', { key: 'Home' });
+      expect(width()).toBe(317);
+      expect(card().height).toBe('202px');
+      await bar.trigger('keydown', { key: 'ArrowRight' });
+      expect(width()).toBe(333);
+      expect(card().width).toBe('309px');
+      expect(parseFloat(card().height)).toBeGreaterThan(202);
+      const headers = page.get('[data-grid="headers"]');
+      await headers.trigger('click');
+      expect(width()).toBe(382);
+      expect(card().height).toBe('202px');
+      await headers.trigger('click');
+      expect(width()).toBe(317);
+      await page.get('.zoom').setValue('20');
+      expect(width()).toBe(241);
+      expect(parseFloat(card().height)).toBeCloseTo(159.2);
+      await bar.trigger('keydown', { key: 'ArrowLeft' });
+      expect(width()).toBe(241);
+      await page.get('[data-grid="fit"]').trigger('click');
+      expect(width()).toBe(317);
+      expect(card().height).toBe('202px');
+      await page.get('[data-device="f"]').trigger('click');
+      await page.get('[data-device="e"]').trigger('click');
+      await page.get('.zoom').setValue('20');
+      expect(page.findAll('.tiles.column .tile')).toHaveLength(4);
+      expect(width()).toBe(317);
+      expect(card().height).toBe('202px');
+    } finally {
+      page.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('restores split proportions and permitted cards without starting streams or control', async () => {
+    const page = mountWorkbench();
+    await flushPromises();
+    await page.get('[data-layout="split"]').trigger('click');
+    await page.get('[data-device="b"]').trigger('click');
+    await page.get('[data-device="a"]').trigger('click');
+    await page.get('[data-grid="fit"]').trigger('click');
+    const divider = page.get('.divider.pane');
+    await divider.trigger('keydown', { key: 'ArrowLeft' });
+    const width = divider.attributes('aria-valuenow');
+    await page.get('.close-side').trigger('click');
+    await page.get('[data-grid="control"]').trigger('click');
+    page.unmount();
+    state.viewers.clear();
+    state.rows = state.rows.filter(d => d.id !== 'a');
+
+    const restored = mountWorkbench();
+    await flushPromises();
+    expect(restored.get('.divider.pane').attributes('aria-valuenow')).toBe(width);
+    expect(restored.find('.sidebar.collapsed').exists()).toBe(true);
+    expect(restored.get('[data-grid="fit"]').attributes('aria-pressed')).toBe('true');
+    expect(restored.get('[data-grid="control"]').attributes('aria-pressed')).toBe('false');
+    expect(restored.findAll('.tile header strong').map(el => el.text())).toEqual(['Android b']);
+    expect(state.viewers.get('b')!.start).not.toHaveBeenCalled();
+    expect(state.controls()).toEqual([]);
+    restored.unmount();
+
+    history.replaceState(null, '', '/mirror?device=c');
+    const direct = mountWorkbench();
+    await flushPromises();
+    expect(direct.find('.divider.pane').exists()).toBe(false);
+    expect(direct.get('[data-device="c"]').attributes('aria-pressed')).toBe('true');
+    direct.unmount();
+  });
+
+  it('isolates layouts by account and screen and ignores invalid preferences', async () => {
+    const key = 'scrcpygate-workspace:phone:operator';
+    localStorage.setItem(key, JSON.stringify({ mode: 'grid', zoom: 5000, automatic: true, width: -1 }));
+    localStorage.setItem('scrcpygate-workspace:desktop:operator', '{broken');
+    const desktop = mountWorkbench();
+    await flushPromises();
+    expect(desktop.find('.grid-tools').exists()).toBe(false);
+    desktop.unmount();
+    vi.stubGlobal('innerWidth', 390);
+    try {
+      const phone = mountWorkbench();
+      await flushPromises();
+      expect(phone.get<HTMLInputElement>('.zoom').element.value).toBe('40');
+      expect(phone.get('[data-grid="fit"]').attributes('aria-pressed')).toBe('true');
+      phone.unmount();
+      session.username = 'another';
+      const other = mountWorkbench();
+      await flushPromises();
+      expect(other.find('.grid-tools').exists()).toBe(false);
+      other.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps the mobile split drawer open across selections until done or opening one device', async () => {
+    vi.stubGlobal('innerWidth', 390);
+    const page = mountWorkbench();
+    try {
+      await flushPromises();
+      await page.get('.open-side').trigger('click');
+      await page.get('[data-layout="split"]').trigger('click');
+      for (const [id, count] of [['a', 1], ['b', 2], ['a', 1]] as const) {
+        await page.get(`[data-device="${id}"]`).trigger('click');
+        await flushPromises();
+        expect(page.get('.sidebar.opened [aria-live="polite"]').text()).toContain(String(count));
+      }
+      expect(page.get('[data-device="a"]').attributes('aria-pressed')).toBe('false');
+      await page.get('.close-side.done').trigger('click');
+      expect(page.find('.sidebar.opened').exists()).toBe(false);
+      expect(page.get('[data-device="b"]').attributes('aria-pressed')).toBe('true');
+      await page.get('.tile [data-action="open"]').trigger('click');
+      expect(page.get('[data-layout="split"]').attributes('aria-pressed')).toBe('false');
+    } finally {
+      page.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keeps the active video in the split view, and appends a second device as previews', async () => {
     const page = mountWorkbench();
     await flushPromises();
@@ -230,6 +509,8 @@ describe('mirror workbench', () => {
       b = state.viewers.get('b')!;
     expect(state.viewers.get('c')!.acquire).not.toHaveBeenCalled();
     await page.get('[data-grid="sync"]').trigger('click');
+    expect(page.get('[data-grid="sync"]').text()).toContain('同步 2 台');
+    expect(page.findAll('.tile.synced .control-dot').map(dot => dot.text())).toEqual(['同步中', '同步中']);
     expect(state.controls()).toHaveLength(2);
     expect(state.controls()).toContain(a);
     expect(state.controls()).toContain(b);
@@ -238,6 +519,8 @@ describe('mirror workbench', () => {
     await flushPromises();
     expect(a.destroy).toHaveBeenCalledOnce();
     expect(b.destroy).not.toHaveBeenCalled();
+    expect(page.find('.tile.synced').exists()).toBe(false);
+    expect(page.get('[data-grid="sync"]').attributes('aria-pressed')).toBe('false');
     expect(state.controls()).toEqual([]);
     page.unmount();
   });

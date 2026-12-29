@@ -9,6 +9,7 @@ const props = defineProps<{
   devices: MirrorDevice[];
   selected: string;
   linked: string[];
+  drawer: boolean;
   instances: Instance[];
   current: string;
   mode: Layout;
@@ -16,8 +17,10 @@ const props = defineProps<{
   loading: boolean;
 }>();
 defineEmits<{
-  select: [id: string]; instance: [item: Instance]; split: []; close: []; quality: []; alasSettings: [];
+  select: [id: string]; instance: [item: Instance]; split: []; close: []; quality: []; alasSettings: []; account: [];
 }>();
+const multiSelect = computed(() => props.mode === 'split' && session.is_admin);
+const choosing = computed(() => props.drawer && multiSelect.value);
 const rows = computed(() => Object.fromEntries(props.devices.map((d) => [d.id, d])));
 const configs = computed(() => Object.fromEntries(props.instances.map((c) => [c.config_name, c])));
 
@@ -28,25 +31,28 @@ function controlLabel(device: MirrorDevice) {
 }
 
 const expiry = computed(() => {
-  if (!session.expires_at) return { state: 'permanent', text: t('长期有效', 'No expiration') };
-  const days = Math.ceil((session.expires_at * 1000 - Date.now()) / 86400000);
-  const state = days <= 3 ? 'expired' : days <= 7 ? 'warn' : 'ok';
-  const duration = `${Math.abs(days)} ${Math.abs(days) === 1 ? 'day' : 'days'}`;
-  if (days < 0) return { state, text: t(`已过期 ${-days} 天`, `Expired ${duration} ago`) };
-  return { state, text: days ? t(`剩余 ${days} 天`, `${duration} left`) : t('已过期', 'Expired') };
+  const end = session.expires_at;
+  const label = t('账户有效期', 'Account expiry') + ' · ' + (end ? dateTime(end) : t('长期有效', 'No expiration'));
+  if (!end) return { label };
+  const days = Math.ceil((end * 1000 - Date.now()) / 86400000);
+  if (days > 7) return { label };
+  const text = days <= 0 ? t('过期', 'Exp.') : t(days + '天', days + 'd');
+  return { label, text, state: days <= 3 ? 'urgent' : 'warn' };
 });
 
 </script>
 <template>
   <aside class="flex shrink-0 flex-col" :aria-label="t('设备与实例', 'Devices and instances')">
     <div class="lists">
-      <h2>
+      <h2 :class="{ choosing }">
         {{ t('设备', 'Devices') }}
-        <span>{{ devices.length }}{{ t(' 台', '') }}</span>
+        <span v-if="choosing" aria-live="polite">{{ t('已选 ' + linked.length + ' 台', linked.length + ' selected') }}</span>
+        <span v-else>{{ devices.length }}{{ t(' 台', '') }}</span>
         <a v-if="session.is_admin" href="/devices?add=1" :aria-label="t('添加设备', 'Add device')">
           <Plus />
         </a>
-        <button class="close-side" :aria-label="t('关闭侧栏', 'Close sidebar')" @click="$emit('close')">
+        <button v-if="choosing" class="close-side done" @click="$emit('close')">{{ t('完成', 'Done') }}</button>
+        <button v-else class="close-side" :aria-label="t('关闭侧栏', 'Close sidebar')" @click="$emit('close')">
           <PanelLeftClose />
         </button>
       </h2>
@@ -57,7 +63,7 @@ const expiry = computed(() => {
         <button
           class="row"
           :data-device="id"
-          :aria-pressed="mode === 'split' ? linked.includes(id) : mode !== 'alas' && selected === id"
+          :aria-pressed="multiSelect ? linked.includes(id) : mode !== 'alas' && selected === id"
           @click="$emit('select', id)"
         >
           <span class="icon"><MonitorSmartphone /></span>
@@ -97,15 +103,17 @@ const expiry = computed(() => {
       <button @click="$emit('quality')"><SlidersHorizontal />{{ t('画面设置', 'Quality') }}</button>
       <button v-if="alas" @click="$emit('alasSettings')"><Bot />{{ t('ALAS 设置', 'ALAS settings') }}</button>
     </div>
-    <details>
-      <summary><Settings />{{ t('投屏偏好', 'Mirror preferences') }}<ChevronDown /></summary>
-      <div class="preferences">
-        <slot name="preferences" />
-      </div>
-    </details>
-    <div class="expiry">
-      <CalendarDays />{{ t('账户有效期', 'Account expiry') }}
-      <span :data-state="expiry.state" :title="session.expires_at ? dateTime(session.expires_at) : expiry.text">{{ expiry.text }}</span>
+    <div class="side-options">
+      <details>
+        <summary><Settings />{{ t('投屏偏好', 'Mirror preferences') }}<ChevronDown /></summary>
+        <div class="preferences">
+          <slot name="preferences" />
+        </div>
+      </details>
+      <button class="expiry" :data-state="expiry.state" :title="expiry.label" :aria-label="expiry.label" @click="$emit('account')">
+        <template v-if="expiry.text">{{ expiry.text }}</template>
+        <CalendarDays v-else />
+      </button>
     </div>
   </aside>
 </template>
@@ -117,7 +125,7 @@ aside {
   overflow-y: auto;
   background: var(--bg);
   border-right: 1px solid var(--border);
-  font-size: 13px;
+  font-size: var(--ui-font);
 }
 .lists {
   flex: 1;
@@ -132,14 +140,26 @@ h2 {
   gap: 6px;
   padding-left: 10px;
   margin: 0 0 4px;
-  font-size: 12px;
-  font-weight: 650;
+  font-size: var(--ui-meta);
+  font-weight: var(--ui-weight);
   color: color-mix(in srgb, var(--text) 75%, transparent);
+}
+h2.choosing {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg);
+}
+.close-side.done {
+  width: auto;
+  min-width: 48px;
+  color: var(--primary);
+  background: var(--soft);
 }
 h2 span {
   margin-right: auto;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--ui-meta);
   font-weight: 400;
 }
 h2 a, .close-side {
@@ -157,7 +177,7 @@ ul + h2 { margin: 14px 0 6px; }
   border-radius: 8px;
   background: var(--segment);
   color: var(--text);
-  font-size: 11px;
+  font-size: var(--ui-meta);
   min-height: 30px;
   padding: 0 10px;
 }
@@ -165,14 +185,14 @@ ul + h2 { margin: 14px 0 6px; }
   background: var(--soft);
   color: var(--primary);
 }
-.row, .shortcuts button, details, .expiry {
+.row, .shortcuts button, .expiry {
   min-width: 0;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 12px;
   flex: none;
 }
-h2 a:hover, .close-side:hover, .shortcuts button:hover, summary:hover, .row:enabled:hover {
+h2 a:hover, .close-side:hover, .shortcuts button:hover, summary:hover, .expiry:hover, .row:enabled:hover {
   background: var(--hover);
 }
 .row {
@@ -204,8 +224,8 @@ h2 a:hover, .close-side:hover, .shortcuts button:hover, summary:hover, .row:enab
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.row strong { font-size: 13px; line-height: 18px; font-weight: 600; }
-small, .state { color: var(--muted); font-size: 11px; line-height: 15px; }
+.row strong { font-size: var(--ui-font); line-height: 18px; font-weight: 600; }
+small, .state { color: var(--muted); font-size: var(--ui-meta); line-height: 15px; }
 small { grid-column: 2; }
 .state { grid-area: 1 / 3 / 3 / 4; min-width: 0; }
 .state::before {
@@ -234,28 +254,49 @@ small { grid-column: 2; }
   min-height: 40px;
   font-weight: 600;
 }
-summary, .expiry { min-height: 40px; padding: 0 10px; }
-summary { list-style: none; cursor: pointer; border-radius: 11px; }
-summary::-webkit-details-marker { display: none; }
-summary svg:last-child, .expiry span { margin-left: auto; }
-details[open] summary svg:last-child { transform: rotate(180deg); }
-.preferences { margin: 0 10px; border-top: 1px solid var(--border); }
-.expiry span {
-  padding: 5px 10px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--success);
-  background: color-mix(in srgb, currentColor 12%, transparent);
+.side-options {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px;
+  gap: 6px;
+  flex: none;
+  min-width: 0;
 }
-.expiry [data-state='permanent'] { color: var(--primary); }
-.expiry [data-state='expired'] { color: var(--danger); }
-.expiry [data-state='warn'] { color: var(--warning); }
+details {
+  grid-area: 1 / 1 / 2 / 3;
+  min-width: 0;
+}
+summary {
+  margin-right: 50px;
+  min-height: 42px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  list-style: none;
+  cursor: pointer;
+  border-radius: 11px;
+}
+summary::-webkit-details-marker { display: none; }
+summary svg:last-child { margin-left: auto; }
+details[open] summary svg:last-child { transform: rotate(180deg); }
+.preferences { margin: 4px 0 0; padding: 0 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; }
+.expiry {
+  grid-area: 1 / 2;
+  align-self: start;
+  justify-content: center;
+  min-height: 42px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.expiry[data-state='urgent'] { color: var(--danger); }
+.expiry[data-state='warn'] { color: var(--warning); }
+@media (max-height: 420px) {
+  .lists:has(.split) { min-height: 112px; }
+}
 @media (max-height: 680px) {
   .row { padding-block: 5px; }
 }
 @media (max-width: 640px), (pointer: coarse) {
   h2 a, .close-side { width: 44px; height: 44px; }
-  .split, .shortcuts button, summary { min-height: 44px; }
+  .split, .shortcuts button, .expiry, summary { min-height: 44px; }
 }
 </style>

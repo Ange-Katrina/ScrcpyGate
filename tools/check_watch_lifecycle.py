@@ -298,6 +298,15 @@ def check_mirror(page, url):
     video[0].send(packet(frame, 1))
     wait_frame(page, 320)
     webrtc(page, video, messages, frame)
+    direction = page.locator(".bar .direction")
+    for mode in ("portrait", "landscape"):
+        direction.select_option(mode)
+        page.wait_for_function("""portrait => {
+            const video = document.querySelector('video[aria-label]');
+            const box = video.parentElement.getBoundingClientRect();
+            const ratio = video.videoWidth / video.videoHeight;
+            return Math.abs(box.width / box.height - (portrait ? 1 / ratio : ratio)) < 0.01;
+        }""", arg=mode == "portrait")
     # Use the real touch path on list grips and pane separators.
     cdp = page.context.new_cdp_session(page)
 
@@ -321,8 +330,27 @@ def check_mirror(page, url):
     field = page.locator(".edit-area input")
     field.fill("draft")
     expect(field).to_have_value("draft")
-    if page.locator('[data-layout="split"]').get_attribute("aria-pressed") == "false":
-        page.locator('[data-layout="split"]').click()
+    tools = page.locator(".bar .alas-tools")
+    expect(tools.locator("#alas-actions button")).to_be_visible()
+    link = tools.locator("a")
+    expect(link).to_have_attribute("target", "_blank")
+    assert "alas=Demo" in link.get_attribute("href")
+    page.once("dialog", lambda dialog: dialog.dismiss())
+    tools.locator("#alas-actions button").click()
+    expect(field).to_have_value("draft")
+    scale = tools.locator("input")
+    area = page.locator(".edit-area")
+    fixed = area.bounding_box()
+    for _ in range(4):
+        scale.press("ArrowLeft")
+    expect(scale).to_have_value("80")
+    assert area.bounding_box() == fixed
+    assert field.evaluate("el => getComputedStyle(el.closest('.alas-editor')).zoom") == "0.8"
+    expect(field).to_have_value("draft")
+    split = page.locator('[data-layout="split"]')
+    expect(split).to_have_attribute("aria-pressed", "false")
+    expect(page.locator(".workspace")).to_be_hidden()
+    split.click()
     expect(field).to_have_value("draft")
     expect(page.locator(".edit-area h2")).to_have_text("Demo")
     divider = page.get_by_role("separator").last
@@ -337,6 +365,24 @@ def check_mirror(page, url):
     assert pane.bounding_box()["width"] > width
     page.set_viewport_size({"width": 390, "height": 844})
     expect(divider).to_have_attribute("aria-orientation", "horizontal")
+    tools.locator(".toggle").click()
+    expect(scale).to_have_value("80")
+    rotate = tools.locator(".rotate")
+    expect(rotate).to_be_visible()
+    rotate.click()
+    expect(rotate).to_have_attribute("aria-pressed", "true")
+    assert page.locator(".edit-area").evaluate('''el => {
+        const frame = el.querySelector('.edit-content')
+        return Math.abs(frame.offsetWidth - el.clientHeight) <= 1 &&
+          Math.abs(frame.offsetHeight - el.clientWidth) <= 1 &&
+          Math.abs(frame.getBoundingClientRect().left - el.getBoundingClientRect().left) <= 2
+    }''')
+    expect(field).to_have_value("draft")
+    rotate.click()
+    expect(rotate).to_have_attribute("aria-pressed", "false")
+    tools.locator(".reset").click()
+    expect(scale).to_have_value("100")
+    page.keyboard.press("Escape")
     height = pane.bounding_box()["height"]
     drag(divider, dy=52)
     assert pane.bounding_box()["height"] > height
@@ -346,12 +392,75 @@ def check_mirror(page, url):
     with page.expect_response("**/api/alas/config-fields*"):
         page.locator('[data-config="Second"]').click()
     expect(page.locator(".edit-area h2")).to_have_text("Second")
+    with page.expect_response("**/api/alas/config-fields*"):
+        tools.locator("#alas-actions button").click()
+    with page.expect_popup() as opened:
+        link.click()
+    popup = opened.value
+    assert "alas=Second" in popup.url and "device=test1" in popup.url
+    popup.close()
     assert len(video) == 1
     page.locator('[data-device="test2"]').click()
     await_count(page, video, 3)
     expect(page.locator("video")).to_have_count(2)
     for v in video[1:]:
         v.send(packet(frame, 1))
+    # A manual split belongs to the user, even when a preview changes size.
+    field = page.locator(".edit-area .field-row input").first
+    field.fill("pending")
+    fit = page.locator("[data-grid=fit]")
+    divider.press("Home")
+    assert pane.bounding_box()["width"] < page.locator(".panes").bounding_box()["width"] * 0.28
+    page.wait_for_function("document.querySelector('.tile').offsetWidth === 128")
+    assert pane.locator(".tile header").first.evaluate("""header =>
+        header.scrollWidth <= header.clientWidth && header.querySelector('strong').offsetWidth > 0
+    """)
+    zoom = page.locator(".bar .zoom")
+    zoom.press("End")
+    expect(zoom).to_have_value("150")
+    zoom.press("Home")
+    expect(zoom).to_have_value("20")
+    zoom.press("ArrowRight")
+    expect(zoom).to_have_value("25")
+    drag(divider, dx=354 - pane.bounding_box()["width"])
+    page.wait_for_function("document.querySelector('.tile').offsetWidth === 330")
+    tiles = pane.locator(".tile")
+    assert tiles.first.bounding_box()["x"] == tiles.last.bounding_box()["x"] == pane.bounding_box()["x"] + 12
+    assert tiles.first.evaluate('''tile => {
+        const header = tile.querySelector('header')
+        const chrome = matchMedia('(pointer: coarse)').matches ? 51 : 43
+        return header.querySelector('[data-action="watch"]') && header.querySelector('[data-action="open"]')
+            && tile.offsetHeight - tile.querySelector('.stage').offsetHeight === chrome
+    }''')
+    drag(divider, dx=286)
+    fixed = pane.bounding_box()["width"]
+    assert fixed == 640
+    editor = page.locator(".edit-area")
+    editor_box = editor.bounding_box()
+    for pressed in ("true", "false"):
+        fit.click()
+        expect(fit).to_have_attribute("aria-pressed", pressed)
+        assert pane.bounding_box()["width"] == fixed
+        assert editor.bounding_box() == editor_box
+        page.wait_for_function("auto => (document.querySelector('.tile').offsetWidth > 330) === auto",
+                               arg=pressed == "true")
+    expect(zoom).to_have_value("25")
+    drag(divider, dx=56)
+    # Linked workspaces stay in a single column even when two cards could fit.
+    assert tiles.first.bounding_box()["x"] == tiles.last.bounding_box()["x"]
+    assert tiles.first.bounding_box()["y"] < tiles.last.bounding_box()["y"]
+    headers = page.locator('[data-grid="headers"]')
+    headers.click()
+    expect(tiles.locator('header')).to_have_count(0)
+    assert tiles.first.evaluate("el => el.offsetHeight === el.querySelector('.stage').offsetHeight + 2")
+    headers.click()
+    expect(tiles.locator('header')).to_have_count(2)
+    zoom.evaluate("""el => { el.value = '40'; el.dispatchEvent(new Event('input', { bubbles: true })); }""")
+    expect(field).to_have_value("pending")
+    divider.press("End")
+    assert page.locator(".edit-area").evaluate("el => el.scrollWidth <= el.clientWidth")
+    expect(field).to_have_value("pending")
+    divider.dblclick()
     page.locator("[data-grid=control]").click()
     sync = page.locator("[data-grid=sync]")
     buttons = page.locator("[data-action=acquire]")
@@ -361,19 +470,81 @@ def check_mirror(page, url):
     buttons.last.click()
     sync.click()
     expect(sync).to_have_attribute("aria-pressed", "true")
+    expect(sync).to_have_text("同步 2 台")
+    expect(page.locator(".tile.synced .control-dot")).to_have_text(["同步中", "同步中"])
     offset = len(messages)
     page.locator("video").first.click()
     await_count(page, messages, offset + 4)
     targets = {item[0] for item in messages[offset:] if isinstance(item, tuple)}
     assert targets == {c.url for c in control} and len(targets) == 2, targets
     page.set_viewport_size({"width": 390, "height": 844})
-    assert page.locator(".grid-tools").evaluate("(row)=>row.scrollWidth<=row.clientWidth")
+    expect(page.locator("[data-grid=fit]")).to_be_visible()
+    for width in (320, 375, 390):
+        page.set_viewport_size({"width": width, "height": 844})
+        tools.locator(".toggle").click()
+        expect(scale).to_be_visible()
+        assert tools.locator("#alas-controls").evaluate("el => el.scrollWidth <= el.clientWidth")
+        page.keyboard.press("Escape")
+        assert tiles.evaluate_all('''items => items.length === 2 && items.every(tile => {
+            const header = tile.querySelector('header')
+            return header.scrollWidth <= header.clientWidth && header.querySelector('strong').offsetWidth > 0
+                && tile.offsetHeight - tile.querySelector('.stage').offsetHeight === 51
+        })''')
+        assert page.locator(".grid-tools").evaluate("(row)=>row.scrollWidth<=row.clientWidth")
+        assert page.locator(".bar").evaluate("(bar)=>bar.clientHeight < 60 && bar.scrollWidth <= bar.clientWidth")
     control[1].send(json.dumps({"type": "control_released"}))
     expect(sync).to_be_disabled()
     expect(sync).to_have_attribute("aria-pressed", "false")
+    expect(page.locator(".tile.synced")).to_have_count(0)
     page.get_by_role("button", name="展开设备列表").click()
-    expect(page.locator('.sidebar [data-device="test1"]')).to_be_visible()
+    sidebar = page.locator(".sidebar.opened")
+    expiry = sidebar.locator(".expiry")
+    expect(expiry).to_be_visible()
+    assert expiry.bounding_box()["y"] == sidebar.locator("summary").bounding_box()["y"]
+    assert sidebar.evaluate("el => el.scrollWidth <= el.clientWidth")
+    expect(sidebar.locator('[data-device="test1"]')).to_be_visible()
+    for count in (3, 2):
+        sidebar.locator('[data-device="test3"]').click()
+        expect(sidebar.get_by_text(f"已选 {count} 台")).to_be_visible()
+    sidebar.get_by_role("button", name="完成").click()
+    expect(page.locator(".sidebar")).to_be_hidden()
     assert page.evaluate("document.body.scrollWidth<=innerWidth")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.locator('[data-layout="grid"]').click()
+    expect(fit).to_have_attribute("aria-pressed", "false")
+    expect(page.locator(".zoom")).to_have_value("40")
+    tiles = page.locator(".tiles .tile")
+    expect(tiles).to_have_count(3)  # Two playing devices and one idle slot.
+    page.wait_for_function("document.querySelector('.tile').offsetWidth === 522")
+    before = tiles.first.bounding_box()
+    assert before["x"] == pane.bounding_box()["x"] + 12
+    assert before["y"] == page.locator(".bar").bounding_box()["height"] + 12
+    assert tiles.nth(1).bounding_box()["x"] - before["x"] == 534
+    assert tiles.last.bounding_box()["y"] - before["y"] == before["height"] + 12
+    playing = page.locator(".tiles .tile.playing")
+    expect(playing).to_have_count(2)
+    expect(tiles.last.locator('header [data-action="watch"]')).to_have_attribute("aria-label", "开始预览")
+    expect(tiles.last.locator('header [data-action="open"]')).to_be_visible()
+    playing.first.locator('header [data-action="watch"]').click()
+    expect(playing).to_have_count(1)
+    assert tiles.first.bounding_box() == before
+    fit.click()
+    expect(fit).to_have_attribute("aria-pressed", "true")
+    assert tiles.first.bounding_box()["y"] == before["y"]
+    assert tiles.first.bounding_box()["width"] == tiles.last.bounding_box()["width"]
+    fit.click()
+    assert tiles.first.bounding_box() == before
+    # Mobile selection stays separate from the desktop console, and restores without control.
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.reload()
+    expect(page.locator(".workspace.split .tile")).to_have_count(2)
+    strip = page.locator(".tiles.carousel")
+    expect(strip).to_be_visible()
+    assert strip.evaluate("el => el.scrollWidth > el.clientWidth && el.scrollHeight <= el.clientHeight")
+    drag(strip, dx=-235)
+    page.wait_for_function("document.querySelector('.carousel').scrollLeft > 200")
+    expect(page.locator(".tile.playing, .tile.synced, .tile.owned")).to_have_count(0)
+    expect(page.locator('[data-grid="control"]')).to_have_attribute("aria-pressed", "false")
     print("Linked views and synchronized controls OK")
 
 
