@@ -42,7 +42,7 @@ def compose_model(env_file):
         raise PreflightError("The LAN preset requires local Linux Docker, not a remote Docker context.")
     result = command(
         ["docker", "compose", "--project-name", PROJECT, "--env-file", str(env_file),
-         "-f", "compose.build.yaml", "-f", "compose.rtc.yaml", "-f", "compose.rtc.lan.yaml",
+         "-f", "rtc/lab.yaml",
          "config", "--format", "json"],
         "Cannot render the LAN preset. Check Docker Compose 2.24+ and the two required .env.rtc-lab settings.",
     )
@@ -90,7 +90,6 @@ def preflight(env_file):
     env = service["environment"]
     if any(env.get(k) for k in ("INITIAL_ADMIN_PASSWORD", "INITIAL_ADMIN_PASSWORD_FILE",
                                 "ALAS_TOKEN_ENCRYPTION_KEY", "ALAS_TOKEN_ENCRYPTION_KEY_PREVIOUS",
-                                "GEO_LICENSE_KEY", "GEO_LICENSE_KEY_PREVIOUS", "GEO_LICENSE_KEY_FILE",
                                 "SCRCPYGATE_CONFIG_FILE")) or service.get("build", {}).get("args", {}).get("PIP_INDEX_URL"):
         raise PreflightError("The LAN preset must not inherit deployment credentials or runtime files.")
     volumes = {volume["target"]: volume for volume in service["volumes"]}

@@ -1,4 +1,4 @@
-// Package storage owns the generation-three SQLite database and credential formats.
+// Package storage owns the SQLite database and credential formats.
 package storage
 
 import (
@@ -26,18 +26,21 @@ import (
 //go:embed schema.sql
 var schema string
 
+//go:embed upgrade_v3.sql
+var upgradeV3 string
+
 type Store struct {
 	*sql.DB
 	Dir        string
 	deviceSalt string
 }
 
-// openSQLite shares the file permissions and per-connection pragmas between both databases.
-func openSQLite(dir, name string) (*sql.DB, error) {
+// Open uses a single WAL database for settings, sessions, audit and the codec cache.
+func Open(dir string) (*Store, error) {
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return nil, e
 	}
-	path, e := filepath.Abs(filepath.Join(dir, name))
+	path, e := filepath.Abs(filepath.Join(dir, "webscrcpy.db"))
 	if e != nil {
 		return nil, e
 	}
@@ -56,29 +59,6 @@ func openSQLite(dir, name string) (*sql.DB, error) {
 		return nil, e
 	}
 	db.SetMaxOpenConns(8)
-	return db, nil
-}
-
-// OpenCodecCache shares the disposable Python cache without blocking the main database.
-func OpenCodecCache(dir string) (*sql.DB, error) {
-	db, err := openSQLite(dir, "codec-cache.db")
-	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(1)
-	if _, err = db.Exec("PRAGMA busy_timeout=300; CREATE TABLE IF NOT EXISTS avc (id TEXT PRIMARY KEY, expires INTEGER, report TEXT)"); err != nil {
-		db.Close()
-		return nil, err
-	}
-	return db, nil
-}
-
-// Open uses SQLite writer serialization, a busy timeout on each connection and WAL readers.
-func Open(dir string) (*Store, error) {
-	db, e := openSQLite(dir, "webscrcpy.db")
-	if e != nil {
-		return nil, e
-	}
 	s := &Store{DB: db, Dir: dir}
 	if e = s.setup(); e != nil {
 		db.Close()
@@ -87,26 +67,33 @@ func Open(dir string) (*Store, error) {
 	return s, nil
 }
 
-// setup initializes an empty database or a copy of the supported Python schema atomically.
+// setup serializes schema upgrades with the same immediate transaction as initialization.
 func (s *Store) setup() error {
-	var version, count int
-	if e := s.QueryRow("PRAGMA user_version").Scan(&version); e != nil {
-		return e
-	}
-	if e := s.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table'").Scan(&count); e != nil {
-		return e
-	}
-	if (version != 0 || count > 0) && version != 3 {
-		return fmt.Errorf("unsupported schema %d, upgrade with ScrcpyGate 2f9cbad first", version)
-	}
-	if _, e := s.Exec("PRAGMA journal_mode=WAL"); e != nil {
-		return e
+	if _, err := s.Exec("PRAGMA journal_mode=WAL"); err != nil {
+		return err
 	}
 	tx, e := s.Begin()
 	if e != nil {
 		return e
 	}
 	defer tx.Rollback()
+	var version, count int
+	if e = tx.QueryRow("PRAGMA user_version").Scan(&version); e != nil {
+		return e
+	}
+	if version == 0 {
+		if e = tx.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table'").Scan(&count); e != nil {
+			return e
+		}
+	}
+	if (version != 0 || count > 0) && version != 3 && version != 4 {
+		return fmt.Errorf("unsupported database schema %d (expected 3 or 4)", version)
+	}
+	if version == 3 {
+		if _, e = tx.Exec(upgradeV3); e != nil {
+			return fmt.Errorf("upgrade database from version 3: %w", e)
+		}
+	}
 	if _, e = tx.Exec(schema); e != nil {
 		return e
 	}
@@ -248,57 +235,36 @@ func CheckPassword(password, stored string) bool {
 	return e == nil && subtle.ConstantTimeCompare(want, got) == 1
 }
 
-// PruneInitialPassword expires the bootstrap file without extending its lifetime on restart.
-func (s *Store) PruneInitialPassword(now time.Time) {
-	path := filepath.Join(s.Dir, "initial_admin_password.txt")
-	if info, err := os.Lstat(path); err == nil && (info.Mode()&os.ModeSymlink != 0 || info.Mode().IsRegular() && now.Sub(info.ModTime()) >= 24*time.Hour) {
-		os.Remove(path)
-	}
+// SetupRequired closes enrollment as soon as any account exists.
+func (s *Store) SetupRequired() (bool, error) {
+	var empty bool
+	err := s.QueryRow("SELECT NOT EXISTS(SELECT 1 FROM users)").Scan(&empty)
+	return empty, err
 }
 
-// InitAdmin returns a generated password only to the invocation that actually created the account.
-func (s *Store) InitAdmin(password string, writeFile bool) (string, error) {
-	tx, e := s.Begin()
-	if e != nil {
-		return "", e
+// InitAdmin commits the first account and any bundled bindings as a single write.
+func (s *Store) InitAdmin(password string) (bool, error) {
+	if password == "" {
+		return false, errors.New("administrator password required")
+	}
+	hash := HashPassword(password)
+	tx, err := s.Begin()
+	if err != nil {
+		return false, err
 	}
 	defer tx.Rollback()
-	s.PruneInitialPassword(time.Now())
-	var count int
-	if e = tx.QueryRow("SELECT count(*) FROM users WHERE role='admin'").Scan(&count); e != nil || count > 0 {
-		return "", e
+	result, err := tx.Exec("INSERT INTO users(username,password_hash,role,created_at) SELECT 'admin',?,'admin',? WHERE NOT EXISTS(SELECT 1 FROM users)", hash, time.Now().Format(time.DateTime))
+	if err != nil {
+		return false, err
 	}
-	generated := password == ""
-	if generated {
-		password = Token(24)
-	} else if len([]rune(password)) < 12 {
-		return "", errors.New("administrator password must have at least 12 characters")
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return false, err
 	}
-	if _, e = tx.Exec("INSERT INTO users(username,password_hash,role,created_at,must_change_password) VALUES('admin',?,'admin',?,?)", HashPassword(password), time.Now().Format(time.DateTime), generated); e != nil {
-		return "", e
-	}
-	if !generated {
-		return "", tx.Commit()
-	}
-	path := filepath.Join(s.Dir, "initial_admin_password.txt")
-	if writeFile {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err != nil {
-			return "", err
-		}
-		_, e = f.WriteString(password + "\n")
-		if err = f.Close(); e == nil {
-			e = err
+	if os.Getenv("SCRCPYGATE_FULL") == "true" {
+		if err = initBundle(tx); err != nil {
+			return false, err
 		}
 	}
-	if e == nil {
-		e = tx.Commit()
-	}
-	if e != nil {
-		if writeFile {
-			os.Remove(path)
-		}
-		return "", e
-	}
-	return password, nil
+	err = tx.Commit()
+	return err == nil, err
 }

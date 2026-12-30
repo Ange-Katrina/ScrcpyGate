@@ -27,11 +27,9 @@ func TestTouchWheel(t *testing.T) {
 // TestMirrorSockets connects real browser sockets to a loopback scrcpy pair and changes permissions in flight.
 func TestMirrorSockets(t *testing.T) {
 	t.Setenv("SCRCPY_CODEC_PROBE", "false")
+	t.Setenv("SG_RTC_ENABLED", "false")
 	s, db := fixture(t)
 	admin, key := adminSession(t, s)
-	if _, e := db.Exec("INSERT OR REPLACE INTO settings(key,value) VALUES('video_bandwidth_profile','h264:auto')"); e != nil {
-		t.Fatal(e)
-	}
 	sid, csrf := addViewer(t, s)
 	l, e := net.Listen("tcp", "127.0.0.1:0")
 	if e != nil {
@@ -129,8 +127,44 @@ func TestMirrorSockets(t *testing.T) {
 		}
 		return c, hello
 	}
+	events, _, e := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/events", &websocket.DialOptions{HTTPHeader: http.Header{"Cookie": {"wsid=" + admin}, "Origin": {server.URL}}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer events.CloseNow()
+	receive(events, "hello")
+	// Only actual video connections count. Control changes share the event socket.
+	checkViewers := func(want int) {
+		t.Helper()
+		for {
+			var m M
+			if err := wsjson.Read(ctx, events, &m); err != nil {
+				t.Fatal(err)
+			}
+			if m["type"] != "viewer_count" {
+				continue
+			}
+			if len(m) != 3 || m["device_id"] != pub || m["viewer_count"] != float64(want) {
+				t.Fatal("unexpected viewer count or private fields", m)
+			}
+			return
+		}
+	}
 	video, hello := dial("/video?rtc=1&viewer_token="+token, sid)
-	if hello["video_transport"] != "raw-v2" || hello["rtc"] == true || hello["video_upstream"] != "adb-direct" {
+	checkViewers(1)
+	// Closing the previous socket first must not turn its later cleanup into a failure or stop this viewer.
+	for _, tc := range []struct {
+		body string
+		code int
+	}{
+		{`{}`, 400}, {`{"viewer_token":"retired"}`, 200},
+	} {
+		w = call(s, "POST", prefix+"/mirror/stop-self", tc.body, sid, csrf)
+		if w.Code != tc.code || tc.code == 200 && !strings.Contains(w.Body.String(), `"stopped":false`) {
+			t.Fatal(w.Code, w.Body)
+		}
+	}
+	if hello["video_transport"] != "raw-v2" || hello["rtc"] == true || hello["video_upstream"] != "adb-direct" || hello["rtc_fallback_reason"] != "disabled" {
 		t.Fatal(hello)
 	}
 	typ, wire, e := video.Read(ctx)
@@ -217,6 +251,9 @@ func TestMirrorSockets(t *testing.T) {
 	if receive(other, "control_lock")["ok"] != true {
 		t.Fatal("takeover failed")
 	}
+	if receive(ctrl, "control_released")["reason"] != "takeover" {
+		t.Fatal("old controller was not notified")
+	}
 	releases := map[byte][]byte{1: touch(1, 1, 60), 2: touch(1, 2, 90), 3: touch(1, 3, 120)}
 	for len(releases) > 0 {
 		got := next()
@@ -242,6 +279,13 @@ func TestMirrorSockets(t *testing.T) {
 	if receive(ctrl, "control_lock")["ok"] != true {
 		t.Fatal("transfer did not target active websocket")
 	}
+	// A delayed release from a different administrator tab must not cancel the transfer.
+	stale, _ := dial("/control", admin)
+	wsjson.Write(ctx, stale, M{"type": "release_control"})
+	if receive(stale, "control_released")["ok"] != false {
+		t.Fatal("a different control connection removed the active lease")
+	}
+	stale.CloseNow()
 	inject(ctrl, touch(0, 1, 21))
 	s.release(id, "admin", otherHello["client_id"].(string), false)
 	inject(ctrl, touch(2, 1, 22))
@@ -283,6 +327,7 @@ func TestMirrorSockets(t *testing.T) {
 			t.Fatal("access not revoked", e)
 		}
 	}
+	checkViewers(0)
 	var n int
 	if e = db.QueryRow("SELECT count(*) FROM control_locks").Scan(&n); e != nil || n != 0 {
 		t.Fatal(n, e)

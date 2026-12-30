@@ -25,10 +25,10 @@ Do not present PR checks as proof that the tagged image has been published. -->
 | Artifact | Reference |
 | --- | --- |
 | Source | <!-- Link to the release tag or full source commit --> |
-| Verified Docker image | <!-- ghcr.io/ange-katrina/scrcpygate@sha256:<verified digest> --> |
+| Verified Docker image | <!-- ghcr.io/neanc/scrcpygate@sha256:<verified digest> --> |
 | Architectures | <!-- List the architectures verified for this exact image --> |
 
-Server deployment is manual. Follow the [deployment guide](https://github.com/Ange-Katrina/ScrcpyGate/blob/main/docs/deployment/ci-cd.md#deploy-manually).
+Server deployment is manual. Follow the [deployment guide](https://github.com/NEANC/ScrcpyGate/blob/master/docs/deployment/ci-cd.md#deploy-manually).
 
 ## Full changelog
 

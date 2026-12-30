@@ -30,6 +30,13 @@ func TestAccountAdministration(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	var created string
+	if e = db.QueryRow("SELECT created_at FROM users WHERE username='staff'").Scan(&created); e != nil {
+		t.Fatal(e)
+	}
+	if me := call(s, "GET", "/api/me", "", sid, ""); !strings.Contains(me.Body.String(), `"created_at":"`+created+`"`) {
+		t.Fatal("missing account creation time")
+	}
 	update(`{"username":"staff","password":"demo-changed-password"}`, 400)
 	update(`{"username":"staff","alas_visible":false,"expires_at":123}`, 200)
 	if w := call(s, "GET", "/api/me", "", sid, ""); w.Code != 401 {
@@ -65,7 +72,14 @@ func TestAccountAdministration(t *testing.T) {
 	if s.canDevice("staff", "d", false) {
 		t.Fatal("admin grants survived demotion")
 	}
+	if _, e = db.Exec("INSERT INTO oidc_links VALUES('staff','https://id.example','viewer')"); e != nil {
+		t.Fatal(e)
+	}
 	update(`{"username":"staff","password":"demo-changed-password","current_password":"demo-login-password"}`, 200)
+	var linked bool
+	if e = db.QueryRow("SELECT EXISTS(SELECT 1 FROM oidc_links WHERE username='staff')").Scan(&linked); e != nil || linked {
+		t.Fatal("password reset left an external login", e)
+	}
 	if w = call(s, "DELETE", path+"/staff", `{"current_password":"demo-login-password"}`, admin, key); w.Code != 200 || strings.Contains(w.Body.String(), `"staff"`) {
 		t.Fatal(w.Code, w.Body)
 	}

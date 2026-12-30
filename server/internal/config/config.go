@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"go.yaml.in/yaml/v3"
 	"io"
+	"net/netip"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -14,16 +16,39 @@ import (
 )
 
 type Config struct {
-	file  map[string]string
-	saved atomic.Pointer[map[string]any]
+	file    map[string]string
+	sources map[string]string
+	saved   atomic.Pointer[map[string]any]
 }
 
 // Load flattens the six supported groups without allowing credentials in runtime YAML.
 func Load() (*Config, error) {
-	c := &Config{file: map[string]string{}}
+	c := &Config{file: map[string]string{}, sources: map[string]string{}}
 	if c.Bool("SCRCPYGATE_COMPOSE_DEFAULTS", false) {
 		c.file["VIDEO_QUEUE_SOFT_LIMIT"] = "0"
+		c.sources["VIDEO_QUEUE_SOFT_LIMIT"] = "compose"
 		c.file["MAX_VIDEO_CONNECTIONS_PER_USER"] = "4"
+		c.sources["MAX_VIDEO_CONNECTIONS_PER_USER"] = "compose"
+		if public := c.String("PUBLIC_BASE_URL", ""); public != "" {
+			if u, err := url.Parse(public); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && rtcAddress(u.Hostname(), true) {
+				c.file["SG_RTC_PUBLIC_HOST"] = u.Hostname()
+				c.sources["SG_RTC_PUBLIC_HOST"] = "compose"
+			}
+			c.file["TRUST_PROXY"] = "true"
+			if route, err := os.ReadFile("/proc/net/route"); err == nil {
+				if ip := bridgeGateway(string(route)); ip != "" {
+					c.file["TRUSTED_PROXY_IPS"] = ip
+				}
+			}
+		}
+		// Only deployment addresses identify the host. The container gateway and viewer IP do not.
+		for _, host := range []string{environment("WEB_SCRCPY_BIND"), c.file["SG_RTC_PUBLIC_HOST"]} {
+			if ip, err := netip.ParseAddr(host); err == nil && ip.Is4() && ip.IsPrivate() {
+				c.file["SG_RTC_LAN_IP"] = host
+				c.sources["SG_RTC_LAN_IP"] = "compose"
+				break
+			}
+		}
 	}
 	path := os.Getenv("SCRCPYGATE_CONFIG_FILE")
 	if path == "" {
@@ -51,16 +76,31 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("invalid configuration group %q", group)
 		}
 		for k, v := range m {
-			if !strings.Contains(" "+names+" ", " "+k+" ") {
+			if !names[k] {
 				return nil, fmt.Errorf("invalid setting %q", k)
 			}
 			c.file[k] = v
+			c.sources[k] = "yaml"
 		}
 	}
 	return c, nil
 }
 
-var fields = map[string]string{}
+// bridgeGateway trusts only the host end of the Docker bridge, not sibling containers.
+func bridgeGateway(routes string) string {
+	for line := range strings.Lines(routes) {
+		cols := strings.Fields(line)
+		if len(cols) < 4 || cols[1] != "00000000" {
+			continue
+		}
+		// Linux renders the route in native byte order on the supported amd64 and arm64 images.
+		n, err := strconv.ParseUint(cols[2], 16, 32)
+		if err == nil && n != 0 {
+			return netip.AddrFrom4([4]byte{byte(n), byte(n >> 8), byte(n >> 16), byte(n >> 24)}).String()
+		}
+	}
+	return ""
+}
 
 // Apply publishes an immutable runtime_options_v1 snapshot to concurrent readers.
 func (c *Config) Apply(raw []byte) error {
@@ -72,20 +112,8 @@ func (c *Config) Apply(raw []byte) error {
 	return nil
 }
 
-// environment preserves explicit Compose overrides including a reset to the inherited value.
+// environment returns a deployment value with surrounding whitespace removed.
 func environment(key string) string {
-	name := ""
-	switch key {
-	case "SG_AUTO_UPLINK_MBPS":
-		name = "AUTO_UPLINK_MBPS"
-	case "SG_RTC_ENABLED", "SG_RTC_TARGET", "SG_RTC_LAN_IP", "SG_RTC_PUBLIC_HOST", "SG_RTC_PUBLIC_PORT":
-		name = key
-	}
-	if name != "" {
-		if v, ok := strings.CutPrefix(os.Getenv("SCRCPYGATE_COMPOSE_"+name), "set:"); ok {
-			return strings.TrimSpace(v)
-		}
-	}
 	return strings.TrimSpace(os.Getenv(key))
 }
 
@@ -117,12 +145,12 @@ func (c *Config) Encoder(raw string) *Config {
 			values[k] = v
 		}
 	}
-	for _, key := range strings.Fields(fields["encoder"] + " webrtc") {
-		if v, ok := local[key]; ok {
+	for key, v := range local {
+		if key == "webrtc" || fields["encoder"][key] {
 			values[key] = v
 		}
 	}
-	copy := &Config{file: c.file}
+	copy := &Config{file: c.file, sources: c.sources}
 	copy.saved.Store(&values)
 	return copy
 }

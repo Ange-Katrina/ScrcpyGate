@@ -1,139 +1,123 @@
-# Configuration
+# Optional settings
 
-ScrcpyGate configuration has three layers.
+[Deployment guide](guide.md) · [简体中文](configuration.zh.md) · [Example](../../.env.example)
 
-1. Compose deployment settings cover the image, host port, data directory and network mode.
-2. Application environment settings cover security, ADB, mirroring, logging and ALAS limits.
-3. Database settings are owned by the admin console and SQLite.
+## Start without configuration files
 
-A normal installation does not need a `.env` file. Application settings use code defaults and `.env` is only for overrides.
-Both Compose entrypoints load `.env` through an optional `env_file`. A missing file is allowed. This requires Docker Compose 2.24.0 or newer.
+Local deployments need no `.env` file. For a public HTTPS proxy, create `.env` beside the selected Compose file and set your own URL.
 
-## Recommended settings
+```dotenv
+PUBLIC_BASE_URL=https://gate.example.com
+```
 
-| Use case | Variable | Default | Notes |
-| --- | --- | --- | --- |
-| Host bind | `WEB_SCRCPY_BIND` | `127.0.0.1` | In bridge mode this controls the published host address. The container still listens on `0.0.0.0:5000`. |
-| Host port | `WEB_SCRCPY_PORT` | `5000` | Published host port in bridge mode. |
-| Data path | `WEB_SCRCPY_DATA_HOST` | `./data` | Host path for the Compose bind mount. |
-| Public URL | `PUBLIC_BASE_URL` | empty | Complete HTTP/HTTPS URL behind the reverse proxy. |
-| Image | `SCRCPYGATE_IMAGE` | `ghcr.io/ange-katrina/scrcpygate:dev` | A tag or digest may be used. |
-| ADB | `ADB_AUTOCONNECT` | `true` | Allows the network ADB `adb connect` fallback. |
-| ADB | `ADB_SERVER_SOCKET` | empty | Reuses a host ADB server only with host networking. |
-| ADB | `ADB_PATH` | empty | Finds `adb` through `PATH` when empty. |
-| Mirroring | `SCRCPY_STREAM_MODE` | `raw` | Keeps Raw v2 as the default transport. |
-| ALAS recovery | `ALAS_HEALTH_CHECK_ENABLED` | `true` | Enables the daily ALAS status check and conservative recovery pass. |
-| ALAS recovery | `ALAS_HEALTH_CHECK_INTERVAL_SECONDS` | `86400` | Check interval. Values are clamped to 5 minutes–7 days. |
-| ALAS recovery | `ALAS_HEALTH_CHECK_STARTUP_DELAY_SECONDS` | `60` | Delay before the first pass after application startup. |
-| Logging | `LOG_LEVEL` | `INFO` | Application log level. |
-| Documentation | `ENABLE_API_DOCS` | `false` | Enables the API documentation endpoints. |
+Apply changes with `docker compose up -d --wait scrcpygate` or `docker compose -f compose.full.yaml up -d --wait scrcpygate`. A process restart alone retains the old environment. The [Nginx example](guide.md#security-model) uses a proxy on the Docker host.
 
-## Runtime settings in the admin console
+## Overrides
 
-Each page saves its own overrides. Choose **Inherit** and save to remove an override.
+| Variable | Default | When to change it |
+| --- | --- | --- |
+| `WEB_SCRCPY_PORT` | Host TCP 5000 | Change a conflicting port and update the proxy upstream |
+| `WEB_SCRCPY_BIND` | `127.0.0.1` | Bind a protected LAN address for a remote proxy and restrict sources |
+| `TRUSTED_PROXY_IPS` | With a public URL, trust only the host end of the Docker bridge | For another proxy, enter the actual source IP seen by the gateway. Separate multiple IPs with commas |
+| `WEB_SCRCPY_DATA_HOST` | Project-specific `data` volume | Use an absolute writable directory when migrating |
+| `SCRCPYGATE_IMAGE` | `ghcr.io/neanc/scrcpygate:latest` | Select a [versioned or local image](ci-cd.md#deploy-manually) matching the project files |
+| `ALAS_IMAGE` | `ghcr.io/neanc/alas-alpine-runtime:latest` | Select the ALAS runtime version independently (Linux amd64) |
+| `ALAS_REPO_PATH` | `./AzurLaneAutoScript` | Writable ALAS checkout containing `gui.py`. Relative paths resolve beside the full Compose file |
+| `REDROID_IMAGE` | `redroid/redroid:12.0.0-latest` | Select a ReDroid image compatible with the existing Android data |
+| `SCRCPYGATE_WS_ONLY` | `false` | Force WebSocket video with `true`. Remove the UDP mapping too if unused |
+| `SG_RTC_UDP_PORT` | `5001` | Change the shared host and container [WebRTC](../../rtc/README.md) UDP port |
+| `SG_RTC_LAN_IP` | First private IPv4 from `WEB_SCRCPY_BIND`, then `PUBLIC_BASE_URL` | Set the Docker host IPv4 reachable by devices and LAN viewers if missing or if the URL points to a separate proxy |
+| `SG_RTC_PUBLIC_HOST` | Host from `PUBLIC_BASE_URL` if suitable | Use a separate IPv4 address or DNS name for UDP |
+| `SG_RTC_PUBLIC_PORT` | Follows `SG_RTC_UDP_PORT` | Change only for an external UDP port mapping. Web ports are ignored |
+| `ADB_SERVER_SOCKET` | The gateway's own ADB service | Reuse a reachable, protected ADB server |
+| `ALAS_ALLOWED_HOSTS` / `ALAS_ALLOWED_CIDRS` | Local and selected private networks | Restrict or authorize specific ALAS destinations |
 
-| Location | Settings |
-| --- | --- |
-| Quality & transfer → Runtime settings | WebRTC master switch, encoder, transport, ADB discovery and per-device WebRTC |
-| Security → Login sessions | Session limits, persistence and active sessions |
-| Site settings | Login page name, notice, version visibility and deployment diagnostics |
-| Log audit → Storage and maintenance | Logging levels, file rotation and watch history retention |
+A proxy on the same Docker network can target `http://scrcpygate:5000` directly. Trust only the actual proxy source. An HTTPS URL enables Secure cookies, so use that domain to sign in. The gateway reads `.env`. Keep unrelated credentials out of it and avoid sharing rendered Compose output containing secrets.
 
-## WebRTC and scrcpy
+On upgrade, GeoIP region restrictions are removed. If `geo_mode=enforce` was enabled in the existing database, configure the equivalent country access rule in the reverse proxy before upgrading. ScrcpyGate no longer applies the saved setting.
 
-Open **Quality & transfer → Transport link → WebRTC settings**. This opens the global **Transport and connections** group in Runtime settings. Save there. The next capture uses the new settings without a service restart.
+## OIDC single sign-on
 
-- `transport.SG_RTC_ENABLED` defaults to `true` and respects each device's opt-in and any deployment restriction in `SG_RTC_TARGET`. Turning it off sends new viewers over WebSocket and starts new captures over standard ADB. Existing peers keep playing. Turning it back on preserves the device choices.
-- Standard mirroring and WebRTC both use the bundled scrcpy 5.1. WebRTC requires Raw v2. An exact `SG_RTC_TARGET` enables that device by default and restricts WebRTC to that address. With no target, enable WebRTC per device.
+Both Compose variants use local accounts by default. You can enable sign-in with an existing identity provider later. Set up the local administrator and [HTTPS proxy](guide.md#security-model) first, then choose one issuer.
+
+- **Pocket ID** can verify passkeys directly. Create a confidential client in [Pocket ID](https://pocket-id.org/docs/setup/connect-an-app).
+- **Tinyauth** can [delegate sign-in to Pocket ID](https://tinyauth.app/docs/guides/pocket-id/) and act as an [OIDC server](https://tinyauth.app/docs/guides/oidc/). Create a separate client for ScrcpyGate in Tinyauth and use its issuer and credentials below. To keep local login available, allow the browser to reach the gateway sign-in and callback pages without an additional site-wide authentication challenge.
+
+Register `https://gate.example.com/auth/oidc/callback` with your hostname and any nonstandard port. Grant the intended users access to the client. The provider needs OIDC discovery, the authorization code flow and the `openid` scope. The gateway uses PKCE S256. Both the browser and the gateway need to reach the provider and trust its HTTPS certificate.
+
+Set the following in the gateway's `.env` using the provider's exact issuer. To read a mounted secret, replace `OIDC_CLIENT_SECRET` with `OIDC_CLIENT_SECRET_FILE` pointing to the file inside the container.
+
+```dotenv
+PUBLIC_BASE_URL=https://gate.example.com
+OIDC_ISSUER=https://id.example.com
+OIDC_CLIENT_ID=<client-id>
+OIDC_CLIENT_SECRET=<client-secret>
+OIDC_AUTO_LOGIN=false
+```
+
+1. [Recreate the gateway](#start-without-configuration-files). With `docker run`, supply the same environment variables and reuse the data volume.
+2. Sign in with your local password. Select your avatar → **Account settings → Link single sign-on**. Confirm your password and authorize the app. Each local account can link one identity. The gateway matches the issuer and subject (`iss`, `sub`). It never creates, merges or promotes accounts based on a name or email.
+3. Sign out and choose **Single sign-on**. Admins land in Administration and other users in the casting workspace. Local device and ALAS permissions, account status and expiry still apply. Complete any mandatory password change locally first.
+4. To redirect automatically, set `OIDC_AUTO_LOGIN=true` and recreate the gateway. Use `/login?local=1` to skip the redirect. Signing out ends the current gateway session. On shared devices, sign out of the provider too.
+
+**Recovery and migration**
+
+Unlinking ends all OIDC sessions for the account. An administrator password reset or `reset-admin` also unlinks the identity. Changing your own password preserves the link. Remove the OIDC variables and recreate the gateway to disable SSO while retaining local credentials and links. Unlink and relink when changing providers, clients or a username that changes the subject. To revoke access immediately, disable the local account in ScrcpyGate. Changes to provider sessions do not end existing gateway sessions.
+
+## Admin settings
+
+- **Devices** accepts an ADB address. Check the connection again after network changes.
+- **ALAS management** controls the optional service, WebUI password, workbench entry and user bindings. Standalone installations start with ALAS disabled. See [full project setup](guide.md#first-boot-of-the-full-project) for automatic initialization.
+- **Security** manages sign-in, sessions, IP bans and optional access details. Audit events cover authentication, permissions, devices, control ownership and admin actions. Access detail collection defaults to off and can be enabled for direct record lookup.
+- **Quality & transfer** manages device and global settings. Device overrides take precedence over global settings, then environment variables, legacy YAML and built-in defaults. Choose **Inherit** to clear an override. The editor shows where each value comes from and whether it overrides its parent.
+- **[Notifications](notifications.md)** offers all 18 OnePush providers. Use the channel-specific fields and test with a designated recipient.
+
+## Mirror playback
+
+WebRTC takes over once it displays a frame. While connecting or falling back to WebSocket, a secure page automatically tries WebCodecs for a single H.264 raw-v2 stream. The browser chooses a decoder first. On failure, the player retries once with a software preference, then loads JMuxer and MSE on demand. Switching players leaves the shared video quality unchanged.
+
+Use HTTPS for public access. Local browsers can also use WebCodecs on `http://localhost` or `http://127.0.0.1`. Plain HTTP over a LAN, grid views and legacy streams use the compatibility player. The same applies if the browser lacks decoder support or blocks access to session storage.
+
+To troubleshoot playback, run `sessionStorage.setItem('sg.webcodecs', '0')` in the current tab's console, then stop and reopen the mirror. Run `sessionStorage.removeItem('sg.webcodecs')` and reopen the mirror to restore automatic selection. WebRTC remains available in both cases.
 
 ## Automatic bitrate feedback
 
-For **Auto** network mode, set **Quality & transfer → Runtime settings → Video encoder** globally or per device.
-Alternatively set `encoder.SG_AUTO_RATE_POLICY` in runtime YAML or use the environment variable
-`SG_AUTO_RATE_POLICY`. Device and global admin overrides take precedence over environment/YAML.
-The encoder reads the setting on the **next device stream start**, not when another tab joins the existing stream.
-The control lease itself is checked throughout that stream.
+Auto is enabled by default. In **Video & transport → Adjust uplink budget**, set `SG_AUTO_UPLINK_MBPS` (0.5–1000 Mbps) globally or per device. Device overrides take precedence over global settings, environment, YAML and the 10 Mbps default, in that order. Reset removes the override. Changes apply on the next capture. Joining a running stream keeps its current settings.
 
-| Value | Which viewer’s feedback influences the same shared encoder? |
-| --- | --- |
-| `shared` (default) | Keep the existing logic: any viewer's sustained high RTT/WebRTC loss can lower the target. |
-| `controller_first` | Use the controller’s network feedback (RTT, loss and probe timeouts) if the current device lease matches exactly one live, non-grid viewer that previously acknowledged a probe. Otherwise use the shared policy. A healthy spectator does not hide a controller’s timeout. |
+Each device reserves 20% and shares the remaining budget across viewers. Three viewers on 10 Mbps can target up to 2.6 Mbps each. Keyframes and retransmissions may exceed that target briefly. The fixed 10 Mbps preset caps each stream at 6.5 Mbps. The default `SG_AUTO_RATE_POLICY=controller_first` uses a uniquely matched controller's feedback from the last 2.5 seconds, otherwise it uses `shared` feedback. Both policies respect gateway queue congestion and measured output.
 
-Both modes count **all** viewers for the per-device budget (`SG_AUTO_UPLINK_MBPS`, default 10 Mbps, 20% headroom).
-Queue overflow/drops at the gateway and measured fanout overshoot can still lower the shared target, even under
-controller-first. One poor spectator can receive worse playback; this is not independent per-viewer encoding or a traffic shaper.
+Upgrades keep explicit presets, budgets and policies. Older releases stored both the default and Custom as blank. The first upgrade enables Auto once for blank settings. To turn it off, save Custom or a fixed preset. This choice persists across restarts.
 
-The workbench reports the effective video budget after the 20% reserve, the active viewer count and the estimated
-capacity at the minimum shared target (normally 0.1 Mbps per viewer). For example, 0.5 Mbps configured leaves
-0.4 Mbps for video: four viewers fit at the minimum; the fifth shows **Uplink budget too low**. The warning does
-not block or disconnect viewers. Actual traffic can still exceed the target, and changing the budget requires a new stream.
+## Legacy runtime YAML and secrets
 
-`SG_AUTO_UPLINK_MBPS` may come from the shell or Compose `--env-file`. If omitted there, the regular service still uses
-its own `.env` value. An explicitly empty value falls through to runtime YAML or the built-in default. Saved global/device
-settings still take precedence; a new budget applies when that device starts its next stream.
+Set deployment and automated runtime values with environment variables in `.env`. Use the admin editor for interactive runtime tuning, which is stored in SQLite. Existing runtime YAML remains readable for compatibility by mounting it read-only and setting `SCRCPYGATE_CONFIG_FILE` to its container path. The limit is 64 KiB. Supported groups are `encoder`, `adb`, `transport`, `logs`, `sessions` and `login`. See the [runtime catalog](../../server/internal/config/runtime.json) for keys. Runtime YAML is being phased out and is not recommended for new deployments. Keep secrets and deployment ports outside runtime settings.
 
-To undo the policy on this version, set `shared` and start a new device stream. **Before reverting to V8**,
-select **Inherit** for this new key in each global/device scope that saved it and save the changes.
-Remove the key from runtime YAML as well. Saving an explicit `shared` is not enough on older releases
-which do not recognize the key. Existing V8 settings need no migration.
+Before upgrading, remove `ADB_ROTATION_RESTART_FALLBACK` and `ADB_ROTATION_POLL_INTERVAL` from `adb` and `VIEWER_WATCH_RETENTION_DAYS` from `logs` in the old YAML file. These obsolete keys prevent startup. The database migration removes the corresponding stored settings automatically.
 
-## Minimal reverse-proxy setup
+Set the `admin` password on the login page before publishing the gateway. For unattended deployments, an explicitly supplied `INITIAL_ADMIN_PASSWORD_FILE` still works on an empty database. The gateway never writes a plaintext password file.
 
-Set the public URL and source boundary when using a reverse proxy.
-
-```dotenv
-PUBLIC_BASE_URL=https://scrcpy.example.com
-ALLOWED_HOSTS=scrcpy.example.com
-ALLOWED_ORIGINS=https://scrcpy.example.com
-TRUST_PROXY=true
-TRUSTED_PROXY_IPS=127.0.0.1,::1
-SESSION_COOKIE_SECURE=true
-```
-
-Only enable `TRUST_PROXY` for trusted proxy addresses. Do not enable `ALLOW_NULL_ORIGIN` or `ALLOW_MISSING_WEBSOCKET_ORIGIN` to work around a source validation problem.
-
-## Stopping ALAS on account expiry
-
-The account expiry policy defaults to off. When enabled, an expired or disabled account's running ALAS config is
-stopped automatically only if no other active account is assigned and allowed to run it. A regular co-runner also
-needs view access to the enabled bound device. The guard does not stop anything if it cannot check the permissions.
-Access revocation, control lock cleanup and the expiry audit do not wait for the ALAS Runtime. Automatic
-stops are best effort in a bounded background queue: a slow or unavailable Runtime can delay the stop,
-and the worker rechecks the current account and shared permissions just before sending it. This does not
-modify the permissions for manual ALAS controls.
-
-## Advanced variables
-
-- `ADB_*` controls device probing, reconnects and the opt-in rotation fallback.
-- `SCRCPY_*` controls encoder hints, Raw v2 limits, timeouts and socket keepalive.
-- `VIDEO_*` and `MIRROR_*` control queues, viewer cleanup and record upload limits.
-- `ALAS_*` controls ALAS proxy sizes, policy traversal budgets, outbound restrictions and the daily health check.
-- `LOGIN_*`, `MIN_PASSWORD_LENGTH` and `PASSWORD_PBKDF2_ITERATIONS` control login protection and password policy.
-- `LOG_*` and `AUDIT_*` control logging, queues and audit retention bounds.
-
-All other supported overrides remain documented in `.env.example`. Values read during process or module initialization require a container restart after changes.
-Database settings are not reset by environment defaults. Existing database values retain their existing precedence.
-
-## Compose rules
-
-Compose interpolation and the container environment are separate stages. `${VAR:-default}` is resolved while Compose parses YAML,
-`env_file` passes variables into the container, and explicit service `environment` values take precedence. Host shell variables do not enter the container unless Compose declares them.
-
-Official references:
-
-- [Docker Compose environment variables](https://docs.docker.com/compose/how-tos/environment-variables/)
-- [Docker Compose environment precedence](https://docs.docker.com/compose/how-tos/environment-variables/envvars-precedence/)
-- [Compose `env_file` specification](https://docs.docker.com/reference/compose-file/container-spec/#env_file)
-- [Compose interpolation](https://docs.docker.com/reference/compose-file/interpolation/)
+The ALAS and OnePush encryption key lives in `.alas-token-encryption-key` in the data volume by default. Use `ALAS_TOKEN_ENCRYPTION_KEY_FILE` for an external key file. [Back up](guide.md#backups-and-recovery) before rotating keys.
 
 ## Automatic stream cleanup
 
+Common controls cover idle control release, stopping playback after leaving the page and advance warnings. The last-viewer shortcut opens the disconnect grace period.
+
 Open **Admin → Quality & transport → Auto-stop**. Settings are stored in SQLite. No Compose changes are needed.
 
-New installations release control after 5 minutes without a successful device command. Viewing continues. The workbench stops watching after 30 minutes without interaction or 5 minutes in a hidden tab, whichever occurs first. Focus loss is optional. Switching tabs does not restart a running focus timer. Grid view can opt out of inactivity only.
+New installations release control after 5 minutes without a successful device command. Viewing continues. With focus mode turned off, the workbench stops watching after 30 minutes without interaction or 5 minutes in a hidden tab, whichever occurs first. Focus loss is optional. Switching tabs does not restart a running focus timer. Only the inactivity timeout can be disabled separately for [Console](multiview.md) previews.
 
 The 60-second warning is included in the timeout. Clicks, drags, scrolling and keyboard input count as activity. Heartbeats, pointer movement without dragging, automatic reconnects and incoming frames do not. Keep watching resets inactivity only. Restart stopped views manually. The server checks deadlines using the latest browser reports. Frozen tabs may miss warnings.
 
-The last viewer leaving normally starts a 30-second cleanup timer. Network loss uses a separate 15-second grace period. Returning viewers and pending reservations protect the stream. A device-wide session limit, disabled by default, ends viewing for everyone on that device.
+When all viewers have left or disconnected and no reservations remain, the encoder stops after the transport grace period (`MIRROR_VIEWER_DISCONNECT_GRACE`, 5 seconds by default). Focus mode is enabled by default and uses a 30-second grace period and a 300-second timeout in place of the separate visibility, blur and inactivity timers. With focus mode off, a session limit can be set per viewer. It is disabled by default.
 
-On upgrade, existing unattended stream delays are converted from minutes to seconds for both timers. A previous zero preserves the runtime grace setting for normal departures and initializes the network delay to 5 seconds. Both new inactivity timers start disabled on upgrades. Existing visibility and focus durations are retained and now include the warning. Reload workbench tabs after upgrading.
+## ALAS instance guard
+
+The gateway enables recovery when it observes an instance running. The proxied native WebUI reports scheduler changes directly. For a task started outside the gateway, refresh the directory to detect it. The background check polls enabled instances every 30 seconds. Stopping a task in the gateway clears its active guard. An explicit opt-out in the config directory survives restarts. The dashboard, Console and ALAS management page query ALAS on first load and manual refresh. Automatic updates reuse cached results. Refresh the directory to see new configurations. Saving menu visibility does not contact ALAS. A result older than 90 seconds appears as unknown.
+
+Recovery requires a confirmed failure and valid run permissions. Idle, authentication errors, disconnections and unknown status never trigger recovery. After the first attempt the next two attempts must wait at least 30 seconds and 2 minutes respectively. After three attempts the administrator must re-enable recovery. Failed requests are audited and an administrator is notified.
+
+Account expiry revokes access and leaves ALAS running.
+
+## Downloading logs
+
+The admin log page downloads ZIP files directly. Clients calling `POST /api/admin/logs/export-full` must save the successful `application/zip` response as binary data. Remove the old JSON and Base64 decoding step. Add `?runtime_only=true` for runtime logs alone. Errors still return JSON.

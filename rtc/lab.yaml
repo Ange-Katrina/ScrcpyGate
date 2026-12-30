@@ -1,0 +1,28 @@
+# Developer-only isolated LAN test on a Linux Docker host.
+name: scrcpygate-rtc-lab
+services:
+  scrcpygate:
+    build: ..
+    network_mode: host
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      WEB_SCRCPY_INTERNAL_BIND: 127.0.0.1
+      WEB_SCRCPY_INTERNAL_PORT: ${SG_RTC_LAB_HTTP_PORT:-5001}
+      ADB_SERVER_SOCKET: localfilesystem:/tmp/scrcpygate-rtc-lab-adb.sock
+      SG_RTC_BRIDGE: /opt/scrcpygate-rtc/sg-bridge
+      SG_RTC_AGENT: /opt/scrcpygate-rtc/sg-android
+      SG_RTC_TARGET: ${SG_RTC_LAB_TARGET:?Set SG_RTC_LAB_TARGET to one test Android ADB address}
+      SG_RTC_IPS: ${SG_RTC_LAB_LAN_IP:?Set SG_RTC_LAB_LAN_IP to the Linux host LAN IPv4 address}
+      SG_RTC_UDP_PORT: ${SG_RTC_UDP_PORT:-5001}
+      SG_RTC_TRACE_GAPS: ${SG_RTC_LAB_TRACE_GAPS:-0}
+    volumes:
+      - rtc-lab-data:/app/data
+      - type: bind
+        source: ../build/rtc
+        target: /opt/scrcpygate-rtc
+        read_only: true
+        bind:
+          create_host_path: false
+volumes:
+  rtc-lab-data:

@@ -5,24 +5,20 @@ import (
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/alas"
 	"maps"
 	"net/http"
-	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-var siteKeys = map[string]string{"systemName": "ui_system_name", "language": "ui_language", "themeMode": "ui_theme_mode", "expiryReminderDays": "expiry_reminder_days", "stopAlasOnExpiry": "stop_alas_on_expiry", "logRetentionDays": "log_retention_days", "runtimeRetentionDays": "runtime_retention_days", "accessLogEnabled": "access_log_enabled", "accessRetentionDays": "access_retention_days", "geoMode": "geo_mode", "geoAllowedCountries": "geo_allowed_countries", "geoUnknownAction": "geo_unknown_action", "geoAllowCidrs": "geo_allow_cidrs"}
-var siteDefaults = M{"systemName": "ScrcpyGate", "language": "", "themeMode": "system", "expiryReminderDays": 3, "stopAlasOnExpiry": false, "logRetentionDays": 30, "runtimeRetentionDays": 30, "accessLogEnabled": true, "accessRetentionDays": 7, "geoMode": "off", "geoAllowedCountries": "CN", "geoUnknownAction": "deny", "geoAllowCidrs": ""}
+var siteKeys = map[string]string{"expiryReminderDays": "expiry_reminder_days", "logRetentionDays": "log_retention_days", "runtimeRetentionDays": "runtime_retention_days", "accessLogEnabled": "access_log_enabled", "accessRetentionDays": "access_retention_days"}
+var siteDefaults = M{"expiryReminderDays": 3, "logRetentionDays": 30, "runtimeRetentionDays": 30, "accessLogEnabled": false, "accessRetentionDays": 7}
 
 // siteValues converts stored strings to the types consumed by the administration form.
 func (s *Server) siteValues() M {
 	values := maps.Clone(siteDefaults)
 	for key, name := range siteKeys {
 		fallback := fmt.Sprint(values[key])
-		if strings.HasPrefix(name, "geo_") {
-			fallback = s.cfg.String(strings.ToUpper(name), fallback)
-		}
 		raw := s.db.Setting(name, fallback)
 		switch values[key].(type) {
 		case bool:
@@ -33,50 +29,9 @@ func (s *Server) siteValues() M {
 			if n, e := strconv.Atoi(raw); e == nil {
 				values[key] = n
 			}
-		default:
-			values[key] = raw
 		}
-	}
-	if values["themeMode"] == "system" {
-		values["themeMode"] = "auto"
-	}
-	if values["language"] == "" {
-		values["language"] = "zh-CN"
 	}
 	return values
-}
-
-// geoList normalizes individual exceptions without silently accepting a default route.
-func geoList(raw string, countries bool) (string, bool) {
-	if countries && len(raw) > 600 || len(raw) > 2000 {
-		return "", false
-	}
-	items := []string{}
-	for _, part := range strings.Split(strings.ReplaceAll(raw, "，", ","), ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		if countries {
-			part = strings.ToUpper(part)
-			if len(part) != 2 || part[0] < 'A' || part[0] > 'Z' || part[1] < 'A' || part[1] > 'Z' {
-				return "", false
-			}
-		} else {
-			if ip, e := netip.ParseAddr(part); e == nil && ip.Zone() == "" {
-				part = netip.PrefixFrom(ip, ip.BitLen()).String()
-			}
-			net, e := netip.ParsePrefix(part)
-			if e != nil || net.Bits() == 0 {
-				return "", false
-			}
-			part = net.Masked().String()
-		}
-		if !slices.Contains(items, part) {
-			items = append(items, part)
-		}
-	}
-	return strings.Join(items, ","), len(items) <= 250 && (countries || len(items) <= 64)
 }
 
 // siteUpdates admits only the documented UI keys. Secrets are not part of this contract.
@@ -90,31 +45,15 @@ func siteUpdates(input M) (map[string]string, bool) {
 		raw := strings.TrimSpace(fmt.Sprint(v))
 		valid := true
 		switch key {
-		case "systemName":
-			_, valid = v.(string)
-			valid = valid && len([]rune(raw)) <= 64
-		case "language":
-			valid = raw == "" || raw == "zh-CN" || raw == "en-US"
-		case "themeMode":
-			if raw == "auto" {
-				raw = "system"
-			}
-			valid = slices.Contains([]string{"system", "light", "dark"}, raw)
 		case "expiryReminderDays":
 			n, e := strconv.Atoi(raw)
 			valid = e == nil && n >= 0 && n <= 90
-		case "accessLogEnabled", "stopAlasOnExpiry":
+		case "accessLogEnabled":
 			b, e := strconv.ParseBool(raw)
 			raw = strconv.FormatBool(b)
 			valid = e == nil
 		case "logRetentionDays", "runtimeRetentionDays", "accessRetentionDays":
 			valid = slices.Contains([]string{"0", "1", "3", "7", "15", "30"}, raw)
-		case "geoMode":
-			valid = raw == "off" || raw == "observe" || raw == "enforce"
-		case "geoUnknownAction":
-			valid = raw == "allow" || raw == "deny"
-		case "geoAllowedCountries", "geoAllowCidrs":
-			raw, valid = geoList(raw, key == "geoAllowedCountries")
 		}
 		if !valid {
 			return nil, false
@@ -124,7 +63,7 @@ func siteUpdates(input M) (map[string]string, bool) {
 	return changes, true
 }
 
-const videoExportKeys = "video_profile video_bit_rate max_size max_fps scrcpy_stream_mode scrcpy_enabled_stream_modes video_enabled_presets video_bandwidth_preset video_max_size_limit video_fullscreen_profile auto_stop_minutes max_session_minutes"
+const videoExportKeys = "video_profile video_bit_rate max_size max_fps scrcpy_stream_mode scrcpy_enabled_stream_modes video_enabled_presets video_max_size_limit video_fullscreen_profile max_session_minutes"
 
 // siteExport selects only public configuration fields and references.
 func (s *Server) siteExport(w http.ResponseWriter) {
@@ -133,12 +72,13 @@ func (s *Server) siteExport(w http.ResponseWriter) {
 		fail(w, 503, "video unavailable")
 		return
 	}
-	v, e := s.runtimeSettings()
+	v, e := s.alasSettingsSnapshot()
 	if e != nil {
 		fail(w, 503, "ALAS unavailable")
 		return
 	}
 	video := q.viewerPolicy()
+	video["video_bandwidth_preset"] = q.tier
 	for _, k := range strings.Fields(videoExportKeys) {
 		video[k] = q.settings[k]
 	}
@@ -155,7 +95,7 @@ func (s *Server) importVideo(data M) (map[string]string, bool) {
 	options := M{}
 	values := map[string]string{}
 	for k, v := range data {
-		if v == nil || v == "" {
+		if v == nil || v == "" && k != "video_bandwidth_preset" {
 			continue
 		}
 		raw := fmt.Sprint(v)
@@ -174,8 +114,8 @@ func (s *Server) importVideo(data M) (map[string]string, bool) {
 			}
 		case "video_bandwidth_preset":
 			options["bandwidth_preset"] = v
-		case "max_fps", "max_size", "video_bit_rate", "max_session_minutes", "auto_stop_minutes":
-			bounds := map[string][2]int{"max_fps": {1, 240}, "max_size": {640, 1920}, "video_bit_rate": {100000, 10000000}, "max_session_minutes": {0, 10080}, "auto_stop_minutes": {0, 1440}}[k]
+		case "max_fps", "max_size", "video_bit_rate", "max_session_minutes":
+			bounds := map[string][2]int{"max_fps": {1, 240}, "max_size": {640, 1920}, "video_bit_rate": {100000, 10000000}, "max_session_minutes": {0, 10080}}[k]
 			n, e := strconv.Atoi(raw)
 			if e != nil || n < bounds[0] || n > bounds[1] {
 				return nil, false
@@ -217,13 +157,13 @@ func (s *Server) importSections(payload M, changes map[string]string) (M, bool) 
 		case "workbench":
 			values, ok = menuUpdates(s.workbenchMenu(true), data)
 		case "alas":
-			v, e := s.runtimeSettings()
+			v, e := s.alasSettingsSnapshot()
 			if e != nil {
 				return nil, false
 			}
 			for k, raw := range data {
 				switch k {
-				case "token", "api_token", "clear_token":
+				case "password", "clear_password", "token", "api_token", "clear_token":
 					return nil, false
 				case "base_url":
 					addr, valid := raw.(string)
@@ -234,10 +174,16 @@ func (s *Server) importSections(payload M, changes map[string]string) (M, bool) 
 						addr = alas.DefaultURL
 					}
 					c, e := alas.NewClient(addr, "")
-					if e != nil || c.Base != v.client.Base && (v.token != "" || v.keyFailed) {
+					if e != nil || c.Base != v.base && (v.password != "" || v.keyFailed) {
 						return nil, false
 					}
 					values["alas_base_url"] = c.Base
+				case "hidden_tasks", "hidden_webui_menus":
+					value, valid := menuSetting(raw)
+					if !valid {
+						return nil, false
+					}
+					values["alas_"+k] = value
 				case "enabled", "workbench_alas_visible":
 					b, valid := raw.(bool)
 					if !valid {
@@ -270,10 +216,6 @@ func (s *Server) siteSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	result := M{}
 	if r.Method != "GET" {
-		if op == "/restart" {
-			fail(w, 400, "maintenance unsupported")
-			return
-		}
 		var p M
 		if op != "/reset" && !body(w, r, &p) {
 			return
@@ -333,12 +275,12 @@ func (s *Server) siteSettings(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			if !s.geoSafe(w, u.ip, changes, p["geoConfirmSelfLock"] == true) {
-				return
-			}
 			if e := s.db.Save(changes); e != nil {
 				fail(w, 503, "settings unavailable")
 				return
+			}
+			if op == "/import" {
+				s.clearAlasStatuses()
 			}
 		}
 	}

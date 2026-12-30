@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"github.com/Ange-Katrina/ScrcpyGate/server/internal/storage"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"net/http"
@@ -13,24 +12,21 @@ import (
 
 type page struct {
 	user, hash, device, ip string
-	control, panel         bool
+	controlClient          string
+	webUI                  bool
 	notices                chan M
 	revoked                chan struct{}
 }
 type hub struct {
-	mu       sync.Mutex
-	pending  sync.WaitGroup
-	pages    map[*page]bool
-	closing  bool
-	exits    map[string]time.Time
-	lastExit map[string]time.Time
+	mu      sync.Mutex
+	pending sync.WaitGroup
+	pages   map[*page]bool
+	closing bool
 }
 
 // init creates the page registry without starting background workers.
 func (h *hub) init() {
 	h.pages = make(map[*page]bool)
-	h.exits = map[string]time.Time{}
-	h.lastExit = map[string]time.Time{}
 }
 
 // begin counts in-flight requests including connections hijacked by WebSocket upgrades.
@@ -50,11 +46,9 @@ func (s *Server) Close() {
 	h.mu.Lock()
 	h.closing = true
 	h.mu.Unlock()
-	s.geoCancel()
 	h.revoke("", "")
 	s.mirrors.Close()
 	h.pending.Wait()
-	s.records.history.Close()
 }
 
 // revoke wakes all matching handlers without holding a lock around network writes.
@@ -76,9 +70,6 @@ func (h *hub) register(p *page) bool {
 	if h.closing {
 		return false
 	}
-	if p.device == "" {
-		delete(h.exits, p.user)
-	}
 	h.pages[p] = true
 	return true
 }
@@ -88,9 +79,6 @@ func (h *hub) unregister(p *page) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.pages, p)
-	if p.device == "" && !h.closing && h.offline(p.user) {
-		h.exits[p.user] = time.Now().Add(time.Minute)
-	}
 }
 
 // acceptSocket relies on the origin allowlist checked by boundary before the upgrade.
@@ -140,10 +128,7 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 		c.Close(4403, "session revoked")
 		return
 	}
-	id := storage.Token(16)
-	s.records.join(p, id, "", u.ip, r.UserAgent())
-	defer s.records.leave(id)
-	if send(M{"type": "hello", "username": u.Name, "client_id": id, "sessions": s.publicSessions(u)}) != nil {
+	if send(M{"type": "hello", "username": u.Name, "sessions": s.publicSessions(u)}) != nil {
 		return
 	}
 	ticker := time.NewTicker(time.Duration(max(1, s.cfg.Int("EVENT_SESSION_RECHECK_SECONDS", 10))) * time.Second)

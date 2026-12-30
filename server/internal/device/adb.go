@@ -29,6 +29,14 @@ type ADB struct {
 
 var errADB = errors.New("ADB unavailable")
 
+// NormalizeAddress adds the standard ADB port to bare IP addresses.
+func NormalizeAddress(address string) string {
+	if ip := net.ParseIP(address); ip != nil {
+		return net.JoinHostPort(ip.String(), "5555")
+	}
+	return address
+}
+
 // Valid checks a USB serial or TCP target before passing it as one ADB argument.
 func Valid(address, name string) bool {
 	if address == "" || strings.HasPrefix(address, "-") || utf8.RuneCountInString(address) > 128 || utf8.RuneCountInString(name) > 64 || strings.IndexFunc(name, unicode.IsControl) >= 0 || strings.IndexFunc(address, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {

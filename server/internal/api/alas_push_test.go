@@ -1,10 +1,6 @@
 package api
 
 import (
-	"encoding/json"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -21,49 +17,29 @@ func TestAlasTemplate(t *testing.T) {
 	var lock sync.Mutex
 	saved := "provider: null"
 	writes := 0
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		lock.Lock()
-		defer lock.Unlock()
-		if r.Header.Get("X-Alas-Gyre-Token") != "demo-value" {
-			w.WriteHeader(401)
-			return
-		}
-		if r.URL.Path == "/api/gyre/status" {
-			fmt.Fprint(w, `{"status":"idle"}`)
-			return
-		}
-		if r.Method == "PUT" {
-			var p struct {
-				Data struct {
-					Identifier int64
-					Alas       struct {
-						Error struct{ OnePushConfig string }
-					}
-				}
+	up := serveALAS(t, testALAS{password: "demo-value", names: []string{"source", "demo"},
+		read: func(name string) string {
+			lock.Lock()
+			defer lock.Unlock()
+			if name == "source" {
+				return "provider: gocqhttp\nsecret: do-not-store\nparams:\n  user_id: 10"
 			}
-			if e := json.NewDecoder(r.Body).Decode(&p); e != nil {
-				t.Error(e)
-			}
-			if p.Data.Identifier != 9007199254740993 {
-				t.Error("changed unrelated numeric ID")
+			return saved
+		}, write: func(name, value string) {
+			lock.Lock()
+			defer lock.Unlock()
+			if name != "demo" {
+				t.Error("changed source")
 			}
 			writes++
-			saved = p.Data.Alas.Error.OnePushConfig
-			fmt.Fprint(w, `{"ok":true}`)
-			return
-		}
-		raw := saved
-		if r.URL.Query().Get("config") == "source" {
-			raw = "provider: gocqhttp\nsecret: do-not-store\nparams:\n  user_id: 10"
-		}
-		json.NewEncoder(w).Encode(M{"data": M{"Identifier": int64(9007199254740993), "Alas": M{"Error": M{"OnePushConfig": raw}}}})
-	}))
+			saved = value
+		}})
 	defer up.Close()
-	token, e := db.Seal("v1:", "demo-value")
+	token, e := db.Seal("a1:", "demo-value")
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e = db.Save(map[string]string{"alas_enabled": "true", "alas_base_url": up.URL, "alas_token": token}); e != nil {
+	if e = db.Save(map[string]string{"alas_enabled": "true", "alas_base_url": up.URL, "alas_password": token}); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = db.Exec("UPDATE users SET qq='123456' WHERE username='viewer'"); e != nil {

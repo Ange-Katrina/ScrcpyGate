@@ -14,6 +14,7 @@ htmlcov/
 
 # Workspace-only instructions, internal documents, and verification artifacts.
 AGENTS.md
+!/AGENTS.md
 CLAUDE.md
 /tests/
 /test-tools/
@@ -27,6 +28,7 @@ CLAUDE.md
 .env
 .env.*
 !.env.example
+/AzurLaneAutoScript/
 data/
 browser-data/
 backups/
@@ -53,7 +55,6 @@ static_analysis_semgrep_*/
 .idea/
 *.tmp
 *.temp
-.scrcpygate-deploy.lock/
 
 logs/
 log/
@@ -68,7 +69,7 @@ log/
 **/.geo-downloads.json
 **/.geo-downloads-*.tmp
 
-# Local runtime settings (the tracked template is config.example.yaml).
+# Optional private runtime settings.
 /config.yaml
 
 /secrets/

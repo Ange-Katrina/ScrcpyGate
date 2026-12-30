@@ -33,6 +33,21 @@ func TestRuntimeEditor(t *testing.T) {
 		t.Fatal("unrecognized settings in editor", values)
 	}
 	a, b := load("quality"), load("site")
+	fields := map[string]M{}
+	for _, raw := range a["fields"].([]any) {
+		field := raw.(M)
+		fields[field["name"].(string)] = field
+	}
+	for _, name := range []string{"probe_timeout", "VIDEO_QUEUE_SOFT_LIMIT", "VIDEO_RESET_COOLDOWN"} {
+		if fields[name]["advanced"] != true {
+			t.Fatalf("%s should stay available as an advanced setting", name)
+		}
+	}
+	save(a, M{"probe_timeout": float64(6)}, 200)
+	if s.cfg.Int("probe_timeout", 0) != 6 {
+		t.Fatal("advanced runtime setting was not applied")
+	}
+	a = load("quality")
 	save(a, M{"unknown_setting": "unsupported"}, 422)
 	if len(b["diagnostics"].([]any)) < 4 || len(a["diagnostics"].([]any)) != 0 {
 		t.Fatal("site deployment diagnostics")
@@ -44,6 +59,22 @@ func TestRuntimeEditor(t *testing.T) {
 	save(b, M{"site_title": "试用"}, 200)
 	if s.cfg.Rate("max_mbps", 0) != 2500000 || s.cfg.String("site_title", "") != "试用" || db.Setting("runtime_options_v1", "") == "" {
 		t.Fatal("lost override")
+	}
+	for _, v := range []any{0.49, 1000.1, "10"} {
+		save(load("quality"), M{"SG_AUTO_UPLINK_MBPS": v}, 422)
+	}
+	for _, v := range []float64{0.5, 1000, 12.5} {
+		save(load("quality"), M{"SG_AUTO_UPLINK_MBPS": v}, 200)
+		if s.cfg.Rate("SG_AUTO_UPLINK_MBPS", 0) != int(v*1e6) {
+			t.Fatal("budget not applied", v)
+		}
+	}
+	user, csrf := addViewer(t, s)
+	if w := call(s, "PUT", "/api/admin/video/runtime?area=quality", `{"values":{"SG_AUTO_UPLINK_MBPS":5}}`, user, csrf); w.Code != 403 {
+		t.Fatal(w.Code)
+	}
+	if w := call(s, "POST", "/api/admin/settings/reset", "{}", sid, k); w.Code != 200 || db.Setting("video_bandwidth_preset", "") != "auto" {
+		t.Fatal("site reset changed the network mode")
 	}
 }
 

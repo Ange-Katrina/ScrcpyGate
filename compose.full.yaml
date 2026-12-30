@@ -1,0 +1,66 @@
+name: scrcpygate-full
+
+services:
+  scrcpygate:
+    image: ${SCRCPYGATE_IMAGE:-ghcr.io/neanc/scrcpygate:latest}
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ports:
+      - "${WEB_SCRCPY_BIND:-127.0.0.1}:${WEB_SCRCPY_PORT:-5000}:5000"
+      - "${SG_RTC_UDP_PORT:-5001}:${SG_RTC_UDP_PORT:-5001}/udp"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      WEB_SCRCPY_BIND: ${WEB_SCRCPY_BIND:-127.0.0.1}
+      WEB_SCRCPY_INTERNAL_PORT: "5000"
+      SCRCPYGATE_COMPOSE_DEFAULTS: "true"
+      SCRCPYGATE_FULL: "true"
+      SG_RTC_UDP_PORT: ${SG_RTC_UDP_PORT:-5001}
+      SCRCPYGATE_WS_ONLY: ${SCRCPYGATE_WS_ONLY:-false}
+    volumes:
+      - ${WEB_SCRCPY_DATA_HOST:-data}:/app/data
+
+  alas:
+    image: ${ALAS_IMAGE:-ghcr.io/neanc/alas-alpine-runtime:latest}
+    restart: unless-stopped
+    init: true
+    environment:
+      TZ: Asia/Shanghai
+    volumes:
+      # The runtime expects an independent ALAS checkout containing gui.py.
+      - type: bind
+        source: ${ALAS_REPO_PATH:-./AzurLaneAutoScript}
+        target: /AzurLaneAutoScript
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:22267/"]
+      interval: 10s
+      timeout: 5s
+      start_period: 1m
+
+  redroid:
+    image: ${REDROID_IMAGE:-redroid/redroid:12.0.0-latest}
+    privileged: true
+    healthcheck:
+      test: ["CMD", "/system/bin/sh", "-c", 'test "$$(getprop sys.boot_completed)" = 1']
+      interval: 5s
+      timeout: 5s
+      start_period: 2m
+    restart: unless-stopped
+    volumes:
+      - redroid:/data
+    command:
+      - androidboot.use_memfd=1
+      - androidboot.redroid_width=1280
+      - androidboot.redroid_height=720
+      - androidboot.redroid_dpi=240
+      - androidboot.redroid_fps=15
+      - androidboot.redroid_gpu_mode=guest
+
+volumes:
+  data:
+  redroid:

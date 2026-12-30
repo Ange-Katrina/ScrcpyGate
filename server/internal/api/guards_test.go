@@ -1,100 +1,85 @@
 package api
 
 import (
-	"context"
-	"fmt"
-	"net/http"
+	"encoding/json"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
-// TestDeferredGuards checks grace cancellation, opt-in, co-runners and renewal during a status lookup.
-func TestDeferredGuards(t *testing.T) {
+// TestALASGuardPreferencePersistsOptOut checks that running status discovery cannot undo an administrator's choice.
+func TestALASGuardPreferencePersistsOptOut(t *testing.T) {
 	s, db := fixture(t)
-	if e := db.Provision(); e != nil {
-		t.Fatal(e)
+	admin, csrf := adminSession(t, s)
+	if err := db.Save(map[string]string{"alas_enabled": "true", "alas_base_url": "http://127.0.0.1:22267"}); err != nil {
+		t.Fatal(err)
 	}
-	sid, key := addViewer(t, s)
-	sql := func(q string) {
+	request := func(enabled bool) *httptest.ResponseRecorder {
 		t.Helper()
-		if _, e := db.Exec(q); e != nil {
-			t.Fatal(e)
+		body, err := json.Marshal(M{"config": "Demo", "enabled": enabled})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return call(s, "PUT", "/api/admin/alas/guard", string(body), admin, csrf)
+	}
+	if response := request(false); response.Code != 200 {
+		t.Fatal(response.Code, response.Body)
+	}
+	v, err := s.alasSettingsSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.armALASGuard(v, "Demo", "admin")
+	if s.alasGuardEnabled(v, "Demo") {
+		t.Fatal("running status discovery re-enabled a disabled guard")
+	}
+	if response := request(true); response.Code != 200 || !s.alasGuardEnabled(v, "Demo") {
+		t.Fatal(response.Code, response.Body)
+	}
+}
+
+// TestExitGuardRouteRemoved confirms callers can no longer enable exit checks.
+func TestExitGuardRouteRemoved(t *testing.T) {
+	s, _ := fixture(t)
+	sid, csrf := adminSession(t, s)
+	for _, method := range []string{"GET", "PUT"} {
+		if w := call(s, method, "/api/alas/exit-guard", `{"enabled":true}`, sid, csrf); w.Code != 404 {
+			t.Fatalf("%s route returned %d: %s", method, w.Code, w.Body)
 		}
 	}
-	sql(`INSERT INTO devices(id,name,address,created_at) VALUES ('d','Demo','device','today');
- INSERT INTO user_devices(username,device_id,can_view,can_control) VALUES('viewer','d',1,0);
- INSERT INTO user_alas_configs(username,config_name,config_key,device_id,can_run,updated_at) VALUES ('viewer','Demo','demo','d',1,0);`)
-	var restarts, stops atomic.Int32
-	var running, renew atomic.Bool
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == "POST" {
-			switch r.URL.Path {
-			case "/api/gyre/restart":
-				restarts.Add(1)
-			case "/api/gyre/stop":
-				stops.Add(1)
-			default:
-				t.Error("operation", r.URL)
-			}
+}
+
+// TestALASGuardRetriesOnlyOnceInsideBackoff persists bounded recovery across checks.
+func TestALASGuardRetriesOnlyOnceInsideBackoff(t *testing.T) {
+	s, db := fixture(t)
+	var starts atomic.Int32
+	up := serveALAS(t, testALAS{names: []string{"Demo"}, warning: true, action: func(_, action string) bool {
+		if action == "start" {
+			starts.Add(1)
 		}
-		if renew.Swap(false) {
-			if _, e := db.Exec("UPDATE users SET expires_at=NULL WHERE username='viewer'"); e != nil {
-				t.Error(e)
-			}
-		}
-		state := "idle"
-		if running.Load() {
-			state = "running"
-		}
-		fmt.Fprintf(w, `{"ok":true,"config":"Demo","status":%q}`, state)
-	}))
+		return true
+	}})
 	defer up.Close()
-	token, e := db.Seal("v1:", "demo-value")
-	if e != nil {
-		t.Fatal(e)
+	if err := db.Save(map[string]string{"alas_enabled": "true", "alas_base_url": up.URL}); err != nil {
+		t.Fatal(err)
 	}
-	if e = db.Save(map[string]string{"alas_enabled": "true", "alas_base_url": up.URL, "alas_token": token}); e != nil {
-		t.Fatal(e)
+	v, err := s.alasSettingsSnapshot()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if w := call(s, "PUT", "/api/alas/exit-guard", `{"enabled":true}`, sid, key); w.Code != 200 {
-		t.Fatal(w.Code, w.Body)
+	if _, err := db.Exec(`INSERT INTO alas_instance_guards(config_key,config_name,client_key,owner,enabled,attempts,next_attempt_at,updated_at)
+VALUES('demo','Demo',?,'admin',1,0,0,unixepoch())`, alasClientFingerprint(v)); err != nil {
+		t.Fatal(err)
 	}
-	ctx := context.Background()
-	p := &page{user: "viewer", revoked: make(chan struct{})}
-	now := time.Now()
-	s.live.register(p)
-	s.live.unregister(p)
-	s.runExits(ctx, now.Add(time.Second))
-	s.live.register(p)
-	s.runExits(ctx, now.Add(2*time.Minute))
-	if restarts.Load() != 0 {
-		t.Fatal("reconnect ignored")
+	other := v
+	other.client.Base = "http://127.0.0.1:22268"
+	if s.recoverALASGuard(t.Context(), other, "Demo", "error") || starts.Load() != 0 {
+		t.Fatal("guard crossed ALAS endpoints", starts.Load())
 	}
-	s.live.unregister(p)
-	s.runExits(ctx, now.Add(3*time.Minute))
-	s.live.register(p)
-	s.live.unregister(p)
-	s.runExits(ctx, now.Add(4*time.Minute))
-	if restarts.Load() != 1 {
-		t.Fatal("grace or cooldown", restarts.Load())
+	if !s.recoverALASGuard(t.Context(), v, "Demo", "error") || starts.Load() != 1 {
+		t.Fatal("confirmed failure did not restart", starts.Load())
 	}
-	running.Store(true)
-	sql("UPDATE users SET expires_at=1 WHERE username='viewer'")
-	s.enforceExpiry(ctx)
-	sql(`UPDATE settings SET value='true' WHERE key='stop_alas_on_expiry';
- INSERT INTO user_alas_configs(username,config_name,config_key,device_id,can_run,updated_at) VALUES ('admin','Demo','demo','d',1,0);`)
-	s.enforceExpiry(ctx)
-	sql("DELETE FROM user_alas_configs WHERE username='admin'")
-	renew.Store(true)
-	s.enforceExpiry(ctx)
-	if stops.Load() != 0 {
-		t.Fatal("unexpected automatic stop")
-	}
-	sql("UPDATE users SET expires_at=2 WHERE username='viewer'")
-	s.enforceExpiry(ctx)
-	if stops.Load() != 1 {
-		t.Fatal("expiry not enforced")
+	if s.recoverALASGuard(t.Context(), v, "Demo", "error") || starts.Load() != 1 {
+		t.Fatal("guard retried before backoff", starts.Load())
 	}
 }

@@ -38,31 +38,25 @@ def source_version() -> str:
 
 
 def image_metadata(event: str, ref: str, sha: str, repository: str) -> dict[str, object]:
+    """Only validated builds from this repository's master branch move the rolling tags."""
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError("Expected a full commit SHA")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
         raise ValueError("Invalid repository name")
-    image = f"ghcr.io/{repository.split('/')[0].lower()}/scrcpygate"
+    image = "ghcr.io/neanc/scrcpygate"
     source = source_version()
-    channel = "pr" if event == "pull_request" else "preview"
-    branch_tag = {"refs/heads/main": "edge", "refs/heads/dev": "dev", "refs/heads/dev-WebRTC": "dev-WebRTC"}.get(ref)
-    if branch_tag:
-        channel = ref.rsplit("/", 1)[-1]
+    publish = repository.lower() == "neanc/scrcpygate" and event in {"push", "workflow_dispatch"}
+    channel = "pr" if event == "pull_request" else "master"
     build_version = f"{source}-dev.{channel}.g{sha[:12]}"
-    publish = event in {"push", "workflow_dispatch"}
-    tags = [f"{image}:sha-{sha}"]
-    if branch_tag:
-        tags.append(f"{image}:{branch_tag}")
+    tags = []
+    if ref == "refs/heads/master":
+        tags = [f"{image}:sha-{sha}", f"{image}:edge", f"{image}:latest"]
     elif ref.startswith("refs/tags/"):
         version = ref.removeprefix("refs/tags/")
-        match = validate_release_tag(version)
         if version != "v" + source:
             raise ValueError("Release tag must match the version recorded in VERSION")
         build_version = source
-        prerelease = match.group(4)
-        tags.append(f"{image}:{version}")
-        if prerelease is None:
-            tags.append(f"{image}:latest")
+        tags = [f"{image}:{version}"]
     else:
         publish = False
     validate_release_tag("v" + build_version)
@@ -77,10 +71,13 @@ def check_files() -> None:
     checked = 0
     for name in filter(None, names):
         path = Path(name)
+        # Keep developer test output private while allowing checked-in Vue test sources.
+        parts = path.parts[2:] if path.parts[:2] == ("frontend", "tests") and path.suffix == ".ts" else path.parts
         forbidden = (
-            bool(set(path.parts) & LOCAL_DIRECTORIES)
+            bool(set(parts) & LOCAL_DIRECTORIES)
             or name.startswith("docs/organized/")
-            or path.name in {"AGENTS.md", "CLAUDE.md", "initial_admin_password.txt"}
+            or name.endswith("/AGENTS.md")
+            or path.name in {"CLAUDE.md", "initial_admin_password.txt"}
             or (path.name.startswith(".env") and path.name != ".env.example")
             or path.suffix.lower() in {".db", ".sqlite", ".sqlite3", ".log", ".har", ".pyc", ".pyo", ".pem", ".p12", ".pfx"}
         )

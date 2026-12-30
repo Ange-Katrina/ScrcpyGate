@@ -39,7 +39,7 @@ func (s *Server) workbenchMenu(reset bool) M {
 	return out
 }
 
-// normalizeMenu enforces single placement and restores navigation and the two permanent anchors.
+// normalizeMenu enforces single placement and restores only the two permanent anchors.
 func normalizeMenu(raw M) (M, bool) {
 	seen := map[string]bool{}
 	menu := M{}
@@ -54,14 +54,19 @@ func normalizeMenu(raw M) (M, bool) {
 			if !ok || !slices.Contains(catalog.Dock, id) {
 				return nil, false
 			}
-			if seen[id] || level == "level2" && (slices.Contains(catalog.Anchors, id) || id == "nav") {
+			if seen[id] {
 				continue
 			}
 			seen[id] = true
+			// Older layouts allowed navigation in More. An omitted group stays hidden.
+			if level == "level2" && id == "nav" {
+				menu["level1"] = append(menu["level1"].([]string), id)
+				continue
+			}
 			list = append(list, id)
 		}
 		if level == "level1" {
-			for _, id := range []string{"nav", "@alas", "rotate"} {
+			for _, id := range catalog.Anchors {
 				if !seen[id] {
 					list = append(list, id)
 					seen[id] = true
@@ -191,11 +196,11 @@ func (s *Server) workbench(w http.ResponseWriter, r *http.Request) {
 		}
 		status["status"] = "unbound"
 		if a, ok := s.chooseBinding(u, id, alas.Name(n)); ok {
-			v, e := s.runtimeSettings()
+			v, e := s.alasSettingsSnapshot()
 			if e != nil {
 				status["status"] = "disconnected"
 			} else {
-				status = v.runtimeStatus(r.Context(), a.Name)
+				status = v.alasStatus(r.Context(), a.Name)
 			}
 			status["can_run"] = a.Run
 			status["can_edit"] = a.Edit
@@ -215,6 +220,7 @@ func (s *Server) workbench(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	reply(w, 200, M{"user": u.Public(), "devices": devices, "sessions": deviceSessions(devices), "selected_device_id": selected, "alas": status,
+		"alas_enabled":           s.db.Setting("alas_enabled", "false") == "true",
 		"workbench_alas_visible": u.Visible && s.db.Setting("workbench_alas_visible", "true") == "true",
 		"workbench_features":     layout["features"].(M)[u.Role], "workbench_layout": layout["layout"].(M)[u.Role],
 		"admin_devices": adminDevices, "admin_sessions": s.viewers(adminDevices), "alas_assignments": all, "quality": q.payload(false), "updated_at": time.Now().Unix()})

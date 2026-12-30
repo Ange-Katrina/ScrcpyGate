@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/audit"
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/mirror"
+	"github.com/Ange-Katrina/ScrcpyGate/server/internal/rtc"
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/storage"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -82,7 +83,10 @@ func (s *Server) mediaSocket(w http.ResponseWriter, r *http.Request) {
 	} else {
 		c.SetReadLimit(192 << 10)
 	}
-	p := &page{ip: u.ip, user: u.Name, hash: u.Hash, device: d.ID, control: control, notices: make(chan M, 16), revoked: make(chan struct{})}
+	p := &page{ip: u.ip, user: u.Name, hash: u.Hash, device: d.ID, notices: make(chan M, 16), revoked: make(chan struct{})}
+	if control {
+		p.controlClient = storage.Token(16)
+	}
 	if !s.live.register(p) {
 		return
 	}
@@ -100,7 +104,7 @@ func (s *Server) mediaSocket(w http.ResponseWriter, r *http.Request) {
 		defer done()
 		return wsjson.Write(deadline, c, msg)
 	}
-	client := storage.Token(16)
+	client := p.controlClient
 	var v *mirror.Viewer
 	var connection peer
 	var requested bool
@@ -136,14 +140,8 @@ func (s *Server) mediaSocket(w http.ResponseWriter, r *http.Request) {
 			c.Close(4403, "viewer unavailable")
 			return
 		}
-		finish := s.watch(u.Name, d.ID)
-		defer func() { finish(reason) }()
 		defer session.Leave(v)
 		client = v.ID
-		if !v.Grid {
-			s.records.join(p, client, query.Get("browser_id"), u.ip, r.UserAgent())
-			defer s.records.leave(client)
-		}
 		frames = v.Frames
 		stopped = v.Done
 		snap := s.snapshot(d.ID, session)
@@ -154,7 +152,11 @@ func (s *Server) mediaSocket(w http.ResponseWriter, r *http.Request) {
 			hello["video_upstream"] = "adb-direct"
 			hello["control_upstream"] = "scrcpy-adb-direct"
 		}
-		requested = !v.Grid && query.Get("rtc") == "1" && s.cfg.Bool("SG_RTC_ENABLED", true) && !s.cfg.Bool("SCRCPYGATE_WS_ONLY", false)
+		requested = !v.Grid && query.Get("rtc") == "1"
+		if requested && !rtc.Enabled(s.cfg, d.Address) {
+			requested = false
+			hello["rtc_fallback_reason"] = "disabled"
+		}
 		connection.bind(session, requested, hello)
 		defer connection.release(session, v)
 		hello["video_transport"] = "raw-v2"
@@ -198,7 +200,11 @@ func (s *Server) mediaSocket(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-stopped:
 			reason = "stream_stopped"
-			c.Close(4412, "viewer ended")
+			if v.Interrupted {
+				c.Close(websocket.StatusServiceRestart, "capture interrupted")
+			} else {
+				c.Close(4412, "viewer ended")
+			}
 			return
 		case <-ctx.Done():
 			return
@@ -362,7 +368,8 @@ func (s *Server) controlMessage(u *request, id, client string, in incoming, m me
 	case "control_keepalive":
 		return s.lease(id, u.Name, client, "keepalive", false, nil)
 	case "release_control":
-		return M{"type": "control_released", "ok": s.release(id, u.Name, client, u.Role == "admin")}
+		// A delayed tab may release only its own lease. Admin overrides use the HTTP route.
+		return M{"type": "control_released", "ok": s.release(id, u.Name, client, false)}
 	case "acquire_control", "takeover_control":
 		op := "acquire"
 		if m.Type == "takeover_control" || m.Force && u.Role == "admin" {

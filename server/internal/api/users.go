@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -146,12 +144,8 @@ func (s *Server) users(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		u.action = "user_upsert"
-		s.gateway.revoke(name)
 		if remove || hash != "" || before.role != after.role || before.enabled != after.enabled || before.expires != after.expires || after.must {
 			s.live.revoke(name, "")
-		}
-		if name == "admin" && (remove || hash != "" || after.role != "admin") {
-			os.Remove(filepath.Join(s.db.Dir, "initial_admin_password.txt"))
 		}
 		if remove {
 			u.action = "user_delete"
@@ -188,9 +182,6 @@ func (s *Server) users(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rows, e := s.adminUsers()
-	if e == nil && r.Method == "GET" {
-		e = s.watchHistory(rows)
-	}
 	if e != nil {
 		fail(w, 503, "accounts unavailable")
 		return
@@ -225,7 +216,8 @@ func (s *Server) updateAccount(name string, m M, hash string, exists, remove boo
 			return before, after, 400
 		}
 		if !exists {
-			_, e = tx.Exec("INSERT INTO users(username,role,enabled,must_change_password,alas_visible,expires_at,qq,password_hash,created_at) VALUES(?,?,?,?,?,?,?,?,?)", name, after.role, after.enabled, after.must, after.visible, after.expires, after.qq, hash, time.Now().Format(time.DateTime))
+			// A username may be deleted and recreated within one second.
+			_, e = tx.Exec("INSERT INTO users(username,role,enabled,must_change_password,alas_visible,expires_at,qq,password_hash,created_at) VALUES(?,?,?,?,?,?,?,?,?)", name, after.role, after.enabled, after.must, after.visible, after.expires, after.qq, hash, time.Now().Format(time.DateTime+".000000000"))
 		} else {
 			_, e = tx.Exec(`UPDATE users SET role=?,enabled=?,must_change_password=?,alas_visible=?,expires_at=?,qq=?,video_mode='normal',
  password_hash=coalesce(nullif(?,''),password_hash),password_reminder_pending=password_reminder_pending OR ? WHERE username=?`, after.role, after.enabled, after.must, after.visible, after.expires, after.qq, hash, hash != "", name)
@@ -248,6 +240,9 @@ func (s *Server) updateAccount(name string, m M, hash string, exists, remove boo
 	revoke := remove || hash != "" || before.role != after.role || !after.enabled || before.expires.Valid && before.expires.Int64 <= now || after.expires.Valid && after.expires.Int64 <= now
 	if e == nil && revoke {
 		_, e = tx.Exec("DELETE FROM sessions WHERE username=?", name)
+	}
+	if e == nil && exists && hash != "" {
+		_, e = tx.Exec("DELETE FROM oidc_links WHERE username=?", name)
 	}
 	if e == nil && (revoke || after.must) {
 		_, e = tx.Exec("DELETE FROM control_locks WHERE username=?", name)

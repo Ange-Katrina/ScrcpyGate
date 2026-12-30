@@ -6,15 +6,17 @@
 
 **在浏览器里共享 Android 设备。多人同时观看，一人操作。**
 
-[![Builds](https://github.com/Ange-Katrina/ScrcpyGate/actions/workflows/Builds.yml/badge.svg?branch=dev)](https://github.com/Ange-Katrina/ScrcpyGate/actions/workflows/Builds.yml?query=branch%3Adev)
-[![Container](https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-2496ED.svg)](https://github.com/Ange-Katrina/ScrcpyGate/pkgs/container/scrcpygate)
+[![Builds](https://github.com/NEANC/ScrcpyGate/actions/workflows/Builds.yml/badge.svg?branch=master)](https://github.com/NEANC/ScrcpyGate/actions/workflows/Builds.yml?query=branch%3Amaster)
+[![Container](https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-2496ED.svg)](https://github.com/users/NEANC/packages/container/package/scrcpygate)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 [English](README.md) · 简体中文
 
-[快速开始](#快速开始) · [界面预览](#界面预览) · [连接 ALAS](#连接-alas) · [使用文档](#使用文档) · [问题反馈](https://github.com/Ange-Katrina/ScrcpyGate/issues)
+[快速开始](#快速开始) · [界面预览](#界面预览) · [连接 ALAS](#连接-alas) · [使用文档](#使用文档) · [问题反馈](#反馈与致谢)
 
 </div>
+
+本版本由 [NEANC](https://github.com/NEANC/ScrcpyGate) 独立维护，基于 [Ange-Katrina/ScrcpyGate](https://github.com/Ange-Katrina/ScrcpyGate) 开发。
 
 ScrcpyGate 是基于 [scrcpy](https://github.com/Genymobile/scrcpy) 的自托管投屏平台。把手机或模拟器接入服务器后，团队成员登录网页就能查看获授权的设备，无需在自己的电脑上安装 ADB。
 
@@ -22,46 +24,63 @@ ScrcpyGate 是基于 [scrcpy](https://github.com/Genymobile/scrcpy) 的自托管
 
 *本页截图来自实际运行的 ScrcpyGate。设备和视频流均为模拟数据，画面中的性能数值仅供演示。*
 
-[Go 隔离预览及回退说明](server/PREVIEW.md) · 默认部署入口保持不变。
-
 ## 快速开始
 
-准备好 Git、Docker Engine 和 Docker Compose 插件 2.24.0 或更高版本。在能连接 Android 设备的 Linux 主机上运行以下命令。
+安装 Docker Engine 和 Compose 2.24+，在空目录中**任选一套**。网关使用 `ghcr.io/neanc/scrcpygate:latest`，无需下载 ScrcpyGate 源码。也可以[逐个运行容器](docs/deployment/guide.zh.md#docker-run)。
+
+### 独立网关
+
+已有模拟器或手机时使用 [compose.yaml](compose.yaml)。只启动 ScrcpyGate，ALAS 默认关闭。
 
 ```sh
-git clone --branch dev --single-branch https://github.com/Ange-Katrina/ScrcpyGate.git
-cd ScrcpyGate
-docker compose version
-./deploy.sh --install
+curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/master/compose.yaml
+docker compose up -d --wait
 ```
 
-1. **登录工作台**。保存终端显示的初始密码，在部署主机打开 [127.0.0.1:5000](http://127.0.0.1:5000)，使用 `admin` 登录并修改密码。远程部署可通过 [SSH 隧道](docs/deployment/guide.zh.md#快速开始)访问。
-2. **接入设备**。在「后台管理 → 设备管理 → 新建设备」中填写已启用调试的设备地址，例如 `192.0.2.10:5555`。请换成实际连接端口，并在设备上确认授权。使用 USB 时请先配置 [Host 网络](docs/deployment/guide.zh.md#host-网络与-usb)。
-3. **开始投屏**。回到工作台，选择设备并开始观看。需要发送触控或键盘操作时，点击「获取控制」。
+在「设备管理 → 新建设备」填写 ADB 地址。只填 IP 会补上 `:5555`，名称可留空。无线调试请使用设备显示的连接端口并按提示授权。需要时再 [连接 ALAS](#连接-alas)。
 
-> [!NOTE]
-> 默认安装使用已发布的 `dev` 镜像。要运行刚克隆的源码，请将最后一条命令换成 `./deploy.sh --build-from-source`。对外开放前请配置 [HTTPS 和 WebSocket 代理](docs/deployment/guide.zh.md#安全与反向代理)，并将 ADB 限制在可信网络内。
+### 网关、ALAS 与 ReDroid
+
+在支持 BinderFS 和 PSI 的 Linux x86_64 主机上使用 [compose.full.yaml](compose.full.yaml)。仅 ReDroid 需要特权容器。三个项目各自更新，Compose 负责连接它们。
+
+[`ghcr.io/neanc/alas-alpine-runtime:latest`](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker) 只提供运行环境。首次安装需单独克隆 ALAS。已有目录时，在 `.env` 设置 `ALAS_REPO_PATH=/实际路径/AzurLaneAutoScript`，跳过克隆。**使用过旧版 `alas` 卷的用户请先[迁移配置](docs/deployment/guide.zh.md#从旧版升级)。**
+
+```sh
+curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/master/compose.full.yaml
+git clone --depth 1 https://github.com/LmeSzinc/AzurLaneAutoScript.git AzurLaneAutoScript
+docker compose -f compose.full.yaml up -d --wait
+```
+
+创建首个管理员时，网关在自己的数据库中把 `ReDroid 01` 和配置 `alas` 绑定到 `admin`。首次使用新配置时，在 ALAS 的模拟器设置中把设备序列号从 `auto` 改为 `redroid:5555`。网关不会安装游戏或启动任务。
+
+### 登录和对外访问
+
+**先设密，再开放反向代理。** 在本机或通过 [SSH 隧道](docs/deployment/guide.zh.md#快速开始) 打开 [登录页](http://127.0.0.1:5000/login)，为 `admin` 输入两次新密码（默认至少 12 个字符）。点击「设置密码并登录」即可进入工作台。已有账户继续使用原密码。
+
+把支持 WebSocket 的 HTTPS 反向代理指向 `127.0.0.1:5000`。在 `.env` 写入 `PUBLIC_BASE_URL=https://gate.example.com`，换成自己的域名并重建网关。ADB 和 ALAS 只留在内网。两套部署默认映射 UDP 5001，优先使用 WebRTC。只有 HTTPS 反代时，投屏可自动回退到 WebSocket。[查看 Nginx 示例](docs/deployment/guide.zh.md#安全与反向代理)
+
+本地密码登录默认可用。已有用户可在部署后[接入 OIDC 单点登录](docs/deployment/configuration.zh.md#oidc-单点登录)，直接使用 Pocket ID 的通行密钥，也可以通过 Tinyauth 登录。绑定后保留原有权限。
 
 ## 界面预览
 
-| 宫格投屏 | 设备管理 |
+| 多设备预览 | 设备管理 |
 | :---: | :---: |
 | ![宫格中同时查看四路测试视频](docs/assets/screenshots/zh-CN-grid.webp) | ![查看设备连接状态和当前投屏参数](docs/assets/screenshots/zh-CN-devices.webp) |
 | **画质与传输** | **投屏管理** |
 | ![调整分辨率、帧率上限和目标码率](docs/assets/screenshots/zh-CN-quality.webp) | ![按角色配置工具栏和顶部状态栏](docs/assets/screenshots/zh-CN-mirror-admin.webp) |
 
 - **一起看，轮流操作。** 在「用户与权限」中按设备分配观看和控制权限，设置账号有效期。其他人可以在操作期间继续观看。
-- **从多台设备中找到需要关注的一台。** 在宫格中查看实时画面和连接状态，打开单画面即可申请控制。
+- **同时操作多台设备。** 管理员可在「总控台」逐窗操作，也可在已获取控制权的设备之间同步操作。
 - **按网络和用途选择画质。** 调整画质预设和全屏偏好。静止画面下实际帧率可能远低于设定上限。
-- **跟进自动化任务。** 接入可选的 [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) 后，可在工作台查看任务状态并打开管理界面。
+- **管理自动化任务。** 工作台可查看已授权 [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) 实例的状态、启停任务和修改配置。管理员可在原生 WebUI 查看日志。
 
 ## 连接 ALAS
 
-管理员可从「ALAS 管理 → 下载配套包」取得离线 ZIP。把它解压到已有 [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) 目录旁，用 ALAS 的 Python 环境初始化并启动。无需安装 Gyre 客户端。使用现有 Runtime 的站点可继续沿用原地址、令牌和绑定。
+整套版已连接。独立版在「ALAS 管理 → 连接设置」启用服务，输入网关可访问的 WebUI 地址（如 `http://192.168.1.20:22267`）。WebUI 已设密码时填写该密码，检查连接并保存。
 
-进入「连接设置 → 初始化向导 → 手动填写」，提交配套模块的地址和令牌，验证后为普通用户关联设备和配置。详见[远端安装、升级和回退](docs/deployment/guide.zh.md)。
+在「配置目录」按 ADB 地址匹配管理员设备，或在「用户与归属」指定用户、设备及配置。网关通过原生 WebSocket 连接 ALAS。普通用户只能访问获授权的配置，管理员可从「原生 WebUI」进入完整页面。
 
-工作台的「打开 ALAS 面板」会在浮窗内打开 ALAS 原生界面。普通用户按设备和配置绑定访问，启停与编辑权限分别授权。原生界面不依赖 Runtime 的参数接口。
+旧接口令牌不能用作 WebUI 密码。升级时请先[迁移旧配置](docs/deployment/guide.zh.md#从旧版升级)。
 
 [查看地址示例、配置关联和故障排查 →](docs/deployment/guide.zh.md#连接-alas)
 
@@ -69,34 +88,39 @@ docker compose version
 
 ```mermaid
 flowchart LR
-    B["浏览器"] <-->|HTTPS / WSS| S["ScrcpyGate"]
-    S <-->|ADB| D["Android · scrcpy"]
-    S -.-> A["ALAS 配套模块（可选）"]
+    B["浏览器"] <-->|HTTPS / WSS| P["反向代理"]
+    P <-->|HTTP / WS| S["ScrcpyGate · 5000"]
+    B <-.->|WebRTC · UDP 5001| S
+    S <-->|ADB| D["ReDroid 或自有设备"]
+    S -.->|原生 WebSocket| A["ALAS · 可选"]
+    A -.->|按需运行| D
 ```
 
 服务器通过 ADB 启动设备上的 scrcpy 5.1 服务，将 H.264 视频流转发给浏览器。多人观看时共享同一路视频。服务器校验设备权限和当前控制权后，才会转发操作指令。
 
 ### 自动网络档的码率反馈
 
-默认 `shared`：一个观看端持续高 RTT 或报告 WebRTC 丢包，可能让同一设备的所有人一起降码率。
-多人共用、以操作者体验为主时，可选 `controller_first`（控制者优先）。旁观者反馈不好本身不会拖低健康控制者；
-实际上行预算和服务端队列丢帧仍然会降码率。它不生成第二路独立画质。[设置、生效时间与回退](docs/deployment/configuration.zh.md#encoder)。
+默认开启自动网络档，每台设备的上行预算为 10 Mbps。预留 20% 后所有观看端共享约 8 Mbps 的视频预算。
+默认优先使用控制者的网络反馈，包括 WebRTC 丢包、网络抖动和重传请求。旁观者的弱网反馈不会单独拖低健康控制者的画质，实际出口拥塞或排队丢帧仍会降码率。
+在后台“画质与传输”中点击“调整上行预算”，可修改全局或单台设备的值。[升级影响、生效时间与回退](docs/deployment/configuration.zh.md#自动码率反馈)。
 
 ## 使用文档
 
 | 我想…… | 查看 |
 | --- | --- |
 | 安装和连接设备 | [部署与使用指南](docs/deployment/guide.zh.md) · [Docker Compose](docs/deployment/guide.zh.md#docker-compose) · [独立 Docker 部署](docs/deployment/docker-run.zh.md) |
-| 了解投屏操作 | [键盘、鼠标和画面方向](docs/deployment/guide.zh.md#工作台操作) · [界面布局](docs/contributing/ui-layout.zh.md) |
-| 配置服务 | [环境变量与 YAML](docs/deployment/configuration.zh.md) · [反向代理](docs/deployment/guide.zh.md#安全与反向代理) |
+| 了解投屏操作 | [总控台与联动模式](docs/deployment/multiview.zh.md) · [键盘、鼠标和画面方向](docs/deployment/guide.zh.md#工作台操作) · [界面布局](docs/contributing/ui-layout.zh.md) |
+| 配置服务 | [可选配置](docs/deployment/configuration.zh.md) · [反向代理](docs/deployment/guide.zh.md#安全与反向代理) |
 | 维护已有实例 | [备份与恢复](docs/deployment/guide.zh.md#备份与恢复) · [版本更新](docs/deployment/guide.zh.md#更新版本) · [常见问题](docs/deployment/guide.zh.md#常见问题) |
 | 参与开发 | [本地运行](docs/deployment/guide.zh.md#本地开发) · [贡献指南](CONTRIBUTING.md) · [持续集成与发布](docs/deployment/ci-cd.zh.md) |
 
+前端使用 Node.js 24、Vue 3、TypeScript 和 Tailwind CSS 构建。Docker 会将构建产物打包进 Go 网关，运行时无需额外的 Node.js 服务。前端检查命令见[贡献指南](CONTRIBUTING.md)。
+
 > [!IMPORTANT]
-> 恢复会替换数据目录。请另存 `.env` 和外部密钥。使用旧归档前请核对清单中是否包含 `config.yaml`、ADB 身份和投屏历史。
+> **1.1.0 升级提示**　保持项目名不变，只更新所选版本的 Compose 文件。升级前停服并备份全部数据卷、`.env` 和外部密钥。旧版绑定目录请先按 [迁移说明](server/PREVIEW.md#迁移演练与回退) 演练。
 
 ## 反馈与致谢
 
-遇到问题可在 [Issues](https://github.com/Ange-Katrina/ScrcpyGate/issues) 搜索或提交复现步骤。请先隐去设备地址、账号和密钥。安全漏洞请按[安全政策](SECURITY.md)私下报告。
+向[维护者](https://github.com/NEANC)反馈时，请附上镜像版本和复现步骤，隐去设备地址、账号和密钥。安全漏洞请按[安全政策](SECURITY.md)私下报告。
 
-感谢 [scrcpy](https://github.com/Genymobile/scrcpy)、[FastAPI](https://github.com/fastapi/fastapi) 和 [Lucide](https://lucide.dev/) 等开源项目。ScrcpyGate 采用 [Apache 2.0 许可证](LICENSE)，随附组件详见[第三方声明](THIRD_PARTY.md)。
+感谢 [scrcpy](https://github.com/Genymobile/scrcpy) 和 [Lucide](https://lucide.dev/) 等开源项目。ScrcpyGate 采用 [Apache 2.0 许可证](LICENSE)，随附组件详见[第三方声明](THIRD_PARTY.md)。

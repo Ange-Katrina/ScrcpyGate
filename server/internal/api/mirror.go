@@ -18,12 +18,6 @@ func (s *Server) mirrorRoutes(r chi.Router) {
 		r.Post(d+"mirror/"+op, s.mirrorRequest)
 	}
 	r.Put(d+"mirror/settings", s.mirrorRequest)
-	for _, op := range []string{"online", "status", "history", "history/export"} {
-		r.Get(d+"mirror/record/"+op, s.recordRequest)
-	}
-	for _, op := range []string{"start", "stop", "invite", "respond", "checkpoint", "attach", "delete", "upload", "receive"} {
-		r.Post(d+"mirror/record/"+op, s.recordRequest)
-	}
 	for _, op := range []string{"acquire", "release", "takeover"} {
 		r.Post(d+"control/"+op, s.controlRequest)
 	}
@@ -45,11 +39,6 @@ func (s *Server) MonitorMirrors(ctx context.Context) {
 			return
 		case now := <-tick.C:
 			s.mirrors.Expire(now)
-			s.records.purge(now)
-			if now.Unix()%3600 == 0 {
-				s.records.history.Purge()
-				s.pruneWatches(now)
-			}
 		}
 	}
 }
@@ -87,7 +76,7 @@ func (h *hub) revokeMedia(device, user string, controlOnly bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for p, active := range h.pages {
-		if active && p.device == device && (p.user == user || user == "") && (!controlOnly || p.control) {
+		if active && p.device == device && (p.user == user || user == "") && (!controlOnly || p.controlClient != "") {
 			h.pages[p] = false
 			close(p.revoked)
 		}
@@ -96,13 +85,12 @@ func (h *hub) revokeMedia(device, user string, controlOnly bool) {
 
 // refreshMedia promptly revokes automatic grants that vanished on an ALAS reassignment.
 func (s *Server) refreshMedia(user string) {
-	s.gateway.revoke(user)
 	h := &s.live
 	h.mu.Lock()
 	devices := map[string]bool{}
 	for p, active := range h.pages {
 		if active && p.user == user && p.device != "" {
-			if p.panel {
+			if p.webUI {
 				h.pages[p] = false
 				close(p.revoked)
 			} else {
@@ -277,12 +265,8 @@ func (s *Server) mirrorRequest(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "missing viewer")
 			return
 		}
-		stopped := session != nil && session.Disconnect(u.Name, client, token, idle)
-		if !idle && !stopped {
-			fail(w, 404, "viewer not found")
-			return
-		}
-		result["stopped"] = stopped
+		// A normal socket close may remove the viewer before the HTTP cleanup arrives.
+		result["stopped"] = session != nil && session.Disconnect(u.Name, client, token, idle)
 		if !idle {
 			result["viewer"] = M{"username": u.Name, "client_id": client}
 		}

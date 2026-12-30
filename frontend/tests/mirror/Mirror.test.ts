@@ -1,0 +1,588 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { flushPromises, mount } from '@vue/test-utils';
+import { session } from '../../src/app';
+import type { Viewer, ViewerOptions } from '../../src/media';
+
+const state = vi.hoisted(() => ({
+  rows: [] as Record<string, unknown>[],
+  enabled: true,
+  toggles: {} as Record<string, boolean>,
+  controls: () => [] as Viewer[],
+  viewers: new Map<string, Viewer>(),
+  opts: new Map<string, ViewerOptions>(),
+  bindings: [{ config_name: 'Demo', device_id: 'a', can_run: true, can_edit: true, is_default: true }],
+}));
+vi.mock('../../src/api', () => ({
+  ApiError: class extends Error {},
+  request: vi.fn(async (path: string) =>
+    path === '/api/workbench/snapshot'
+      ? {
+          devices: state.rows,
+          workbench_alas_visible: state.enabled,
+          alas_enabled: state.enabled,
+          workbench_features: state.toggles,
+        }
+      : path === '/api/admin/overview/alas'
+        ? {
+            enabled: true,
+            config_statuses: [
+              {
+                config: 'Demo',
+                device_id: 'a',
+                status: 'running',
+                checked_at: Date.now() / 1000,
+                task: 'Daily',
+              },
+              { config: 'Unbound', device_id: '', status: 'stopped', checked_at: Date.now() / 1000 },
+            ],
+          }
+        : { configs: state.bindings },
+  ),
+}));
+vi.mock('../../src/media', () => ({
+  setTargets: vi.fn((targets: () => Viewer[]) => {
+    state.controls = targets;
+  }),
+  createViewer: vi.fn((_video: HTMLVideoElement, o: ViewerOptions) => {
+    state.opts.set(o.deviceId, o);
+    const viewer = {
+      owned: false,
+      destroy: vi.fn(),
+      release: vi.fn(() => {
+        viewer.owned = false;
+        o.onControl(false);
+      }),
+      start: vi.fn(async () => o.onState('playing')),
+      stop: vi.fn(async () => o.onState('idle')),
+      acquire: vi.fn(async () => {
+        viewer.owned = true;
+        o.onControl(true);
+        return true;
+      }),
+      setRotation: vi.fn(),
+      cancelInput: vi.fn(),
+      key: vi.fn(),
+      text: vi.fn(),
+      send: vi.fn(() => true),
+      protocol: 'ws',
+    };
+    state.viewers.set(o.deviceId, viewer);
+    return viewer;
+  }),
+}));
+import Mirror from '../../src/mirror/Mirror.vue';
+
+// Use real Go fields. A denied device is present in a stale browser snapshot in some tests.
+function mountWorkbench() {
+  return mount(Mirror, {
+    global: {
+      stubs: {
+        AlasPanel: { props: ['config'], template: '<div class="editor">{{config}}</div>' },
+        Notifications: true,
+      },
+    },
+  });
+}
+
+describe('mirror workbench', () => {
+  beforeEach(() => {
+    session.username = 'operator';
+    session.alas_visible = session.is_admin = true;
+    state.enabled = true;
+    state.toggles = {};
+    state.rows = ['a', 'b', 'c'].map((id) => ({
+      id,
+      name: 'Android ' + id,
+      adb_ok: true,
+      state: 'device',
+      can_view: true,
+      can_control: id !== 'c',
+    }));
+    state.opts.clear();
+    state.viewers.clear();
+    localStorage.clear();
+    history.replaceState(null, '', '/mirror');
+  });
+
+  it('opens only authorized ALAS links and consumes the initial selection once', async () => {
+    history.replaceState(null, '', '/mirror?alas=Unbound');
+    const page = mountWorkbench();
+    await flushPromises();
+    expect(page.get('.editor').text()).toBe('Unbound');
+    expect(location.search).toBe('');
+    page.unmount();
+    session.is_admin = false;
+    history.replaceState(null, '', '/mirror?device=a&alas=Unbound');
+    const user = mountWorkbench();
+    await flushPromises();
+    expect(user.find('.editor').exists()).toBe(false);
+    user.unmount();
+    history.replaceState(null, '', '/mirror?device=a&alas=Demo');
+    const allowed = mountWorkbench();
+    await flushPromises();
+    expect(allowed.get('.editor').text()).toBe('Demo');
+    allowed.unmount();
+  });
+
+  it('updates counts during a snapshot request and resyncs on presence reconnect', async () => {
+    const page = mountWorkbench();
+    const send = (detail: object) => document.dispatchEvent(new CustomEvent('scrcpygate:event', { detail }));
+    // Read the selected device's count separately from other numeric status fields.
+    const count = () => page.get('.bar .status').text().match(/(?:观看端|Viewers)\s*(\d+)/)?.[1];
+    send({ type: 'viewer_count', device_id: 'a', viewer_count: 1 });
+    await flushPromises();
+    expect(count()).toBe('1');
+    send({ type: 'viewer_count', device_id: 'b', viewer_count: 8 });
+    await flushPromises();
+    expect(count()).toBe('1');
+    send({ type: 'viewer_count', device_id: 'a', viewer_count: 2 });
+    await flushPromises();
+    expect(count()).toBe('2');
+    send({ type: 'hello', sessions: { a: { viewer_count: 1 } } });
+    await flushPromises();
+    expect(count()).toBe('1');
+    send({ type: 'viewer_count', device_id: 'a', viewer_count: 0 });
+    await flushPromises();
+    expect(count()).toBe('0');
+    page.unmount();
+  });
+
+  it('exposes only the decoded player to keyboard and pointer input across RTC and WS switches', async () => {
+    const page = mountWorkbench();
+    await flushPromises();
+    const options = state.opts.get('a')!;
+    const ws = page.get('video[aria-label]').element;
+    const rtc = await options.mountRtc!(true);
+    expect(rtc).toBeInstanceOf(HTMLVideoElement);
+    expect(page.get('video[aria-label]').element).toBe(ws);
+    expect(rtc?.tabIndex).toBe(-1);
+    Object.defineProperties(rtc!, { videoWidth: { value: 640 }, videoHeight: { value: 480 } });
+    Object.defineProperties(ws, { videoWidth: { value: 800 }, videoHeight: { value: 400 } });
+    const tile = page.get<HTMLElement>('.tile').element;
+    options.onStats?.({ protocol: 'webrtc' });
+    await flushPromises();
+    expect(tile.style.getPropertyValue('--ratio')).toBe(String(4 / 3));
+    expect(page.findAll('video[aria-label]')).toHaveLength(1);
+    expect(page.get('video[aria-label]').element).toBe(rtc);
+    expect(rtc?.tabIndex).toBe(0);
+    expect(ws.classList.contains('pointer-events-none')).toBe(true);
+    await options.mountRtc!(false);
+    await flushPromises();
+    expect(tile.style.getPropertyValue('--ratio')).toBe('2');
+    expect(page.findAll('video')).toHaveLength(1);
+    expect(page.get('video[aria-label]').element).toBe(ws);
+    page.unmount();
+  });
+
+  it('shows active transport measurements, deep links and visibility choices', async () => {
+    state.toggles = { keyboard: false };
+    history.replaceState(null, '', '/mirror?device=b');
+    const page = mountWorkbench();
+    await flushPromises();
+    expect(state.viewers.has('b')).toBe(true);
+    expect(page.find('[data-action="keyboard"]').exists()).toBe(false);
+    state.opts.get('b')!.onStats?.({ protocol: 'webrtc', width: 800, height: 600, kbps: 1200, fps: 18, rttMs: 24 });
+    await flushPromises();
+    expect(page.text()).toContain('webrtc');
+    expect(page.text()).toContain('1200 kbps');
+    expect(page.text()).toContain('RTT 24 ms');
+    const options = state.opts.get('b')!;
+    await page.get('[data-action="diagnostics"]').trigger('click');
+    expect(options.inspecting?.()).toBe(true);
+    options.onStats?.({ cadence: { gatewayFrames: 42 }, rxFps: 39, decodeFps: 30, presentFps: 21, decodeMs: 2.5 });
+    await flushPromises();
+    const panel = page.get('dialog');
+    for (const label of ['42 fps', '39 fps', '30 fps', '21 fps', '2.5 ms']) expect(panel.text()).toContain(label);
+    await panel.get('header button').trigger('click');
+    expect(options.inspecting?.()).toBe(false);
+    await page.get('[data-action="diagnostics"]').trigger('click');
+    expect(page.get('dialog').text()).not.toContain('42 fps');
+    options.onState('retrying');
+    await flushPromises();
+    expect(page.find('dialog').exists()).toBe(false);
+    expect(page.text()).not.toContain('1200 kbps');
+    page.unmount();
+  });
+
+  it('keeps single and console directions separate and never links implicitly', async () => {
+    const page = mountWorkbench();
+    await flushPromises();
+    await page.get('.direction').setValue('portrait');
+    await page.get('[data-layout="grid"]').trigger('click');
+    expect(page.get<HTMLSelectElement>('.direction').element.value).toBe('device');
+    await page.get('.direction').setValue('landscape');
+    const fit = page.get('[data-grid="fit"]');
+    const slider = page.get<HTMLInputElement>('.zoom');
+    expect(fit.attributes('aria-pressed')).toBe('false');
+    expect(slider.element.value).toBe('40');
+    expect(page.get<HTMLElement>('.tiles.flow .tile').element.style.width).toBe('522px');
+    await slider.setValue('30');
+    await fit.trigger('click');
+    expect(fit.attributes('aria-pressed')).toBe('true');
+    await fit.trigger('click');
+    expect(slider.element.value).toBe('30');
+    expect(page.get<HTMLElement>('.tiles.flow .tile').element.style.width).toBe('394px');
+    await fit.trigger('click');
+    await slider.setValue('50');
+    expect(fit.attributes('aria-pressed')).toBe('false');
+    expect(JSON.parse(localStorage.getItem('scrcpygate-workspace:desktop:operator')!).zoom).toBe(50);
+    await page.get('[data-device="b"]').trigger('click');
+    await flushPromises();
+    expect(page.findAll('video')).toHaveLength(1);
+    expect(page.get<HTMLSelectElement>('.direction').element.value).toBe('portrait');
+    await page.get('[data-config="Demo"]').trigger('click');
+    expect(page.get('[data-layout="split"]').attributes('aria-pressed')).toBe('false');
+    expect(page.find('[data-layout="single"]').exists()).toBe(false);
+    expect(page.get<HTMLElement>('.workspace').element.style.display).toBe('none');
+    page.unmount();
+  });
+
+  it('hides all preview headers without remounting viewers or removing the restore button', async () => {
+    const page = mountWorkbench();
+    await flushPromises();
+    await page.get('[data-layout="grid"]').trigger('click');
+    const viewer = state.viewers.get('a')!;
+    const button = page.get('[data-grid="headers"]');
+    await button.trigger('click');
+    expect(page.find('.tile header').exists()).toBe(false);
+    expect(page.findAll('.tile.bare')).toHaveLength(3);
+    expect(button.attributes('aria-label')).toBe('显示设备栏');
+    await button.trigger('click');
+    expect(page.findAll('.tile header')).toHaveLength(3);
+    expect(viewer.destroy).not.toHaveBeenCalled();
+    page.unmount();
+  });
+
+  it('retains preview zoom at both endpoints independently of ALAS', async () => {
+    for (const value of ['20', '150']) {
+      const page = mountWorkbench();
+      await flushPromises();
+      await page.get('[data-layout="grid"]').trigger('click');
+      const slider = page.get<HTMLInputElement>('.zoom');
+      expect([slider.element.min, slider.element.max, slider.element.step]).toEqual(['20', '150', '5']);
+      await slider.setValue(value);
+      page.unmount();
+      const again = mountWorkbench();
+      await flushPromises();
+      expect(again.get<HTMLInputElement>('.zoom').element.value).toBe(value);
+      expect(localStorage.getItem('scrcpygate-alas-scale:operator')).toBeNull();
+      again.unmount();
+    }
+  });
+
+  it('remembers ALAS zoom separately and removes the toolbar outside the editor', async () => {
+    localStorage.setItem('scrcpygate-alas-scale:operator', 'bad');
+    const page = mountWorkbench();
+    await flushPromises();
+    expect(page.find('.alas-tools').exists()).toBe(false);
+    await page.get('[data-config="Demo"]').trigger('click');
+    const slider = page.get<HTMLInputElement>('.bar .alas-tools input');
+    expect(slider.element.value).toBe('100');
+    await slider.setValue('80');
+    expect(page.get<HTMLElement>('.edit-area').element.style.getPropertyValue('--alas-scale')).toBe('0.8');
+    expect(localStorage.getItem('scrcpygate-alas-scale:operator')).toBe('80');
+    expect(localStorage.getItem('scrcpygate-grid-scale')).toBeNull();
+    await page.get('[data-layout="grid"]').trigger('click');
+    expect(page.find('.alas-tools').exists()).toBe(false);
+    page.unmount();
+    const again = mountWorkbench();
+    await flushPromises();
+    await again.get('[data-config="Demo"]').trigger('click');
+    expect(again.get<HTMLInputElement>('.alas-tools input').element.value).toBe('80');
+    await again.get('#alas-controls > button').trigger('click');
+    expect(again.get('.alas-tools output').text()).toBe('100%');
+    again.unmount();
+  });
+
+  it('shows ALAS only on the bound card and honors status visibility', async () => {
+    const page = mountWorkbench();
+    await flushPromises();
+    await page.get('[data-layout="grid"]').trigger('click');
+    expect(page.findAll('.alas-state')).toHaveLength(1);
+    expect(page.get('.tile header .alas-state').attributes('data-state')).toBe('running');
+    expect(page.get('.alas-state').attributes('title')).toBe('Demo · 运行中');
+    await page.get('.tile header [aria-expanded]').trigger('click');
+    expect(page.get('.alas-details').text()).toContain('Demo · 运行中');
+    state.toggles = { status_alas: false };
+    await page.get('button[aria-label="刷新设备"]').trigger('click');
+    await flushPromises();
+    expect(page.find('.alas-state').exists()).toBe(false);
+    expect(page.find('.alas-details').exists()).toBe(false);
+    page.unmount();
+  });
+
+  it('keeps account expiry beside preferences and shows remaining days only near expiry', async () => {
+    const page = mountWorkbench();
+    try {
+      await flushPromises();
+      const button = page.get('.side-options .expiry');
+      expect(button.attributes('title')).toContain('长期有效');
+      expect(button.text()).toBe('');
+      session.expires_at = Math.floor(Date.now() / 1000) + 2 * 86400;
+      await flushPromises();
+      expect(button.attributes('data-state')).toBe('urgent');
+      expect(button.text()).toBe('2天');
+      await button.trigger('click');
+      expect(page.findComponent({ name: 'Account' }).exists()).toBe(true);
+    } finally {
+      session.expires_at = null;
+      page.unmount();
+    }
+  });
+
+  it('stops at four full desktop rows, refits the headers and allows five only when zoomed out', async () => {
+    vi.stubGlobal('innerWidth', 1920);
+    vi.stubGlobal('innerHeight', 868); // Before the first resize, paneSize uses the window dimensions.
+    const linked = ['a', 'b', 'c', 'd', 'e', 'f'];
+    state.rows.push(...linked.slice(3).map(id => ({ ...state.rows[0], id })));
+    localStorage.setItem('scrcpygate-workspace:desktop:operator', JSON.stringify({
+      mode: 'split', linked, width: 0.6, gridDirection: 'landscape',
+    }));
+    const page = mountWorkbench();
+    try {
+      await flushPromises();
+      const bar = page.get('.divider.pane');
+      const width = () => Number(bar.attributes('aria-valuenow'));
+      const card = () => page.get<HTMLElement>('.tiles.column .tile').element.style;
+      expect(page.findAll('.tiles.column .tile')).toHaveLength(6);
+      expect(width()).toBe(317);
+      await bar.trigger('keydown', { key: 'Home' });
+      expect(width()).toBe(317);
+      expect(card().height).toBe('202px');
+      await bar.trigger('keydown', { key: 'ArrowRight' });
+      expect(width()).toBe(333);
+      expect(card().width).toBe('309px');
+      expect(parseFloat(card().height)).toBeGreaterThan(202);
+      const headers = page.get('[data-grid="headers"]');
+      await headers.trigger('click');
+      expect(width()).toBe(382);
+      expect(card().height).toBe('202px');
+      await headers.trigger('click');
+      expect(width()).toBe(317);
+      await page.get('.zoom').setValue('20');
+      expect(width()).toBe(241);
+      expect(parseFloat(card().height)).toBeCloseTo(159.2);
+      await bar.trigger('keydown', { key: 'ArrowLeft' });
+      expect(width()).toBe(241);
+      await page.get('[data-grid="fit"]').trigger('click');
+      expect(width()).toBe(317);
+      expect(card().height).toBe('202px');
+      await page.get('[data-device="f"]').trigger('click');
+      await page.get('[data-device="e"]').trigger('click');
+      await page.get('.zoom').setValue('20');
+      expect(page.findAll('.tiles.column .tile')).toHaveLength(4);
+      expect(width()).toBe(317);
+      expect(card().height).toBe('202px');
+    } finally {
+      page.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('restores split proportions and permitted cards without starting streams or control', async () => {
+    const page = mountWorkbench();
+    await flushPromises();
+    await page.get('[data-layout="split"]').trigger('click');
+    await page.get('[data-device="b"]').trigger('click');
+    await page.get('[data-device="a"]').trigger('click');
+    await page.get('[data-grid="fit"]').trigger('click');
+    const divider = page.get('.divider.pane');
+    await divider.trigger('keydown', { key: 'ArrowLeft' });
+    const width = divider.attributes('aria-valuenow');
+    await page.get('.close-side').trigger('click');
+    await page.get('[data-grid="control"]').trigger('click');
+    page.unmount();
+    state.viewers.clear();
+    state.rows = state.rows.filter(d => d.id !== 'a');
+
+    const restored = mountWorkbench();
+    await flushPromises();
+    expect(restored.get('.divider.pane').attributes('aria-valuenow')).toBe(width);
+    expect(restored.find('.sidebar.collapsed').exists()).toBe(true);
+    expect(restored.get('[data-grid="fit"]').attributes('aria-pressed')).toBe('true');
+    expect(restored.get('[data-grid="control"]').attributes('aria-pressed')).toBe('false');
+    expect(restored.findAll('.tile header strong').map(el => el.text())).toEqual(['Android b']);
+    expect(state.viewers.get('b')!.start).not.toHaveBeenCalled();
+    expect(state.controls()).toEqual([]);
+    restored.unmount();
+
+    history.replaceState(null, '', '/mirror?device=c');
+    const direct = mountWorkbench();
+    await flushPromises();
+    expect(direct.find('.divider.pane').exists()).toBe(false);
+    expect(direct.get('[data-device="c"]').attributes('aria-pressed')).toBe('true');
+    direct.unmount();
+  });
+
+  it('isolates layouts by account and screen and ignores invalid preferences', async () => {
+    const key = 'scrcpygate-workspace:phone:operator';
+    localStorage.setItem(key, JSON.stringify({ mode: 'grid', zoom: 5000, automatic: true, width: -1 }));
+    localStorage.setItem('scrcpygate-workspace:desktop:operator', '{broken');
+    const desktop = mountWorkbench();
+    await flushPromises();
+    expect(desktop.find('.grid-tools').exists()).toBe(false);
+    desktop.unmount();
+    vi.stubGlobal('innerWidth', 390);
+    try {
+      const phone = mountWorkbench();
+      await flushPromises();
+      expect(phone.get<HTMLInputElement>('.zoom').element.value).toBe('40');
+      expect(phone.get('[data-grid="fit"]').attributes('aria-pressed')).toBe('true');
+      phone.unmount();
+      session.username = 'another';
+      const other = mountWorkbench();
+      await flushPromises();
+      expect(other.find('.grid-tools').exists()).toBe(false);
+      other.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps the mobile split drawer open across selections until done or opening one device', async () => {
+    vi.stubGlobal('innerWidth', 390);
+    const page = mountWorkbench();
+    try {
+      await flushPromises();
+      await page.get('.open-side').trigger('click');
+      await page.get('[data-layout="split"]').trigger('click');
+      for (const [id, count] of [['a', 1], ['b', 2], ['a', 1]] as const) {
+        await page.get(`[data-device="${id}"]`).trigger('click');
+        await flushPromises();
+        expect(page.get('.sidebar.opened [aria-live="polite"]').text()).toContain(String(count));
+      }
+      expect(page.get('[data-device="a"]').attributes('aria-pressed')).toBe('false');
+      await page.get('.close-side.done').trigger('click');
+      expect(page.find('.sidebar.opened').exists()).toBe(false);
+      expect(page.get('[data-device="b"]').attributes('aria-pressed')).toBe('true');
+      await page.get('.tile [data-action="open"]').trigger('click');
+      expect(page.get('[data-layout="split"]').attributes('aria-pressed')).toBe('false');
+    } finally {
+      page.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps the active video in the split view, and appends a second device as previews', async () => {
+    const page = mountWorkbench();
+    await flushPromises();
+    const a = state.viewers.get('a')!;
+    await a.start();
+    await page.get('[data-layout="split"]').trigger('click');
+    await flushPromises();
+    expect(page.findAll('video')).toHaveLength(1);
+    expect(a.destroy).not.toHaveBeenCalled();
+    await page.get('[data-config="Demo"]').trigger('click');
+    await flushPromises();
+    expect(page.get('.editor').text()).toBe('Demo');
+    expect(a.destroy).not.toHaveBeenCalled();
+    await page.get('[data-device="b"]').trigger('click');
+    await flushPromises();
+    expect(page.findAll('video')).toHaveLength(2);
+    expect(a.destroy).toHaveBeenCalledOnce();
+    expect(state.opts.get('b')!.grid).toBe(true);
+    expect(state.viewers.get('b')!.start).toHaveBeenCalledOnce();
+    page.unmount();
+  });
+
+  it('lists unbound instances from one admin overview and limits ordinary users to their assignments', async () => {
+    const admin = mountWorkbench();
+    await flushPromises();
+    expect(admin.get('[data-config="Demo"]').text()).toContain('Daily');
+    expect(admin.find('[data-config="Unbound"]').exists()).toBe(true);
+    admin.unmount();
+    session.is_admin = false;
+    const user = mountWorkbench();
+    await flushPromises();
+    expect(user.find('[data-config="Unbound"]').exists()).toBe(false);
+    expect(user.find('[data-config="Demo"]').exists()).toBe(true);
+    user.unmount();
+  });
+
+  it('opens an instance directly and keeps its editor mounted when switching to split', async () => {
+    const page = mountWorkbench();
+    await flushPromises();
+    await page.get('[data-config="Demo"]').trigger('click');
+    const editor = page.get('.edit-area .editor').element;
+    expect(page.get<HTMLElement>('.workspace').element.style.display).toBe('none');
+    await page.get('[data-layout="split"]').trigger('click');
+    expect(page.get('.edit-area .editor').element).toBe(editor);
+    expect(page.get<HTMLElement>('.workspace').element.style.display).not.toBe('none');
+    page.unmount();
+  });
+
+  it('limits sync to the chosen grants, cancels old gestures and never adds reacquired devices', async () => {
+    state.rows[2].can_control = true;
+    const page = mountWorkbench();
+    await flushPromises();
+    await page.get('[data-layout="grid"]').trigger('click');
+    await page.get('[data-grid="start"]').trigger('click');
+    await page.get('[data-grid="control"]').trigger('click');
+    for (const button of page.findAll('[data-action="acquire"]')) await button.trigger('click');
+    const [a, b, c] = ['a', 'b', 'c'].map(id => state.viewers.get(id)!);
+    await page.get('[data-grid="sync"]').trigger('click');
+    expect(state.controls()).toEqual([]);
+    await page.get('dialog input[value="b"]').setValue(false);
+    await page.get('dialog form').trigger('submit');
+    expect(state.controls()).toEqual([a, c]);
+    expect(b.cancelInput).not.toHaveBeenCalled();
+    expect(page.get('[data-grid="sync"]').text()).toContain('同步 2 台');
+    await page.get('[data-grid="targets"]').trigger('click');
+    await page.get('dialog input[value="c"]').setValue(false);
+    expect(page.get('dialog button[type="submit"]').attributes('disabled')).toBeDefined();
+    await page.get('dialog input[value="b"]').setValue(true);
+    await page.get('dialog form').trigger('submit');
+    expect(c.cancelInput).toHaveBeenCalledTimes(2);
+    expect(state.controls()).toEqual([a, b]);
+    c.release();
+    await c.acquire();
+    expect(state.controls()).toEqual([a, b]);
+    b.release();
+    expect(state.controls()).toEqual([]);
+    page.unmount();
+  });
+
+  it('uses per-tile grants, turns off sync after losing a grant and removes revoked streams', async () => {
+    const page = mountWorkbench();
+    await flushPromises();
+    await page.get('[data-layout="grid"]').trigger('click');
+    await page.get('[data-grid="start"]').trigger('click');
+    await flushPromises();
+    expect(page.findAll('video')).toHaveLength(3);
+    await page.get('[data-grid="control"]').trigger('click');
+    for (const button of page.findAll('[data-action="acquire"]')) await button.trigger('click');
+    await flushPromises();
+    const a = state.viewers.get('a')!,
+      b = state.viewers.get('b')!;
+    expect(state.viewers.get('c')!.acquire).not.toHaveBeenCalled();
+    await page.get('[data-grid="sync"]').trigger('click');
+    expect(page.get('[data-grid="sync"]').text()).toContain('同步 2 台');
+    expect(page.findAll('.tile.synced .control-dot').map(dot => dot.text())).toEqual(['同步中', '同步中']);
+    expect(state.controls()).toHaveLength(2);
+    expect(state.controls()).toContain(a);
+    expect(state.controls()).toContain(b);
+    state.rows = state.rows.slice(1);
+    await page.get('button[aria-label="刷新设备"]').trigger('click');
+    await flushPromises();
+    expect(a.destroy).toHaveBeenCalledOnce();
+    expect(b.destroy).not.toHaveBeenCalled();
+    expect(page.find('.tile.synced').exists()).toBe(false);
+    expect(page.get('[data-grid="sync"]').attributes('aria-pressed')).toBe('false');
+    expect(state.controls()).toEqual([]);
+    page.unmount();
+  });
+
+  it('restricts ordinary accounts to one device and respects disabled ALAS', async () => {
+    session.is_admin = false;
+    state.enabled = false;
+    const page = mountWorkbench();
+    await flushPromises();
+    expect(page.find('[data-layout="grid"]').exists()).toBe(false);
+    expect(page.find('[data-layout="split"]').exists()).toBe(false);
+    expect(page.find('[data-config]').exists()).toBe(false);
+    await page.get('[data-device="b"]').trigger('click');
+    await flushPromises();
+    expect(page.findAll('video')).toHaveLength(1);
+    page.unmount();
+  });
+});

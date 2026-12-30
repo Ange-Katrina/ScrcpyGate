@@ -7,7 +7,7 @@ ScrcpyGate bundles a few third-party runtime assets so Docker deployments can ru
 - Upstream: https://github.com/baixin1228/web-scrcpy
 - Purpose: Original Web-Scrcpy project and implementation reference for browser-based scrcpy access.
 
-ScrcpyGate is a FastAPI/WebSocket refactor and productized gateway built with its own authentication, authorization, video-profile, ALAS, and deployment layers. Keep upstream attribution visible when publishing derivative releases.
+ScrcpyGate is a Go/WebSocket gateway built with its own authentication, authorization, video-profile, ALAS, and deployment layers. Keep upstream attribution visible when publishing derivative releases.
 
 ## scrcpy-server
 
@@ -18,7 +18,7 @@ ScrcpyGate is a FastAPI/WebSocket refactor and productized gateway built with it
 - License: Apache License 2.0; the upstream copyright notice is retained in `LICENSE`.
 - SHA-256: `7adb82c9634e015df3b34d7eef44a2a0fde4cd2a5d302a886e438e47f15c1739`
 
-The Go and Python transports both require scrcpy 5.1.
+The Go transports require scrcpy 5.1.
 
 Upstream releases are watched by `.github/workflows/Upstream-Canary.yml`: on a weekly
 schedule it compares this documented version with upstream's latest release, and when
@@ -47,92 +47,20 @@ The Docker image also installs Alpine's `android-tools` and runs the `adb` found
 execute inside that musl-based image; it stays for non-Alpine hosts that point
 `ADB_PATH` at it.
 
-## jMuxer
+## Frontend dependencies
 
-- File: `static/vendor/jmuxer.min.js`
-- Version: `v2.0.7`
-- Upstream: https://github.com/webstream-labs/jmuxer/tree/v2.0.7
-- Purpose: H264 remuxing and MSE playback in the browser.
-- License: MIT (`static/vendor/JMUXER_LICENSE`)
-- SHA-256 of the checked-in LF file: `4c5f204d50f114d116ff6884f4282c1e77d593ccb03c332c98488c07ca315e92`
-
-Git normalizes the file to LF. The previously listed SHA-256 `70381d825b1a2462885fb797bb952692e20993bc76d8f5cf5e13d7d4b0a2d6ae`
-corresponds to the same content with CRLF line endings.
-Update the version, hash, and bundled license when replacing this file.
-
-## Lucide Icons
-
-- Files: `static/vendor/lucide.min.js`, `static/icons/lucide.svg`, `static/icons/LUCIDE_LICENSE`
-- Upstream: https://github.com/lucide-icons/lucide
-- Purpose: Self-hosted interface icons used by the ScrcpyGate shell.
-- License: ISC
-
-Only the symbols used by the product shell are vendored. Keep the bundled ISC
-license and this attribution when updating or redistributing the sprite.
+The Vue 3, TypeScript, Tailwind CSS, Lucide, and jMuxer dependencies are declared
+in `frontend/package.json` and locked in `frontend/package-lock.json`. Build the
+frontend with Node.js 24. Vite writes the production assets and their bundled
+dependency notices to `server/internal/web/dist/`. Docker images and Windows
+preview archives include those notices as `licenses/frontend.txt`.
 
 ## OnePush
 
-- Package: `onepush==1.10.0` (`requirements.txt`)
+- Package: `onepush==1.10.0` (`workers/onepush/requirements.txt`)
 - Upstream: https://github.com/y1ndan/onepush
 - Purpose: Provider formatting for optional account-scoped external notifications.
 - License: MIT; installed from PyPI during image build, not vendored in this repository.
-
-## PyYAML
-
-- Package: `PyYAML==6.0.3` (`requirements.txt`)
-- Upstream: https://github.com/yaml/pyyaml
-- Purpose: Safely update the recipient field in ALAS's native OnePush YAML configuration.
-- License: MIT; installed from PyPI during image build.
-
-## maxminddb
-
-- Package: `maxminddb==3.2.0` (`requirements.txt`)
-- Upstream: https://github.com/maxmind/MaxMind-DB-Reader-python
-- Purpose: Read local MaxMind DB (MMDB) files for the optional region restriction
-  feature. The reader never performs network lookups; it opens a local file.
-- License: Apache License 2.0
-
-## HTTPX
-
-- Package: `httpx==0.28.1` (`requirements.txt`)
-- Upstream: https://github.com/encode/httpx
-- Purpose: GeoIP downloads through explicitly configured HTTP/HTTPS forward proxies,
-  with TLS certificate verification and bounded official-host redirects.
-- License: BSD 3-Clause; the installed distribution includes its license notice.
-
-## GeoLite2 City and Country data (not bundled)
-
-- Region restrictions and access attribution can download **GeoLite2-City**
-  (default), **GeoLite2-Country**, or both at runtime, as selected
-  in the admin console. Country codes determine access policy; available region and city
-  names are used for display only. **No MMDB file is shipped with this
-  repository or the container image**. The default download source is the third-party
-  [P3TERX/GeoLite.mmdb release mirror](https://github.com/P3TERX/GeoLite.mmdb/releases),
-  which requires no download credentials. Asset sizes and SHA-256 digests from GitHub
-  release metadata are verified; this verifies transfer integrity, not a MaxMind signature.
-  The optional official MaxMind source requires a license key. No key is bundled: it is
-  supplied with `GEO_ACCOUNT_ID` through the `GEO_LICENSE_KEY` environment variable,
-  or configured through the admin console in a private data-volume file. It is
-  never written to SQLite, logs, responses, or image layers. See the README for
-  file permissions and backup handling.
-- The mirror identifies MaxMind as the database owner and links the GeoLite2 EULA
-  and CC BY-SA 4.0. Using a mirror does not replace applicable data-license obligations:
-  https://www.maxmind.com/en/geolite2/eula and https://creativecommons.org/licenses/by-sa/4.0/.
-  Direct downloads from MaxMind require a MaxMind account and license key.
-- Attribution requirement: applications using GeoLite2 data must be accompanied
-  by the notice *"This product includes GeoLite2 data created by MaxMind,
-  available from https://www.maxmind.com"*. The admin console shows this
-  attribution in the region-restriction card, and it must stay in place when the
-  feature is used.
-- Version retention: MaxMind's EULA requires ceasing use and destroying old versions
-  within 30 days after an updated version is released. ScrcpyGate additionally applies
-  a conservative 30-day build-age cutoff and cleans its managed active/backup files.
-  Operators maintain externally managed files and archived backups; the application
-  does not delete files from an external read-only directory.
-- Operators who may not redistribute or host the data can mount an external
-  read-only directory (`./geoip:/app/data/geoip:ro`) and set
-  `GEO_UPDATE_ENABLED=false`; the in-container updater then stays off and only
-  reads the file the operator provides.
 
 ## Automatic bitrate and keyframes
 
@@ -141,7 +69,7 @@ license and this attribution when updating or redistributing the sprite.
 The archive includes the upstream license.
 Its SHA-256 is `2fd11ae71f2ad8f0aed1e070a62620e482efdafec1c35ac9d0dfb658e6c8b543`.
 Automatic bitrate uses private message 125 (big-endian bitrate).
-Go raw streams and Python WebRTC also use this build at fixed rates
+Go raw streams and WebRTC also use this build at fixed rates
 to request a sync frame (126, no payload) without restarting capture.
 Both operations call MediaCodec.setParameters on the encoder thread.
 The modified source is generated by tools/build_auto_server.py. To rebuild with a local
@@ -149,16 +77,23 @@ upstream checkout, Android SDK and JDK, run
 `python tools/build_auto_server.py <scrcpy-repo> <sdk-platform-dir> <build-tools-dir>`.
 The upstream checkout must contain the pinned v5.1 commit.
 
-## Go preview
+## Go gateway
 
-The optional Go service uses chi for routing, coder/websocket for browser streams,
-maxminddb-golang for local IP metadata, go.yaml.in/yaml for configuration,
+The Go gateway uses chi for routing, coder/websocket for browser streams,
+go.yaml.in/yaml for configuration,
 golang.org/x/crypto and x/net for credentials and HTML parsing, and modernc.org/sqlite
 for local storage. See [server/go.mod](server/go.mod) and [server/go.sum](server/go.sum)
-for the complete module versions and checksums. The preview image and Windows archive
+for the complete module versions and checksums. The gateway image and Windows archive
 include the corresponding Go and module notices under `licenses/`. The Python delivery
-worker retains OnePush 1.10.0. The locally written ALAS companion implements the
-existing Runtime protocol independently and does not include the Gyre desktop client.
+worker retains OnePush 1.10.0.
+
+## External services
+
+The gateway connects to [AzurLaneAutoScript](https://github.com/LmeSzinc/AzurLaneAutoScript)
+(GPL-3.0) via its native PyWebIO WebSocket and to [ReDroid](https://github.com/remote-android/redroid-doc)
+via ADB. The optional full Compose file runs a separate ALAS checkout with
+[NEANC's Alpine runtime](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker).
+ScrcpyGate does not patch or distribute either project's source or images.
 
 ## Optional WebRTC helpers
 

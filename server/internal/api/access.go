@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,9 +20,7 @@ func (s *Server) accessRoutes(r chi.Router) {
 	r.Post("/api/admin/ip-bans", s.bans)
 	r.Delete("/api/admin/ip-bans/{ip}", s.bans)
 	r.Get("/api/admin/ip-bans/{ip}/events", s.bans)
-	for _, k := range []string{"summary", "status", "hints", "records"} {
-		r.Get("/api/admin/access/"+k, s.access)
-	}
+	r.Get("/api/admin/access/records", s.access)
 	r.Post("/api/admin/access/export", s.access)
 }
 
@@ -192,7 +189,7 @@ func accessKind(path string, r *http.Request) string {
 	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		return "websocket"
 	}
-	for _, prefix := range []string{"/api/admin/logs", "/api/admin/runtime-logs", "/api/admin/access", "/api/admin/dashboard", "/api/admin/overview", "/api/admin/alerts", "/api/notifications"} {
+	for _, prefix := range []string{"/api/admin/logs", "/api/admin/runtime-logs", "/api/admin/access", "/api/admin/dashboard", "/api/admin/overview", "/api/notifications"} {
 		if strings.HasPrefix(path, prefix) {
 			return "admin_poll"
 		}
@@ -214,7 +211,7 @@ func (s *Server) deniedAccess(r *http.Request, ip string, status int, decision s
 func accessWhere(q url.Values, start, end int64) (string, []any) {
 	where := " WHERE ts BETWEEN ? AND ?"
 	args := []any{start, end}
-	for _, key := range strings.Fields("source_ip country identity status decision kind account request_id") {
+	for _, key := range strings.Fields("source_ip identity status decision kind account request_id") {
 		if v := q.Get(key); v != "" {
 			where += " AND " + key + "=?"
 			args = append(args, v)
@@ -243,48 +240,16 @@ func accessWhere(q url.Values, start, end int64) (string, []any) {
 	return where, args
 }
 
-const accessTotals = `count(*) requests,coalesce(sum(status BETWEEN 400 AND 499),0) errors_4xx,coalesce(sum(status>=500),0) errors_5xx,
- coalesce(sum(decision='deny_ban'),0) denied_ban,coalesce(sum(decision='deny_geo'),0) denied_geo,coalesce(sum(decision='observe_geo'),0) observe_geo`
-
-// accessHints reports the same bounded observation thresholds without changing the ban list.
-func (s *Server) accessHints(end int64, window int, poll bool) (M, error) {
-	rows, e := storage.Rows(s.db, `SELECT source_ip,count(*) total,sum(status=404) not_found,sum(status IN (401,403)) auth_failures,sum(status=429) rate_limited,
- count(DISTINCT CASE WHEN route_template='' THEN path_sample END) unknown_paths,
- count(DISTINCT CASE WHEN route_template LIKE '/admin%' OR route_template LIKE '/api/admin%' THEN route_template END) sensitive_paths
- FROM (SELECT source_ip,status,path_sample,route_template FROM access_records WHERE ts BETWEEN ? AND ? AND (? OR kind!='admin_poll') ORDER BY id DESC LIMIT 20000)
- GROUP BY source_ip HAVING not_found>=20 OR auth_failures>=10 OR rate_limited>=5 OR unknown_paths>=30 OR sensitive_paths>=8 ORDER BY total DESC LIMIT 50`, end-int64(window), end, poll)
-	if e != nil {
-		return nil, e
-	}
-	thresholds := map[string]int64{"many_404": 20, "auth_failures": 10, "rate_limited": 5, "many_unknown_paths": 30, "sensitive_entrypoints": 8}
-	hints := []M{}
-	for _, row := range rows {
-		reasons := []M{}
-		for _, pair := range [][2]string{{"not_found", "many_404"}, {"auth_failures", "auth_failures"}, {"rate_limited", "rate_limited"}, {"unknown_paths", "many_unknown_paths"}, {"sensitive_paths", "sensitive_entrypoints"}} {
-			if n := row[pair[0]].(int64); n >= thresholds[pair[1]] {
-				reasons = append(reasons, M{"kind": pair[1], "count": n, "threshold": thresholds[pair[1]]})
-			}
-		}
-		hints = append(hints, M{"source_ip": row["source_ip"], "window_seconds": window, "total_requests": row["total"], "basis": row, "reasons": reasons})
-	}
-	return M{"hints": hints, "thresholds": thresholds, "window": M{"from_ts": end - int64(window), "to_ts": end, "seconds": window}, "scanned_rows_limit": 20000, "note": "线索只描述统计特征，不能据此判断是否发生入侵。"}, nil
-}
-
-// access returns bounded per-IP summaries, paginated request rows or an administrator export.
+// access uses the same filters for paging and bounded exports.
 func (s *Server) access(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	op := strings.TrimPrefix(r.URL.Path, "/api/admin/access/")
-	if op == "export" {
-		var data M
-		if !body(w, r, &data) {
+	export := r.Method == http.MethodPost
+	if export {
+		var payload M
+		if !body(w, r, &payload) {
 			return
 		}
-		q = url.Values{}
-		for k, v := range data {
-			if v != nil {
-				q.Set(k, fmt.Sprint(v))
-			}
-		}
+		q = exportFilters(payload)
 		current(r).action = "access_export"
 	}
 	limit, offset, ok := pageBounds(q)
@@ -302,118 +267,37 @@ func (s *Server) access(w http.ResponseWriter, r *http.Request) {
 		start, end = end, start
 	}
 	start = max(0, start, end-31*86400)
-	window := M{"from_ts": start, "to_ts": end}
-	enabled := s.db.Setting("access_log_enabled", "true") != "false"
-	retention, _ := strconv.Atoi(s.db.Setting("access_retention_days", "7"))
 	where, args := accessWhere(q, start, end)
-	if op == "records" || op == "export" {
-		if op == "export" {
-			limit = 10000
-		} else if v := q.Get("before_id"); v != "" {
-			n, e := strconv.ParseInt(v, 10, 64)
-			if e != nil || n < 0 {
-				fail(w, 422, "invalid cursor")
-				return
-			}
-			where += " AND id<?"
-			args = append(args, n)
-		}
-		rows, e := storage.Rows(s.db, "SELECT * FROM access_records"+where+" ORDER BY id DESC LIMIT ?", append(args, limit+1)...)
-		if e != nil {
-			fail(w, 503, "access unavailable")
+	if export {
+		limit, offset = 10000, 0
+	} else if v := q.Get("before_id"); v != "" {
+		n, e := strconv.ParseInt(v, 10, 64)
+		if e != nil || n < 0 {
+			fail(w, 422, "invalid cursor")
 			return
 		}
-		var next any
-		more := len(rows) > limit
-		if more {
-			rows = rows[:limit]
-			next = rows[limit-1]["id"]
-		}
-		if op == "records" {
-			reply(w, 200, M{"items": rows, "page": M{"has_more": more, "next_before_id": next}, "window": window})
-			return
-		}
-		format := q.Get("format")
-		if format == "" {
-			format = "csv"
-		}
-		if format != "csv" && format != "json" {
-			fail(w, 400, "invalid format")
-			return
-		}
-		w.Header().Set("Content-Disposition", `attachment; filename="scrcpygate-access.`+format+`"`)
-		slices.Reverse(rows)
-		if format == "json" {
-			reply(w, 200, M{"records": rows, "exported_count": len(rows), "truncated": more})
-		} else {
-			writeCSV(w, strings.Fields("ts source_ip ip_version country identity account method kind route_template path_sample status duration_ms decision request_id user_agent"), rows)
-		}
-		return
+		where += " AND id<?"
+		args = append(args, n)
 	}
-	var dropped, last, overlapping int64
-	if s.db.QueryRow("SELECT coalesce(sum(dropped),0),coalesce(max(last_seen_ts),0),coalesce(sum(dropped) FILTER(WHERE bucket_ts BETWEEN ? AND ?),0) FROM access_ip_summary WHERE dropped>0", start-start%3600, end).Scan(&dropped, &last, &overlapping) != nil {
+	rows, e := storage.Rows(s.db, "SELECT * FROM access_records"+where+" ORDER BY id DESC LIMIT ? OFFSET ?", append(args, limit+1, offset)...)
+	if e != nil {
 		fail(w, 503, "access unavailable")
 		return
 	}
-	observation := M{"enabled": enabled, "retention_days": retention, "row_cap": 200000, "sampled": dropped > 0, "dropped_total": dropped, "last_drop_ts": last}
-	if op == "status" {
-		health := s.events.Health()
-		observation["writer"] = health
-		observation["degraded"] = dropped > 0 || health["ok"] != true
-		observation["dropped"] = M{"sampled": dropped > 0, "dropped_total": dropped, "last_drop_ts": last}
-		w.Header().Set("X-Access-Observation", map[bool]string{true: "degraded", false: "ok"}[observation["degraded"] == true])
-		reply(w, 200, observation)
+	more := len(rows) > limit
+	if more {
+		rows = rows[:limit]
+	}
+	if export {
+		reply(w, 200, M{"records": rows, "exported_count": len(rows), "truncated": more})
 		return
 	}
-	seconds := 600
-	if v := q.Get("window_seconds"); v != "" {
-		seconds, _ = strconv.Atoi(v)
-		if seconds < 60 || seconds > 86400 {
-			fail(w, 422, "invalid window")
-			return
-		}
+	window := M{"from_ts": start, "to_ts": end}
+	enabled := s.db.Setting("access_log_enabled", "false") != "false"
+	retention, _ := strconv.Atoi(s.db.Setting("access_retention_days", "7"))
+	var next any
+	if more {
+		next = rows[len(rows)-1]["id"]
 	}
-	hints, e := s.accessHints(end, seconds, q.Get("include_admin_poll") == "1")
-	if e != nil {
-		fail(w, 503, "hints unavailable")
-		return
-	}
-	if op == "hints" {
-		reply(w, 200, hints)
-		return
-	}
-	stats, e := storage.Rows(s.db, "SELECT "+accessTotals+",count(DISTINCT source_ip) distinct_ips FROM access_records"+where, args...)
-	if e != nil {
-		fail(w, 503, "statistics unavailable")
-		return
-	}
-	rows, e := storage.Rows(s.db, `SELECT a.*,b.expires_ts ban_expires_ts,b.ip IS NOT NULL ban_active,coalesce(b.permanent,0) ban_permanent FROM (
- SELECT source_ip,max(country) country,min(ts) first_seen_ts,max(ts) last_seen_ts,0 dropped,`+accessTotals+` FROM access_records`+where+` AND source_ip!=''
- GROUP BY source_ip ORDER BY max(ts) DESC,source_ip LIMIT ? OFFSET ?) a LEFT JOIN ip_bans b ON b.ip=a.source_ip AND b.revoked_ts IS NULL AND (b.permanent OR b.expires_ts>unixepoch()) ORDER BY a.last_seen_ts DESC,a.source_ip`, append(args, limit+1, offset)...)
-	if e != nil {
-		fail(w, 503, "summary unavailable")
-		return
-	}
-	geo, meta := s.openGeo()
-	if geo != nil {
-		defer geo.Close()
-	}
-	for _, row := range rows[:min(len(rows), limit)] {
-		addr, _ := netip.ParseAddr(row["source_ip"].(string))
-		kind, country, status := geoLookup(geo, addr)
-		if kind != "public" {
-			status = kind
-		}
-		row["current_country"], row["geo_lookup_status"], row["geo_db_epoch"] = country, status, meta["epoch"]
-		row["ban_active"] = row["ban_active"] == int64(1)
-		row["ban_permanent"] = row["ban_permanent"] == int64(1)
-	}
-	stats[0]["window"] = window
-	// Drops are counted by hour for all IPs, so a filtered request count cannot be inferred.
-	stats[0]["dropped"], stats[0]["sampled"] = nil, overlapping > 0
-	if overlapping == 0 {
-		stats[0]["dropped"] = 0
-	}
-	stats[0]["dropped_in_overlapping_hours"], stats[0]["drop_count_scope"] = overlapping, "overlapping_hours"
-	reply(w, 200, M{"items": rows[:min(len(rows), limit)], "page": M{"has_more": len(rows) > limit, "limit": limit, "offset": offset}, "window": window, "stats": stats[0], "hints": hints, "observation": observation, "settings": M{"accessLogEnabled": enabled, "accessRetentionDays": retention}})
+	reply(w, 200, M{"items": rows, "page": M{"has_more": more, "next_before_id": next}, "window": window, "enabled": enabled, "retention_days": retention})
 }

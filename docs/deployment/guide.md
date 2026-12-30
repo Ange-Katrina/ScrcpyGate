@@ -1,60 +1,95 @@
 # Deployment and user guide
 
-[Back to ScrcpyGate](../../README.md) · [简体中文](guide.zh.md)
+[Back to README](../../README.md) · [简体中文](guide.zh.md)
 
 ## Quick start
 
-Use a Linux host with Git, Docker Engine and the **Docker Compose plugin 2.24.0 or newer**.
-The host needs access to the container registry and a network path to your Android
-device or ADB server.
-
-> [!NOTE]
-> This guide tracks the `dev` branch. The installer pulls the published
-> `ghcr.io/ange-katrina/scrcpygate:dev` image by default. The tag can move independently
-> of your checkout. To run the exact source you cloned, use `./deploy.sh --build-from-source`
-> in place of `./deploy.sh --install`.
-
-```sh
-git clone --branch dev --single-branch https://github.com/Ange-Katrina/ScrcpyGate.git
-cd ScrcpyGate
-docker compose version
-./deploy.sh --install
-```
-
-The installer prepares the data directory, initializes the administrator account,
-starts the service and waits for `/healthz`.
-
-1. Save the generated password shown in the terminal on first install.
-2. Open [http://127.0.0.1:5000](http://127.0.0.1:5000) on the Docker host.
-3. Sign in as `admin`, change the initial password and [add your first device](#connect-a-device).
-
-**Installing on a remote server?** The default bridge deployment listens on the
-server's loopback interface. Run this on your computer, replacing `user@server`
-with your SSH destination, then open the same local URL.
+Use Docker Engine with Compose 2.24+ in the directory holding the selected file. HTTP listens on `127.0.0.1:5000`. Both files also publish UDP 5001 for WebRTC. For remote setup, keep this tunnel open and visit [the login page](http://127.0.0.1:5000). Use the HTTPS domain after configuring the proxy.
 
 ```sh
 ssh -N -L 5000:127.0.0.1:5000 user@server
 ```
 
-For shared access, configure an [HTTPS reverse proxy](#security-model).
+### Docker Compose
+
+Choose one Compose file in [Quick start](../../README.md#quick-start). The gateway runs on Linux amd64 and arm64. For the full stack, prepare an independent ALAS checkout. [Migrate old profiles](#upgrade-from-earlier-versions) before switching.
+
+| Goal | Start | First setup |
+| --- | --- | --- |
+| Use a phone or emulator you already have | `docker compose up -d --wait` | Add the device and optionally enable ALAS |
+| Include an emulator and ALAS | `docker compose -f compose.full.yaml up -d --wait` | Automatically bind `admin → ReDroid 01 → alas` |
+
+Choose one command. The projects are `scrcpygate` and `scrcpygate-full`. Each runs independently. The commands below and the admin recovery prompts assume the standalone gateway. For the full project, add `-f compose.full.yaml` after `docker compose` in every command, including password reset, logging and shutdown.
+
+```sh
+docker compose ps
+```
+
+**Keep the gateway private during setup.** Open [the login page](http://127.0.0.1:5000/login) locally or via SSH. On an empty site the first person to complete setup becomes the administrator. Enter and confirm a password for `admin` (at least 12 characters by default). You go straight to the workbench. The database stores only a password hash. Enable the public reverse proxy after signing in.
+
+Existing accounts keep their passwords. On startup the gateway removes any old initial password file. If you forgot your password, never signed in to an older installation or imported users without an administrator, use Bash on the server to enter a new password. The command reads it from standard input and revokes all sessions for `admin`.
+
+```bash
+read -rs -p "New admin password: " password
+printf '\n'
+printf '%s\n' "$password" | docker compose exec -T scrcpygate /app/bin/scrcpygate reset-admin
+unset password
+```
+
+### First boot of the full project
+
+- Use an x86_64 Linux host with BinderFS and PSI. Only ReDroid runs with `privileged` access. Check that the host permits privileged Android containers. Multiple instances cannot share one legacy set of Binder devices. If Android reports that it cannot open the Binder driver, check access to the Binder devices inside ReDroid or switch to a BinderFS host.
+- When creating the first admin, the gateway binds `ReDroid 01` and the default `alas` profile to `admin`. It connects to `http://alas:22267` on the private network. Existing accounts keep their settings and bindings. The default ALAS service has no password or published port. Only attach trusted services to its network.
+- Compose mounts `./AzurLaneAutoScript` at `/AzurLaneAutoScript` for the [ALAS runtime](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker). Set `ALAS_REPO_PATH` in `.env` to use another writable checkout containing `gui.py`. Run only one ALAS per directory. The runtime manages `config/deploy.yaml`, ALAS manages its updates and the gateway has no access to the checkout.
+- Gateway assignments control access. In a new `alas` profile, set the emulator serial to `redroid:5555` and save. For an existing installation check the profile name, device address and WebUI password. ALAS starts idle. Streaming works without a running game.
+
+### Docker run
+
+To run the gateway alone without Compose, create a private Docker network and publish only the gateway ports.
+
+```sh
+docker network create gate
+docker run -d --name scrcpygate --network gate --restart unless-stopped \
+  --cap-drop ALL --security-opt no-new-privileges:true \
+  -p 127.0.0.1:5000:5000 -p 5001:5001/udp -v gate-data:/app/data \
+  -e SCRCPYGATE_COMPOSE_DEFAULTS=true ghcr.io/neanc/scrcpygate:latest
+```
+
+Run either of the following commands to add ReDroid or ALAS. The host requirements above still apply. Prepare ALAS as in [Quick start](../../README.md#quick-start) or substitute the absolute path of your checkout.
+
+```sh
+docker run -d --name redroid --network gate --restart unless-stopped \
+  --privileged -v redroid-data:/data redroid/redroid:12.0.0-latest \
+  androidboot.use_memfd=1 androidboot.redroid_width=1280 androidboot.redroid_height=720 \
+  androidboot.redroid_dpi=240 androidboot.redroid_fps=15 androidboot.redroid_gpu_mode=guest
+
+docker run -d --name alas --network gate --restart unless-stopped --init \
+  --mount "type=bind,src=$PWD/AzurLaneAutoScript,dst=/AzurLaneAutoScript" \
+  -e TZ=Asia/Shanghai ghcr.io/neanc/alas-alpine-runtime:latest
+```
+
+After signing in, add `redroid:5555` and [connect ALAS](#connect-an-existing-installation) at `http://alas:22267`. To preset those addresses when creating the first admin, add `-e SCRCPYGATE_FULL=true` before the gateway image name. Configure other service names manually. Set the emulator serial in ALAS to `redroid:5555` as well.
 
 ## Connect a device
 
-1. Enable debugging on an Android device you manage. For network ADB, make sure
-   the device accepts ADB connections from the deployment network. Complete pairing
-   first if your device requires it.
-2. Open **Devices** (`/devices`) as an administrator. Choose **Add device** and enter
-   the ADB address, for example `192.0.2.10:5555`. Use the actual connection port shown
-   by Android. Accept the authorization prompt on the device if it appears.
-3. Open **Users and permissions** (`/users`) to grant access to additional accounts. Give view-only
-   access to people who only need to watch.
-4. Open the workbench (`/mirror`), select the device and start viewing. Choose
-   **Acquire control** before sending touch, keyboard or navigation commands.
+In **Devices → Add device**, enter an ADB address. The display name is optional. Saving attempts a connection. Select the online device and acquire control to interact. Grant each regular user the required device permissions separately.
 
-**Using USB?** If the host already lists your phone in `adb devices`, follow the
-[host network instructions](#host-network-and-usb) and use the device serial.
+| Device | What to enter |
+| --- | --- |
+| Network ADB on port 5555 | An IP such as `192.168.1.30` |
+| Custom port or service on a shared Docker network | `192.168.1.30:37121` or `emulator:5555` |
+| Android wireless debugging | Pair inside the gateway first, then enter the connection port shown on Android |
+
+```sh
+docker compose exec scrcpygate adb pair 192.168.1.30:37001
+docker compose exec scrcpygate adb devices -l
+```
+
+Replace the example pairing and connection ports with the two ports shown on the phone. If authorization is pending, approve it on the device. For an unreachable device, check the route, firewall and debugging port from the container. For USB, give the gateway access to the ADB server that sees the phone and enter the listed serial. The default project has no USB mount.
 
 ### Workbench controls
+
+Select a device in the sidebar for a single stream. Administrators can also use **Console** to preview and control several devices. See [Console and linked view](multiview.md) for layout, synchronized input and phone controls.
 
 | Action | How it works |
 | --- | --- |
@@ -71,257 +106,125 @@ aspect ratio.
 
 ## Connect ALAS
 
-### First visit to ALAS management
+The full stack already connects to ALAS. The standalone gateway starts with ALAS disabled. Disabling it preserves settings and assignments.
 
-An unconfigured site shows the setup wizard on the first administrator visit. Installing ScrcpyGate, opening the page and refreshing it do not scan, install or start anything. **Skip for now** dismisses the wizard site-wide. Reopen it under **Connection settings → Setup wizard**. For an existing Runtime, choose **Enter manually**. The URL and token are saved only after verification.
+### Connect an existing installation
 
-On Linux with ALAS and its dependencies already installed, use the helper as an alternative to the manual steps below. Run it as the ALAS user with a trusted directory. Stop the original instance first and check which tasks may resume on startup.
+1. Start the built-in ALAS WebUI. Enable ALAS under **ALAS management → Connection settings**.
+2. Enter the WebUI root URL as seen by the gateway, for example `http://alas:22267` on a shared Docker network or `http://192.168.1.20:22267` on a LAN. Inside a container, loopback points to the container itself. Prefer trusted HTTPS between machines. Keep ALAS private.
+3. If the WebUI has a password, enter it. Check the connection and save. A blank field keeps the saved password for the same address. When changing the address, supply the password again or clear the saved one.
+4. Check the config directory. Admins can match devices by ADB address. Automatic binding requires a unique host and port. Assign loopback, USB or ambiguous devices manually.
+5. In **Users & ownership → Add binding**, select a user, device and config. Confirm view access and grant run or edit access as needed. Admins can inspect unassigned configs in the directory.
 
-```sh
-# Optional directory search
-./deploy.sh --runtime scan
-# Replace the sample path and leave this terminal open
-./deploy.sh --runtime assist --root /opt/ALAS
-```
+![Connection settings showing the internal WebUI address](../assets/screenshots/en-US-alas.png)
 
-The helper waits for requests for ten minutes. Click **Check this host → Install Runtime → Start ALAS → Confirm connection** separately. Installation verifies the bundled companion in a private sibling directory and leaves ALAS stopped. Starting ALAS leaves the connection settings unchanged. Exiting preserves completed steps. Without a helper, detection only checks `127.0.0.1:22267` from the ScrcpyGate network namespace.
+### Profile settings and native WebUI
 
-- The default container is `scrcpygate`. For a native server use `--gate local` with the same Python environment, account and data directory. Use `--python /opt/ALAS/.venv/bin/python` for a custom ALAS interpreter.
-- For bridge networking, supply a reachable private host interface such as `--host 192.168.1.20`. Restrict inbound access and check outbound allowlists. Keep ALAS WebUI off the public internet.
-- For upstream host-network Compose use `--service ALAS` with a prebuilt image and no unmanaged container for that service. The helper does not install ALAS or its dependencies.
-- Replace `assist` with `status`, `stop` or `rollback` using the same options to inspect, stop or archive the managed instance. Protect archives containing plaintext tokens. Disable the connection separately in the admin panel.
+Select an authorized instance in the sidebar to edit its profile in the workbench. To keep the stream visible, turn on [Linked view](multiview.md#use-alas-alongside-the-streams) first. Stop the task before editing a permitted field. The gateway reads it back in a fresh session. After a conflict or a disconnect, refresh before retrying. Instance-wide settings require an administrator.
 
-### 1. Prepare the Runtime on the ALAS host
+Administrators can open **ALAS management → Native WebUI** to access every instance and its logs. This page carries full ALAS privileges. The gateway serves it in an isolated browser context and revokes access on logout. Use local WebUI assets (`CDN: false`). The gateway has no separate live log feed.
 
-Existing Runtime addresses, tokens and bindings remain valid. The offline package contains no credentials or ALAS installation. Its module runs under the existing ALAS interpreter and shares the native WebUI process and port. It supports the authenticated `/api/gyre` endpoints without the desktop client.
+Under **ALAS management → Hide menus**, select a profile to load its menu. Search by name or ID, check the items to hide and save. Rules apply across profiles by menu ID. The **Standard user** column blocks reading and editing the selected tasks in the workbench. A dash marks entries already unavailable to standard users. The **Native WebUI** column hides links on the administrator’s proxied page after a reload. It leaves admin privileges unchanged. To clear the rules, choose **Restore defaults** and save.
 
-1. Download the package from **ALAS management** and extract it beside ALAS. The image contains the prebuilt ZIP. For a Python source installation, create `build` at the repository root, then use Go 1.27 and a POSIX shell or PowerShell 7.4+ to run `go -C server run ./cmd/alas-package > build/alas-runtime.zip`.
-2. Set `ALAS_PYTHON` to the existing ALAS interpreter. Run `start.cmd init D:/ALAS` on Windows or `sh start.sh init /srv/ALAS` on Linux. Initialization writes private `config.json` only. The default is `127.0.0.1:22267`. Use `--host` for a protected LAN interface. For Compose, adapt the bundled override to the existing service.
-3. Stop the original WebUI before running `start.cmd start` or `sh start.sh start`. Verify the address and `api_token` in the setup wizard. Restrict direct panel access and use HTTPS or a secure tunnel across untrusted networks.
-4. For upgrades, back up the old entrypoint and settings, verify `manifest.json` in a fresh directory, then securely copy `config.json`. Stop the old process before starting the replacement. If verification fails, stop the replacement and restore the previous entrypoint.
+The gateway opens native PyWebIO at `/?app=index&session=NEW`. The browser only connects to ScrcpyGate. Check the WebUI listener, network, `ALAS_ALLOWED_HOSTS` and `ALAS_ALLOWED_CIDRS` if it fails. If the page loads but discovery fails, check WebSocket upgrades, password and ALAS version. Upstream protocol changes may require a gateway update.
 
-### 2. Choose an address reachable from ScrcpyGate
+### Upgrade from earlier versions
 
-Replace the example host and port below with your own. Enter only the scheme, host and port. ScrcpyGate appends the API path.
-
-| Deployment | Example Runtime URL |
-| --- | --- |
-| ALAS runs on another LAN machine or on the host of a bridge container | `http://192.168.1.20:22267` with the Runtime listening on a reachable private interface |
-| Both containers share a Docker network and the Runtime service is named `alas` | `http://alas:22267` using the internal service port |
-| ScrcpyGate uses host networking and the Runtime runs on that host | `http://127.0.0.1:22267` |
-
-In bridge mode, `127.0.0.1` refers to the ScrcpyGate container itself. Restrict access to the Runtime port and use trusted HTTPS across untrusted networks. Keep the token out of the URL.
-
-### 3. Save and verify the connection
-
-As an administrator, open **ALAS management → Connection settings** (`/alas`). Enable the ALAS service and turn on **Show ALAS in the workbench** if you want the shortcut.
-
-![ALAS connection settings with an example address and the token omitted](../assets/screenshots/en-US-alas.png)
-
-Enter the **Runtime URL** and **API Token**, then click **Save settings**. Reopen the panel and click **Test connection**. After a successful check, refresh the configuration catalog and confirm that the expected names appear.
-
-> [!IMPORTANT]
-> The test uses the address in the form and the **previously saved token**. Save a new or rotated token before testing. Leaving the field blank preserves the stored token. The remote API token and the local ScrcpyGate encryption key serve different purposes.
-
-### 4. Grant access to a regular user
-
-In **Users & ownership**, select a user and click **Add binding**. Choose a device and Runtime configuration. Verify device viewing permission, review **Run and edit** and the default selection, then click **Create binding**. Multiple users can share a configuration on the same device. Permissions and defaults are per user. Changes to the shared configuration affect everyone using it. Administrators can access ALAS without creating a user binding for themselves.
-
-Sharing preserves the existing OnePush recipient. Review personal notification targets on older configurations. Back up data before upgrading. If you roll back to a single-owner version, restore the pre-upgrade backup because the older startup migration removes shared grants.
-
-Sign in as the user, select the linked device and open ALAS in the workbench. Check the configuration name and task status. If only administrators see the configuration, verify ownership, device viewing permission and workbench visibility.
-
-### Connection troubleshooting
-
-| Symptom | What to check |
-| --- | --- |
-| Timeout or unreachable Runtime | Check the listener, port and firewall from the ScrcpyGate network. For a denied destination, review `ALAS_ALLOWED_HOSTS` and `ALAS_ALLOWED_CIDRS`. For a fixed LAN address, restrict the network list with a value such as `ALAS_ALLOWED_CIDRS=192.168.1.20/32`. Recreate the container after editing `.env`. |
-| Missing or invalid token | Save the API token used by the running Runtime and test again. For a decryption error, restore the `.alas-token-encryption-key` that belongs with the database. |
-| Web page loads but the catalog is empty | Check that the companion launcher started the correct ALAS instance and that any reverse proxy forwards `/api/gyre/status` and `/api/gyre/configs`. |
-
-## Other installation options
-
-Choose one deployment method per instance. The examples below assume a fresh
-checkout and the default `./data` directory.
-
-### Docker Compose
-
-For a manually managed bridge deployment, prepare a writable data directory for
-the container user and start the published image.
+**The new deployment does not read the old `alas` volume automatically.** Keep the project name and old volumes. [Back up](#backups-and-recovery) first. If the old ALAS container still exists, run these commands before replacing the old Compose file. Use a fresh checkout. The copy preserves upstream templates.
 
 ```sh
-sudo install -d -m 700 -o 100 -g 101 ./data
-docker compose up -d --pull always --wait
-sudo cat ./data/initial_admin_password.txt
+docker compose -f compose.full.yaml stop alas
+old=$(docker compose -f compose.full.yaml ps -aq alas)
+mkdir -p backups
+backup=$(mktemp -d ./backups/alas.XXXXXXXX)
+docker cp "$old:/data/config/." "$backup/"
+git clone --depth 1 https://github.com/LmeSzinc/AzurLaneAutoScript.git AzurLaneAutoScript
+cp -n "$backup/deploy.yaml" "$backup"/*.json AzurLaneAutoScript/config/
 ```
 
-On a fresh database, the default configuration saves the generated password in
-this private file. Changing or resetting the password removes the file. Startup
-or periodic maintenance also removes it after 24 hours. An existing administrator
-keeps their password.
+This example uses the default `./AzurLaneAutoScript` directory. If you set `ALAS_REPO_PATH` in `.env` or your shell, make sure it points to the checkout that received the profiles. For an existing checkout skip the clone and reconcile matching files manually. `cp -n` skips existing files.
 
-Compose accepts a missing `.env` file. See the [configuration guide](configuration.md)
-for overrides or the [standalone Docker guide](docker-run.md) for
-deployments without Compose.
+If you have only the volume, check its name with `docker volume ls`, mount it read-only in a temporary container and recover the files from `config/`. Logs and screenshots remain in `log/` and `screenshot/` on the old volume.
 
-### WebRTC behind a reverse proxy
+Switch to the new `compose.full.yaml`, remove any old `ALAS_IMAGE` override and retire custom launcher mounts. Review update settings and `Run` in `config/deploy.yaml`. Native ALAS may parse all-digit passwords as integers, dropping leading zeros. Choose a password containing letters and update the gateway connection settings too. Keep old volumes for rollback and avoid `docker compose down -v`.
 
-The default Compose file publishes TCP 5000 for the web application and UDP 5001 for WebRTC. Update the port mapping when upgrading an older installation. Keep HTTPS and WebSocket traffic on the existing reverse proxy. For external viewers, forward one UDP port to the gateway and set its LAN address, public IPv4 or DNS name, and external UDP port in the global transport settings. See the [WebRTC deployment guide](../../rtc/README.md).
+## Security model
 
-### Host network and USB
-
-On Linux, use [compose.host.yaml](../../compose.host.yaml) to reach an ADB server on the
-host's loopback interface. First confirm that `adb devices` on the host lists the
-phone as `device`. Prepare the data directory as above and set these values in `.env`
-**before starting the service**.
+For a public HTTPS endpoint set the actual browser URL in the root `.env`. Include a nonstandard port if applicable.
 
 ```dotenv
-WEB_SCRCPY_BIND=127.0.0.1
-WEB_SCRCPY_PORT=5000
-ADB_SERVER_SOCKET=tcp:127.0.0.1:5037
+PUBLIC_BASE_URL=https://gate.example.com
 ```
 
-```sh
-docker compose -f compose.host.yaml up -d --pull always --wait
+Add this location to a TLS-enabled Nginx server on the Docker host. It replaces incoming forwarding headers and serves the gateway at the root of the domain.
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:5000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 3600s;
+}
 ```
 
-> [!WARNING]
-> Host networking uses the host's interfaces directly. Without an explicit bind
-> address, the host variant defaults to `127.0.0.1`. Keep ADB private and use
-> `-f compose.host.yaml` for subsequent Compose commands on this instance.
+Run `docker compose up -d --wait scrcpygate`, check and reload Nginx, then sign in via the domain and verify streaming and control. HTTPS enables Secure cookies. The default host proxy setup trusts only the host end of the Docker bridge. See [optional settings](configuration.md) for other proxy locations.
 
-### Port overrides and WebSocket-only deployments
-
-Keep persistent values in the project `.env`. To layer a temporary port file, run
-`sh ./deploy.sh --compose --env-file ports.env config --quiet`. The equivalent
-bridge command is `docker compose --env-file .env --env-file ports.env -f compose.yaml config --quiet`.
-Passing only the second file can reset the image, mounts, ports and runtime options.
-Keep full configuration output private. Temporary files apply to that invocation only.
-
-For prebuilt images, set `SCRCPYGATE_NETWORK_MODE=ws` in `.env` to publish only
-the HTTP TCP port and disable WebRTC while retaining saved preferences. This requires
-the updated image, deployment script, `compose.yaml`, `compose.unpublished.yaml`
-and `compose.ws.yaml`. Use `-f compose.ws.yaml` for manual management.
-Change back to `bridge` to restore UDP. Switching requires a maintenance window for
-`sh ./deploy.sh --restart`, which disconnects viewers. The dashboard WebRTC
-switch alone keeps the UDP publication available for later use.
-
-## Configuration
-
-| Location | What belongs here |
-| --- | --- |
-| [`.env.example`](../../.env.example) → `.env` | Host binding, port, data path, image reference, public URL and environment overrides. |
-| [`config.example.yaml`](../../config.example.yaml) → `data/config.yaml` | Optional grouped application settings. Enable with `SCRCPYGATE_CONFIG_FILE=/app/data/config.yaml` in `.env`. |
-| Admin console (`/admin`) | Accounts, device grants, login protection, quality profiles, notifications and role-specific workbench settings. |
-
-For settings supported by all layers, saved admin overrides take precedence over
-nonempty environment values, then YAML, then built-in defaults. Recreate the
-container after changing `.env` so Compose passes the new values to the application.
-
-### Security model
-
-The browser connects to ScrcpyGate over HTTP and WebSocket. The gateway checks
-device permissions and control ownership. Toolbar visibility only changes what
-users see. Keep ADB endpoints on a private network.
-
-- Terminate TLS at a reverse proxy that supports WebSocket upgrades. Set
-  `PUBLIC_BASE_URL`, `ALLOWED_HOSTS` and `ALLOWED_ORIGINS` to match the public site.
-- Set `SESSION_COOKIE_SECURE=true` for HTTPS. When enabling `TRUST_PROXY`, restrict
-  `TRUSTED_PROXY_IPS` to the proxy addresses seen by the application.
-- Follow the [proxy configuration example](configuration.md#minimal-reverse-proxy-setup)
-  and run `./deploy.sh --check-production` against your deployment's `.env`.
-- Test geographic access rules in observation mode before enforcing them. An
-  unavailable or stale database can block access in enforcement mode.
+Keep ADB and ALAS private. The HTTPS proxy supports streaming over WebSocket. For direct [WebRTC](../../rtc/README.md), allow UDP 5001 from the device and viewers. If the HTTP proxy host does not accept UDP, use a separate `SG_RTC_PUBLIC_HOST` for media or rely on fallback.
 
 ## Operations
 
-Run `./deploy.sh` in an interactive terminal for the menu, or use
-`./deploy.sh --help` for the full command list. These examples apply to the
-installer-managed bridge deployment.
-
-| Task | Command |
-| --- | --- |
-| Check the environment and service | `./deploy.sh --check` |
-| Inspect status or recent logs | `./deploy.sh --status` · `./deploy.sh --logs 100` |
-| Start, stop or restart | `./deploy.sh --start` · `./deploy.sh --stop` · `./deploy.sh --restart` |
-| Create or list backups | `./deploy.sh --backup` · `./deploy.sh --list-backups` |
-| Reset the administrator password | `./deploy.sh --reset-admin` |
-| Remove the service and keep its data | `./deploy.sh --uninstall` |
-
 ### Backups and recovery
 
-> [!IMPORTANT]
-> Save **`.env`, external secrets and any custom configuration files separately**.
-> Restoring an archive replaces the data directory. Check `MANIFEST` before restoring
-> an older archive. It may lack the YAML file, pairing keys or history.
+Run `docker compose stop` before taking a consistent snapshot or archive. Use `docker compose config --volumes` to list volume keys. Physical names normally start with the project name followed by an underscore.
 
-The archive includes `webscrcpy.db` and, when present, `mirror-history.sqlite3`,
-`config.yaml`, `.alas-token-encryption-key`, GeoIP settings and the container's
-`.android/adbkey` and `.android/adbkey.pub`. Keep a private off-host copy of the
-archive. A host ADB server keeps its own identity outside this directory.
+| Storage | Contents |
+| --- | --- |
+| `data` | Main database `webscrcpy.db`, encryption key, ADB identity and logs |
+| Host checkout at `ALAS_REPO_PATH` | Back up `config/`, `log/`, `screenshot/` and the ALAS source revision separately |
+| `redroid` | Android user data |
 
-Online backups snapshot each database separately. If a snapshot or transfer fails,
-the command leaves earlier backups intact. For a single point in time across both
-databases, stop all writers before running the backup.
+Save `.env`, external keys and custom bind mounts separately. Restrict access to backups. Restore all volumes from the same snapshot with their permissions intact, then start the same project.
 
-To restore, verify the archive and its checksum, preserve the current data and
-configuration, then run `./deploy.sh --restore /path/to/backup.tar.gz`. Use
-`--no-restart` if you need to put the YAML file back before starting the service.
-Use `--data-only` only after the service is stopped. It checks Docker for an active
-writer and does not stop or start the service itself, even on a copy failure.
-Check the restored configuration and device access before discarding the old copy.
+Older bind mounts require explicit migration. Stop the old service and copy the complete directory. Set `WEB_SCRCPY_DATA_HOST=/srv/scrcpygate/data-copy` in `.env` and grant the container's `app` user read and write access. Verify encryption keys, ADB identity and the database on the copy. Never have two instances write the same data.
+
+### Gateway data upgrade
+
+Stop the service and back up the entire `data` volume and any external keys. If you used GeoIP restrictions, configure and verify equivalent rules at your reverse proxy before upgrading. IP bans remain available in the gateway.
+
+First startup upgrades `webscrcpy.db` from schema 3 to 4. Accounts, device grants, ALAS bindings, notification settings, basic audit events and access details are preserved. The migration removes personal viewing history, obsolete login challenges, access summaries, region fields and advanced alerts. Login protection continues using proof of work. Restore the pre-upgrade snapshot and matching image to roll back.
+
+The next stream probes encoder capabilities again and caches them in the main database. The gateway leaves existing `codec-cache.db` and `mirror-history.sqlite3` files untouched. Archive them after the rollback window. The SQLite `-wal` and `-shm` files belong to the main database.
 
 ### Updates
 
-For an existing, running installation, review the [published images](https://github.com/Ange-Katrina/ScrcpyGate/pkgs/container/scrcpygate)
-and [backup notes](#backups-and-recovery) first. To follow the saved update source, run
-
-```sh
-./deploy.sh --update
-```
-
-To select an image explicitly, use `./deploy.sh --update --image IMAGE_REFERENCE`.
-Use a published digest for a reproducible deployment. The updater checks service
-health and attempts to restore the previous image if the replacement fails.
-
-**Image rollback leaves database changes in place.** An incompatible migration may
-require the matching data backup. Updating the image also leaves the host's
-deployment script and Compose files unchanged. Review those files separately
-when upgrading across releases.
+Back up and [update the selected service](ci-cd.md#deploy-manually) independently. Check login, device access, profiles and streaming. To roll back, restore that service’s previous image, configuration and matching data snapshot.
 
 ## Troubleshooting
 
-| Symptom | First check |
+| Symptom | Action |
 | --- | --- |
-| The login page only opens on the server | Use the SSH tunnel in [Quick start](#quick-start) or configure the public proxy. |
-| The administrator sees a device but a user cannot | Check that account's device grants and expiry date in **Users and permissions**. |
-| A phone stays offline | Check the ADB address, authorization prompt and reachability from the selected Docker network. For USB, check the host ADB server and serial. |
-| The page loads but video fails behind a proxy | Verify WebSocket upgrades and the exact public origin, including scheme and port. |
-| The container reports a permission error on `.init-db.lock` | Check that the mounted data directory is writable by UID 100 and GID 101. |
-| Geographic rules block administrator access | Run `./deploy.sh --geo-off` on the host, then review the policy and database status. |
+| Cannot open port 5000 remotely | Use SSH or the HTTPS proxy for the loopback listener |
+| Redirected back to login | Check the URL against `PUBLIC_BASE_URL`, forwarded Host and scheme, and trusted proxy IP |
+| Page works but streaming disconnects | Check WebSocket upgrade headers, idle timeout and device authorization |
+| Full stack fails or starts slowly | Check `ALAS_REPO_PATH` and `gui.py`, then `docker compose -f compose.full.yaml logs --tail 80 alas redroid`, WebUI availability, memory, Binder and PSI |
+| Switching projects looks like a fresh install | Check project name, volumes and `WEB_SCRCPY_DATA_HOST` before removing anything |
 
-## Development (uvicorn)
+## Development
 
-For local development, use Python 3.12, install ADB on the host and run from the
-repository root. Use a separate data directory for development.
+Build the Vue frontend with Node.js 24, then run the gateway with Go 1.27, Android Platform Tools and a separate local data directory. The gateway embeds the built frontend. See the [Windows guide](../../server/PREVIEW.md) for packaging.
 
 ```sh
-python3.12 -m venv .venv
-. .venv/bin/activate
-python -m pip install -r requirements-dev.txt
-export WEB_SCRCPY_DATA_DIR="$HOME/.local/share/scrcpygate-dev"
-export PUBLIC_BASE_URL=http://127.0.0.1:5000
-export ALLOWED_HOSTS=127.0.0.1,localhost
-export SESSION_COOKIE_SECURE=false
-python -m uvicorn app.main:app --host 127.0.0.1 --port 5000
+npm --prefix frontend ci
+npm --prefix frontend run check
+npm --prefix frontend test
+npm --prefix frontend run build
+mkdir -p build
+go -C server build -o ../build/scrcpygate ./cmd/scrcpygate
+WEB_SCRCPY_INTERNAL_BIND=127.0.0.1 WEB_SCRCPY_DATA_DIR=./build/dev-data ./build/scrcpygate serve
 ```
 
-Direct Uvicorn runs read the process environment. Export any overrides you need
-from the [configuration reference](configuration.md). The static
-frontend requires no build step.
-
-[Contributing](../../CONTRIBUTING.md) · [UI layout](../contributing/ui-layout.md) ·
-[CI and releases](ci-cd.md) · [Report a vulnerability](../../SECURITY.md)
-
-Licensed under [Apache 2.0](../../LICENSE). See [third-party notices](../../THIRD_PARTY.md)
-for bundled software and licenses.
+[Contributing](../../CONTRIBUTING.md) · [UI layout](../contributing/ui-layout.md) · [CI and releases](ci-cd.md) · [Report a vulnerability](../../SECURITY.md)

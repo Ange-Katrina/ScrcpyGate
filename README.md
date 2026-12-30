@@ -6,15 +6,17 @@
 
 **Share Android devices in a browser. Many viewers, one controller per device.**
 
-[![Builds](https://github.com/Ange-Katrina/ScrcpyGate/actions/workflows/Builds.yml/badge.svg?branch=dev)](https://github.com/Ange-Katrina/ScrcpyGate/actions/workflows/Builds.yml?query=branch%3Adev)
-[![Container](https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-2496ED.svg)](https://github.com/Ange-Katrina/ScrcpyGate/pkgs/container/scrcpygate)
+[![Builds](https://github.com/NEANC/ScrcpyGate/actions/workflows/Builds.yml/badge.svg?branch=master)](https://github.com/NEANC/ScrcpyGate/actions/workflows/Builds.yml?query=branch%3Amaster)
+[![Container](https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-2496ED.svg)](https://github.com/users/NEANC/packages/container/package/scrcpygate)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 English · [简体中文](README.zh.md)
 
-[Quick start](#quick-start) · [Screenshots](#screenshots) · [Connect ALAS](#connect-alas) · [Docs](#docs) · [Get help](https://github.com/Ange-Katrina/ScrcpyGate/issues)
+[Quick start](#quick-start) · [Screenshots](#screenshots) · [Connect ALAS](#connect-alas) · [Docs](#docs) · [Get help](#support-and-credits)
 
 </div>
+
+[NEANC](https://github.com/NEANC/ScrcpyGate) maintains this fork of [Ange-Katrina/ScrcpyGate](https://github.com/Ange-Katrina/ScrcpyGate) independently.
 
 ScrcpyGate is a self-hosted [scrcpy](https://github.com/Genymobile/scrcpy) gateway for Android phones and emulators. Connect devices to one server, then give teammates access to the ones they need. Each viewer needs only a browser.
 
@@ -22,46 +24,63 @@ ScrcpyGate is a self-hosted [scrcpy](https://github.com/Genymobile/scrcpy) gatew
 
 *Captured from a running ScrcpyGate instance with simulated devices and test video. The displayed performance figures are illustrative.*
 
-[Isolated Go preview and rollback](server/PREVIEW.md) · The default deployment remains unchanged.
-
 ## Quick start
 
-Use a Linux host that can reach your Android devices. Install Git, Docker Engine and Docker Compose plugin 2.24.0 or later, then run the installer.
+Use Docker Engine with Compose 2.24+ in an empty directory. **Choose one deployment.** Both use the prebuilt gateway `ghcr.io/neanc/scrcpygate:latest`. You can also [run each container separately](docs/deployment/guide.md#docker-run).
+
+### Gateway only
+
+Use [compose.yaml](compose.yaml) with an existing emulator or phone. Only ScrcpyGate starts. ALAS is off by default.
 
 ```sh
-git clone --branch dev --single-branch https://github.com/Ange-Katrina/ScrcpyGate.git
-cd ScrcpyGate
-docker compose version
-./deploy.sh --install
+curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/master/compose.yaml
+docker compose up -d --wait
 ```
 
-1. **Sign in.** Save the password printed by the installer. Open [127.0.0.1:5000](http://127.0.0.1:5000) on the host, sign in as `admin` and change the password. For a remote server, use an [SSH tunnel](docs/deployment/guide.md#quick-start).
-2. **Connect a device.** Enable debugging and open **Admin → Devices → Add device**. Enter the ADB address, for example `192.0.2.10:5555`, using the actual connection port. Approve the device prompt if shown. For USB, configure [host networking](docs/deployment/guide.md#host-network-and-usb) first.
-3. **Start viewing.** Select the device in the workbench and start the stream. Choose **Acquire control** to send touch or keyboard input.
+In **Devices → Add device**, enter an ADB address. A bare IP uses port `5555`. The name is optional. For wireless debugging use the device's connection port and accept the authorization prompt. You can [connect ALAS](#connect-alas) later.
 
-> [!NOTE]
-> The installer pulls the published `dev` image. To build the checkout instead, replace the last command with `./deploy.sh --build-from-source`. Before sharing access, configure an [HTTPS proxy with WebSocket support](docs/deployment/guide.md#security-model) and keep ADB on a private network.
+### Gateway, ALAS and ReDroid
+
+Choose [compose.full.yaml](compose.full.yaml) on a Linux x86_64 host with BinderFS and PSI. Only ReDroid runs privileged. Compose connects three independently upgradable services.
+
+[`ghcr.io/neanc/alas-alpine-runtime:latest`](https://github.com/NEANC/Linux-X86-Conda-or-Pixi-ALAS/tree/master/Docker) supplies the runtime only. Clone ALAS once. To reuse an existing checkout, set `ALAS_REPO_PATH=/path/to/AzurLaneAutoScript` in `.env` and skip the clone. **If you used the old `alas` volume, [migrate your profiles first](docs/deployment/guide.md#upgrade-from-earlier-versions).**
+
+```sh
+curl -fLO https://raw.githubusercontent.com/NEANC/ScrcpyGate/master/compose.full.yaml
+git clone --depth 1 https://github.com/LmeSzinc/AzurLaneAutoScript.git AzurLaneAutoScript
+docker compose -f compose.full.yaml up -d --wait
+```
+
+When you create the first administrator, the gateway assigns `ReDroid 01` and the `alas` profile to `admin` in its own database. In a fresh ALAS profile, change the emulator serial from `auto` to `redroid:5555`. The gateway does not install games or start tasks.
+
+### Sign in and share access
+
+**Before exposing the gateway**, open [the login page](http://127.0.0.1:5000/login) locally or through an [SSH tunnel](docs/deployment/guide.md#quick-start). Choose and confirm a password for `admin` (at least 12 characters by default). You will enter the workbench immediately. Existing accounts keep their passwords.
+
+Proxy HTTPS and WebSockets to `127.0.0.1:5000`. Set `PUBLIC_BASE_URL=https://gate.example.com` in `.env` with your domain and recreate the gateway. Keep ADB and ALAS private. Both files publish UDP 5001 for WebRTC. If direct UDP is unavailable, streaming continues over WebSocket. [Nginx example](docs/deployment/guide.md#security-model)
+
+Local password login works by default. Existing users can [link an OIDC account](docs/deployment/configuration.md#oidc-single-sign-on) after deployment to use Pocket ID passkeys directly or sign in through Tinyauth. Device and ALAS permissions stay with the local account.
 
 ## Screenshots
 
-| Grid view | Device management |
+| Multi-device previews | Device management |
 | :---: | :---: |
 | ![Four test streams in the grid](docs/assets/screenshots/en-US-grid.webp) | ![Connection status and streaming parameters for a device](docs/assets/screenshots/en-US-devices.webp) |
 | **Quality and transport** | **Workbench layout** |
 | ![Resolution, frame rate and bitrate controls](docs/assets/screenshots/en-US-quality.webp) | ![Toolbar and status bar settings by role](docs/assets/screenshots/en-US-mirror-admin.webp) |
 
 - **Watch together and take turns.** Grant view and control permissions separately for each device and set account expiry dates. Other viewers stay connected while one person interacts.
-- **Find the device that needs attention.** Check live screens and connection status in the grid, then open a single view to take control.
+- **Operate several devices.** In **Console**, administrators can control each preview independently or synchronize input across devices they control.
 - **Match quality to your connection.** Pick a preset and a fullscreen preference. A still screen can stream well below the configured frame rate cap.
-- **Follow automation tasks.** Optionally connect [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) to check task status and open its interface from the workbench.
+- **Manage automation.** Check status, start or stop an assigned [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) instance and edit its settings. Administrators can open the native WebUI for logs and advanced controls.
 
 ## Connect ALAS
 
-Download the offline ZIP from **ALAS management**. Extract it beside an existing [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) installation and run the launcher with the ALAS Python interpreter. Existing Runtime addresses, tokens and bindings remain usable. No Gyre desktop client is required.
+The full deployment is already connected. For a standalone gateway, enable ALAS in **ALAS management → Connection settings**. Enter a WebUI address reachable from the gateway, such as `http://192.168.1.20:22267`, and the WebUI password if configured. Test the connection and save.
 
-Choose **Connection settings → Setup wizard → Enter manually**. Verify the address and token, then bind each account to its device and configuration. See [installation, upgrades and rollback](docs/deployment/guide.md).
+Under **Config directory**, match administrator devices by ADB address or assign a user, device and profile manually. The gateway talks to ALAS over its native WebSocket. Regular users only see authorized profiles. **Native WebUI** opens the complete ALAS site for administrators through the gateway.
 
-The workbench opens the native ALAS interface in a floating window. ScrcpyGate checks the device and configuration binding for regular users. The optional Runtime field API is independent of this interface.
+The retired API token cannot replace the WebUI password. [Migrate existing profiles](docs/deployment/guide.md#upgrade-from-earlier-versions) before upgrading.
 
 [See network examples, user bindings and troubleshooting →](docs/deployment/guide.md#connect-alas)
 
@@ -69,16 +88,19 @@ The workbench opens the native ALAS interface in a floating window. ScrcpyGate c
 
 ```mermaid
 flowchart LR
-    B["Browser"] <-->|HTTPS / WSS| S["ScrcpyGate"]
-    S <-->|ADB| D["Android · scrcpy"]
-    S -.-> A["ALAS companion (optional)"]
+    B["Browser"] <-->|HTTPS / WSS| P["Reverse proxy"]
+    P <-->|HTTP / WS| S["ScrcpyGate · 5000"]
+    B <-.->|WebRTC · UDP 5001| S
+    S <-->|ADB| D["ReDroid or your device"]
+    S -.->|Native WebSocket| A["Optional ALAS"]
+    A -.->|On demand| D
 ```
 
 The server starts scrcpy on the device over ADB and shares the H.264 stream with connected browsers. It checks device permissions and control ownership before forwarding input.
 
 ### Automatic network preset
 
-Select **Auto** in the network presets and save before starting a new stream.
+The **Auto** network preset is enabled by default.
 Set the per-device upload budget in the encoder settings or with
 `SG_AUTO_UPLINK_MBPS` (default 10). For example, three viewers share 80% of
 10 Mbps, giving a target of up to 2.6 Mbps each. Divide a shared uplink among
@@ -87,36 +109,39 @@ a traffic shaper or an Internet speed test.
 
 Auto uses the modified scrcpy 5.1 server documented in THIRD_PARTY.md.
 The shared encoder responds to viewer count, measured compressed output,
-WebSocket round-trip delay, queue pressure and browser WebRTC packet loss.
+WebSocket round-trip delay, queue pressure and WebRTC packet loss, jitter and retransmission requests.
 Viewers that do not answer probes still count toward the shared budget and
 queue checks. A lone missed reply does not reduce quality when another
 viewer has fresh, healthy feedback. Measured congestion still applies and
 recovery is gradual. No playback buffering, resolution or frame-rate changes are
 requested. Some hardware encoders may ignore runtime bitrate requests.
 
-By default (`SG_AUTO_RATE_POLICY=shared`), a viewer with sustained high RTT
-or reported WebRTC loss can lower the shared target. With `controller_first`,
-a uniquely bound, probe-capable controller's feedback takes precedence over
-spectators' network reports. All viewers still count toward the budget and
+By default (`SG_AUTO_RATE_POLICY=controller_first`), fresh feedback from a
+uniquely matched controller takes precedence over spectators' network reports.
+Otherwise the gateway uses shared feedback. All viewers still count toward the budget and
 server queue/drop checks. See [configuration and rollback](docs/deployment/configuration.md#automatic-bitrate-feedback).
 Select a fixed network preset or follow the quality target to disable automatic
-bitrate on the next stream. Go raw streams and Python WebRTC keep keyframe requests enabled.
+bitrate on the next stream. Go raw streams and Go WebRTC keep keyframe requests enabled.
 
 ## Docs
 
 | Task | Guides |
 | --- | --- |
 | Deploy and connect | [Installation guide](docs/deployment/guide.md) · [Docker Compose](docs/deployment/guide.md#docker-compose) · [Standalone Docker](docs/deployment/docker-run.md) |
-| Use the workbench | [Keyboard, mouse and rotation](docs/deployment/guide.md#workbench-controls) · [UI layout](docs/contributing/ui-layout.md) |
-| Configure access | [Environment and YAML settings](docs/deployment/configuration.md) · [Reverse proxy](docs/deployment/guide.md#security-model) |
+| Use the workbench | [Console and linked view](docs/deployment/multiview.md) · [Keyboard, mouse and rotation](docs/deployment/guide.md#workbench-controls) · [UI layout](docs/contributing/ui-layout.md) |
+| Configure access | [Optional settings](docs/deployment/configuration.md) · [Reverse proxy](docs/deployment/guide.md#security-model) |
 | Maintain a deployment | [Backups and recovery](docs/deployment/guide.md#backups-and-recovery) · [Updates](docs/deployment/guide.md#updates) · [Troubleshooting](docs/deployment/guide.md#troubleshooting) |
-| Contribute | [Local development](docs/deployment/guide.md#development-uvicorn) · [Contributing](CONTRIBUTING.md) · [CI and releases](docs/deployment/ci-cd.md) |
+| Contribute | [Local development](docs/deployment/guide.md#development) · [Contributing](CONTRIBUTING.md) · [CI and releases](docs/deployment/ci-cd.md) |
+
+The frontend is built with Node.js 24, Vue 3, TypeScript, and Tailwind CSS.
+Docker builds embed the compiled assets in the Go gateway. No Node.js service
+is required at runtime. See the [contributing guide](CONTRIBUTING.md) for frontend checks.
 
 > [!IMPORTANT]
-> Restoring a backup replaces the data directory. Keep `.env` and external secrets separately. Check the archive manifest for `config.yaml`, ADB identity and mirror history before restoring older backups.
+> **Upgrading to 1.1.0** — Keep the same project name and update the single Compose file for your deployment. Stop the project and back up all volumes, `.env` and external keys. Test any [bind mount migration](server/PREVIEW.md) on a copy.
 
 ## Support and credits
 
-Search [Issues](https://github.com/Ange-Katrina/ScrcpyGate/issues) or open a report with steps to reproduce the problem. Remove device addresses, account details and secrets first. Report vulnerabilities privately through the [security policy](SECURITY.md).
+When contacting the [maintainer](https://github.com/NEANC), include the image version and reproduction steps. Remove device addresses, account details and secrets first. Report vulnerabilities privately through the [security policy](SECURITY.md).
 
-Built with [scrcpy](https://github.com/Genymobile/scrcpy), [FastAPI](https://github.com/fastapi/fastapi) and [Lucide](https://lucide.dev/). ScrcpyGate is licensed under [Apache 2.0](LICENSE). See [third-party notices](THIRD_PARTY.md) for bundled components.
+Built with [scrcpy](https://github.com/Genymobile/scrcpy) and [Lucide](https://lucide.dev/). ScrcpyGate is licensed under [Apache 2.0](LICENSE). See [third-party notices](THIRD_PARTY.md) for bundled components.

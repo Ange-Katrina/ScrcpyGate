@@ -36,18 +36,22 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request) {
 // pushTest delegates the single synthetic delivery to the same bounded worker.
 func (s *Server) pushTest(w http.ResponseWriter, r *http.Request) {
 	var v struct {
-		QQ    string `json:"qq"`
-		Event string `json:"event"`
+		QQ        string `json:"qq"`
+		Recipient string `json:"recipient"`
+		Event     string `json:"event"`
 	}
 	if !body(w, r, &v) {
 		return
 	}
 	q := notification.Queue{DB: s.db, Root: s.root}
-	switch e := q.Test(r.Context(), current(r).Name, strings.TrimSpace(v.QQ), v.Event); e {
+	if v.Recipient == "" {
+		v.Recipient = v.QQ
+	}
+	switch e := q.Test(r.Context(), current(r).Name, strings.TrimSpace(v.Recipient), v.Event); e {
 	case notification.ErrMissing:
 		fail(w, 409, "Configure OnePush first")
 	case notification.ErrConfig:
-		fail(w, 400, "Invalid sample event or QQ number")
+		fail(w, 400, "Invalid sample event or recipient")
 	case nil:
 		current(r).action = "push_test"
 		reply(w, 200, M{"ok": true})

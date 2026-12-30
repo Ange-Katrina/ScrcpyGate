@@ -22,47 +22,40 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
 type M = map[string]any
 type Server struct {
 	*chi.Mux
-	db         *storage.Store
-	cfg        *config.Config
-	events     *audit.Log
-	guard      *auth.Guard
-	cookie     string
-	root       string
-	version    string
-	devices    *device.Manager
-	mirrors    *mirror.Manager
-	leaseMu    [64]sync.Mutex
-	alasWrite  sync.Mutex
-	settingsMu sync.Mutex
-	live       hub
-	records    recordBook
-	logs       logFiles
-	geoMu      sync.Mutex
-	geoCtx     context.Context
-	geoCancel  context.CancelFunc
-	geoRunning atomic.Bool
-	geoBytes   atomic.Int64
-	geoSize    atomic.Int64
-	geoUpdated atomic.Int64
-	gateway    gateway
-	rtcHub     rtc.Hub
+	db           *storage.Store
+	cfg          *config.Config
+	events       *audit.Log
+	guard        *auth.Guard
+	oidc         *oidcLogin
+	cookie       string
+	root         string
+	version      string
+	devices      *device.Manager
+	mirrors      *mirror.Manager
+	leaseMu      [64]sync.Mutex
+	alasWrite    sync.Mutex
+	relayMu      sync.Mutex
+	relayWake    chan struct{}
+	webUITickets sync.Map
+	settingsMu   sync.Mutex
+	alasStatusMu sync.Mutex
+	alasStatuses map[string]*alasStatusEntry
+	live         hub
+	logs         logFiles
+	rtcHub       rtc.Hub
 }
 type requestKey struct{}
 type request struct {
 	auth.Session
-	panel                   *handoff
 	ip, sid, action, reason string
 }
 
@@ -80,17 +73,15 @@ func New(db *storage.Store, c *config.Config, events *audit.Log, root string) (*
 	if c.Bool("SESSION_COOKIE_SECURE", false) || strings.HasPrefix(c.String("PUBLIC_BASE_URL", ""), "https://") {
 		s.cookie = "__Host-wsid"
 	}
-	if e := s.gateway.init(c.String("ALAS_EMBED_ORIGIN", ""), c.String("PUBLIC_BASE_URL", "")); e != nil {
+	s.oidc = newOIDC(c)
+	var issuer, clientID string
+	if s.oidc != nil {
+		issuer, clientID = s.oidc.issuer, s.oidc.oauth.ClientID
+	}
+	if e = g.RevokeStaleOIDC(issuer, clientID); e != nil {
 		return nil, e
 	}
-	if e := s.repairWatches(); e != nil {
-		return nil, e
-	}
-	s.pruneWatches(time.Now())
-	if e := s.initRecords(); e != nil {
-		return nil, e
-	}
-	s.geoCtx, s.geoCancel = context.WithCancel(context.Background())
+	s.relayWake = make(chan struct{}, 1)
 	s.logs.server = s
 	s.live.init()
 	s.devices = device.New(db, c, root)
@@ -104,14 +95,16 @@ func New(db *storage.Store, c *config.Config, events *audit.Log, root string) (*
 		return "", ""
 	}
 	s.mirrors.OnStop = func(id string) {
-		s.records.streamStopped(id)
 		s.db.Exec("DELETE FROM control_locks WHERE device_id=?", id)
 	}
+	s.mirrors.OnViewers = func(id string, count int) {
+		s.broadcastDevice(id, M{"device_id": s.db.PublicID(id), "viewer_count": count}, "viewer_count")
+	}
 	s.Use(s.boundary)
-	for _, path := range []string{"/healthz", "/api/access-status", "/alas/access-status"} {
+	for _, path := range []string{"/healthz", "/api/access-status"} {
 		s.Get(path, func(w http.ResponseWriter, r *http.Request) { reply(w, 200, M{"ok": true}) })
 	}
-	for path := range pages.Routes {
+	for _, path := range web.Routes {
 		s.Get(path, func(w http.ResponseWriter, r *http.Request) {
 			u := current(r)
 			pages.Serve(w, r, u.Role, u.CSRF, u.MustChange)
@@ -120,16 +113,24 @@ func New(db *storage.Store, c *config.Config, events *audit.Log, root string) (*
 	s.Get("/favicon.ico", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/svg+xml")
 		w.Header().Set("Cache-Control", "public, max-age=86400")
-		io.WriteString(w, pages.Favicon)
+		io.WriteString(w, web.Favicon)
 	})
-	for _, prefix := range []string{"/static/", "/shared/", "/css/", "/vendor/"} {
-		s.Get(prefix+"*", s.asset)
-		s.Head(prefix+"*", s.asset)
-	}
-	s.Get("/alas/gateway", s.gatewayExchange)
-	s.Get("/alas/gateway/", s.gatewayExchange)
+	s.Get("/static/assets/*", web.Asset)
+	s.Head("/static/assets/*", web.Asset)
 	s.Get("/api/auth/challenge", s.challenge)
 	s.Post("/api/auth/login", s.login)
+	if s.oidc != nil {
+		s.Get("/auth/oidc/callback", func(w http.ResponseWriter, r *http.Request) {
+			// The same-origin completion POST receives Strict cookies even after a cross-site redirect.
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			r.URL.Path = "/login"
+			pages.Serve(w, r, "", "", false)
+		})
+		s.Post("/api/auth/oidc/start", s.oidcStart)
+		s.Post("/api/auth/oidc/finish", s.oidcFinish)
+	}
+	s.Post(relayPath, s.receiveALAS)
+	s.Get(webUIPath+"socket", s.webUISocket)
 	s.Group(func(r chi.Router) {
 		r.Use(s.authorize)
 		s.mirrorRoutes(r)
@@ -138,24 +139,13 @@ func New(db *storage.Store, c *config.Config, events *audit.Log, root string) (*
 		r.Get("/api/admin/settings", s.siteSettings)
 		r.Get("/api/admin/settings/export", s.siteSettings)
 		r.Put("/api/admin/settings", s.siteSettings)
-		for _, op := range []string{"reset", "import", "maintenance", "restart"} {
+		for _, op := range []string{"reset", "import", "maintenance"} {
 			r.Post("/api/admin/settings/"+op, s.siteSettings)
 		}
-		for _, op := range []string{"credentials", "schedule", "downloads"} {
-			r.Put("/api/admin/geo/"+op, s.geoManage)
-		}
-		r.Delete("/api/admin/geo/credentials", s.geoManage)
-		r.Post("/api/admin/geo/check", s.geoCheck)
-		r.Post("/api/admin/geo/upload", s.geoFiles)
-		r.Delete("/api/admin/geo/databases/{edition}", s.geoFiles)
-		r.Get("/api/admin/geo/status", s.geoRequest)
-		r.Get("/api/admin/geo/simulate", s.geoRequest)
-		r.Post("/api/admin/geo/preview", s.geoRequest)
 		r.Post("/api/admin/alas/auto-bind", s.alasMatches)
 		r.Get("/api/admin/alas/config-matches", s.alasMatches)
-		r.Get("/api/alas/config-fields", s.configFields)
-		r.Put("/api/alas/config-fields", s.configFields)
-		r.Post("/api/alas/config-fields/validate", s.configFields)
+		r.Get("/api/alas/config-fields", s.nativeView)
+		r.Put("/api/alas/config-fields", s.nativeView)
 		r.Get("/api/admin/video/runtime", s.runtimeEditor)
 		r.Put("/api/admin/video/runtime", s.runtimeEditor)
 		r.Get("/api/admin/video/status", s.videoStatus)
@@ -164,20 +154,6 @@ func New(db *storage.Store, c *config.Config, events *audit.Log, root string) (*
 		r.Put("/api/admin/video/presets/{preset_id}", s.preset)
 		r.Delete("/api/admin/video/presets/{preset_id}", s.preset)
 		r.Post("/api/admin/video/presets/{preset_id}/reset", s.preset)
-		for _, route := range []string{"/alas/embed", "/alas/embed/"} {
-			r.Get(route, s.panelPage)
-		}
-		for _, route := range []string{"/alas/embed/proxy", "/alas/embed/proxy/*"} {
-			r.Get(route, s.panelProxy)
-			r.Head(route, s.panelProxy)
-			for _, method := range []string{"OPTIONS", "POST", "PUT", "PATCH", "DELETE"} {
-				r.MethodFunc(method, route, s.panelProxy)
-			}
-		}
-		for _, route := range []string{"/api/admin/alas/features", "/api/admin/alas/visibility"} {
-			r.Get(route, s.panelCatalog)
-			r.Put(route, s.panelCatalog)
-		}
 		r.Get("/api/me", s.me)
 		r.Get("/api/admin/users", s.users)
 		r.Put("/api/admin/users", s.users)
@@ -200,14 +176,17 @@ func New(db *storage.Store, c *config.Config, events *audit.Log, root string) (*
 		r.Post("/api/auth/logout", s.logout)
 		r.Post("/logout", s.logout)
 		r.Put("/api/account/password", s.password)
+		if s.oidc != nil {
+			r.Post("/api/account/oidc", s.oidcAccount)
+			r.Delete("/api/account/oidc", s.oidcAccount)
+		}
 		r.Post("/api/account/password-reminder/dismiss", s.dismiss)
-		r.Post("/api/admin/alas/runtime-package", s.runtimePackage)
-		r.Get("/api/admin/alas/setup", s.alasSetup)
-		r.Post("/api/admin/alas/setup", s.alasSetup)
+		r.Get("/api/admin/alas/relay", s.alasRelay)
+		r.Put("/api/admin/alas/relay", s.alasRelay)
 		r.Post("/api/admin/alas/check", s.alasCheck)
 		r.Get("/api/admin/alas/configs", s.alasCatalog)
-		r.Get("/api/admin/alas/config", s.alasConfig)
-		r.Put("/api/admin/alas/config", s.alasConfig)
+		r.Get("/api/admin/alas/menu", s.alasMenu)
+		r.Get(webUIPath, s.webUI)
 		r.Put("/api/admin/alas", s.alasSettings)
 		r.Get("/api/admin/alas", s.alasSettings)
 		r.Get("/api/admin/alas/permissions", s.alasPermissions)
@@ -234,36 +213,14 @@ func New(db *storage.Store, c *config.Config, events *audit.Log, root string) (*
 		r.Get("/api/devices/{device_id}/metrics", s.metrics)
 		r.Get("/api/alas/configs", s.workbenchAlas)
 		r.Get("/api/alas/status", s.workbenchAlas)
-		r.Get("/api/alas/exit-guard", s.exitGuard)
-		r.Put("/api/alas/exit-guard", s.exitGuard)
 		r.Post("/api/alas/toggle", s.workbenchAlas)
 		r.Post("/api/admin/alas/toggle", s.workbenchAlas)
+		r.Put("/api/admin/alas/guard", s.alasGuardPreference)
 		r.Get("/api/admin/login-guard", s.policy)
 		r.Put("/api/admin/login-guard", s.policy)
 		r.Post("/api/admin/login-guard/unlock", s.policy)
 	})
 	return s, nil
-}
-
-// asset never serves a directory listing or a raw page outside its authenticated handler.
-func (s *Server) asset(w http.ResponseWriter, r *http.Request) {
-	name := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/static"), "/")
-	if !filepath.IsLocal(name) || strings.ContainsAny(name, "\\:") || strings.HasPrefix(name, "pages/") || strings.HasPrefix(name, "pow-extension/") {
-		http.NotFound(w, r)
-		return
-	}
-	path := filepath.Join(s.root, "static", filepath.FromSlash(name))
-	info, e := os.Stat(path)
-	if e != nil || !info.Mode().IsRegular() {
-		http.NotFound(w, r)
-		return
-	}
-	if r.URL.Query().Get("v") != "" {
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	} else {
-		w.Header().Set("Cache-Control", "no-cache")
-	}
-	http.ServeFile(w, r, path)
 }
 
 // current retrieves identity checked once per HTTP request.
@@ -329,7 +286,7 @@ func (s *Server) source(r *http.Request) (netip.Addr, bool) {
 	return ip, true
 }
 
-// boundary applies the same host, origin, ban and geo checks to HTTP and WebSocket handshakes.
+// boundary applies the same host, origin and ban checks to HTTP and WebSocket handshakes.
 func (s *Server) boundary(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.live.begin() {
@@ -360,8 +317,7 @@ func (s *Server) boundary(next http.Handler) http.Handler {
 			scheme = "https"
 		}
 		requestOrigin := canonicalOrigin(scheme, r.Host)
-		isGateway := s.gateway.host != "" && strings.TrimPrefix(requestOrigin, scheme+"://") == s.gateway.host
-		allowed := isGateway
+		allowed := false
 		for _, v := range strings.Split("localhost,127.0.0.1,::1,scrcpygate,web-scrcpy,"+s.cfg.String("ALLOWED_HOSTS", "")+","+base, ",") {
 			v = strings.TrimSpace(v)
 			if v == host || strings.EqualFold((&url.URL{Host: v}).Hostname(), host) {
@@ -373,28 +329,14 @@ func (s *Server) boundary(next http.Handler) http.Handler {
 			fail(w, 400, "invalid host")
 			return
 		}
-		proxy := r.URL.Path == "/alas/embed/proxy" || strings.HasPrefix(r.URL.Path, "/alas/embed/proxy/")
-		exchange := r.URL.Path == "/alas/gateway" || r.URL.Path == "/alas/gateway/"
-		if isGateway && (requestOrigin != s.gateway.origin || !proxy && !exchange && r.URL.Path != "/alas/access-status") || !isGateway && (exchange || proxy && s.gateway.origin != "") {
-			http.NotFound(w, r)
-			return
-		}
 		if origin := r.Header.Get("Origin"); origin != "" {
-			if !isGateway && strings.EqualFold(origin, s.gateway.origin) {
-				fail(w, 403, "invalid origin")
-				return
-			}
-			if isGateway && !strings.EqualFold(origin, s.gateway.origin) {
-				fail(w, 403, "invalid gateway origin")
-				return
-			}
 			permitted := strings.EqualFold(origin, requestOrigin) || strings.EqualFold(origin, scheme+"://"+r.Host)
 			for _, v := range strings.Split(s.cfg.String("ALLOWED_ORIGINS", "")+","+s.cfg.String("PUBLIC_BASE_URL", ""), ",") {
 				if strings.EqualFold(origin, strings.TrimRight(strings.TrimSpace(v), "/")) {
 					permitted = true
 				}
 			}
-			if !permitted {
+			if !permitted && !(origin == "null" && r.URL.Path == webUIPath+"socket" && r.Method == "GET") {
 				fail(w, 403, "invalid origin")
 				return
 			}
@@ -409,28 +351,15 @@ func (s *Server) boundary(next http.Handler) http.Handler {
 			fail(w, 403, "ip_banned")
 			return
 		}
-		status, country, decision := s.geoDecision(ip)
-		if status != 0 {
-			s.deniedAccess(r, ip.String(), status, map[bool]string{true: "db_unavailable", false: "deny_geo"}[status == 503])
-			fail(w, status, "geo_access_denied")
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/static/") || strings.HasPrefix(r.URL.Path, "/shared/") || strings.HasPrefix(r.URL.Path, "/css/") || strings.HasPrefix(r.URL.Path, "/vendor/") {
+		if strings.HasPrefix(r.URL.Path, "/static/assets/") {
 			next.ServeHTTP(w, r)
 			return
 		}
 		u := &request{ip: ip.String()}
-		if isGateway {
-			if proxy && !s.gatewayLogin(r, u) {
-				fail(w, 401, "invalid gateway context")
-				return
-			}
-		} else {
-			if cookie, e := r.Cookie(s.cookie); e == nil {
-				u.sid = cookie.Value
-			}
-			u.Session, e = s.guard.Session(u.sid)
+		if cookie, e := r.Cookie(s.cookie); e == nil {
+			u.sid = cookie.Value
 		}
+		u.Session, e = s.guard.Session(u.sid)
 		if e != nil {
 			fail(w, 503, "session unavailable")
 			return
@@ -439,7 +368,7 @@ func (s *Server) boundary(next http.Handler) http.Handler {
 		rw := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 		started := time.Now()
 		next.ServeHTTP(rw, req)
-		if !isGateway && u.Hash != "" && rw.Status() >= 200 && rw.Status() < 400 && r.Method != "HEAD" && r.Method != "OPTIONS" && r.Header.Get("Upgrade") == "" && r.URL.Path != "/favicon.ico" {
+		if u.Hash != "" && rw.Status() >= 200 && rw.Status() < 400 && r.Method != "HEAD" && r.Method != "OPTIONS" && r.Header.Get("Upgrade") == "" && r.URL.Path != "/favicon.ico" {
 			// Only successful browser activity extends idle time, always capped by the absolute deadline.
 			idle := s.cfg.Int("SESSION_IDLE_HOURS", 12) * 3600
 			_, _ = s.db.Exec(`UPDATE sessions SET last_seen_at=unixepoch(),
@@ -454,7 +383,7 @@ func (s *Server) boundary(next http.Handler) http.Handler {
 			if rw.Status() >= 400 && (u.action == "" || strings.HasPrefix(u.action, "/")) && auditHTTPFailure(r) {
 				u.action, u.reason, target = "http_operation", "http_"+strconv.Itoa(rw.Status()), route
 			}
-			s.events.Write(audit.Event{Target: target, Decision: decision, Country: country, Kind: accessKind(r.URL.Path, r), User: u.Name, Role: u.Role, Action: u.action, Reason: u.reason, IP: u.ip, Agent: clip(r.UserAgent(), 256), Route: route, Method: r.Method, Status: rw.Status(), Duration: time.Since(started).Milliseconds()})
+			s.events.Write(audit.Event{Target: target, Kind: accessKind(r.URL.Path, r), User: u.Name, Role: u.Role, Action: u.action, Reason: u.reason, IP: u.ip, Agent: clip(r.UserAgent(), 256), Route: route, Method: r.Method, Status: rw.Status(), Duration: time.Since(started).Milliseconds()})
 		}
 	})
 }
@@ -467,7 +396,7 @@ func auditHTTPFailure(r *http.Request) bool {
 	}
 	switch r.Method {
 	case "GET", "HEAD", "OPTIONS":
-		return strings.HasPrefix(path, "/admin") || strings.HasPrefix(path, "/api/admin") || strings.HasPrefix(path, "/api/alas") || strings.HasPrefix(path, "/alas/embed")
+		return strings.HasPrefix(path, "/admin") || strings.HasPrefix(path, "/api/admin") || strings.HasPrefix(path, "/api/alas")
 	}
 	return true
 }
@@ -478,6 +407,14 @@ func (s *Server) authorize(next http.Handler) http.Handler {
 		u := current(r)
 		path := r.URL.Path
 		if u.Name == "" {
+			// A sandbox navigation to another ALAS app omits the Strict cookie.
+			// A blank top-level document can retry same-origin without relaxing cookie policy.
+			if path == webUIPath && r.Header.Get("Sec-Fetch-Site") == "cross-site" && r.Header.Get("Sec-Fetch-Mode") == "navigate" {
+				w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				io.WriteString(w, `<!doctype html><meta http-equiv="refresh" content="0"><title>ALAS</title>`)
+				return
+			}
 			u.action = "authentication"
 			fail(w, 401, "login required")
 			return
@@ -491,13 +428,7 @@ func (s *Server) authorize(next http.Handler) http.Handler {
 			fail(w, 403, "admin required")
 			return
 		}
-		if r.Method != "GET" && r.Method != "HEAD" && r.Method != "OPTIONS" && u.panel != nil {
-			if !strings.EqualFold(r.Header.Get("Origin"), s.gateway.origin) {
-				fail(w, 403, "invalid gateway origin")
-				return
-			}
-			u.action = "alas_embed_request"
-		} else if r.Method != "GET" && r.Method != "HEAD" && r.Method != "OPTIONS" {
+		if r.Method != "GET" && r.Method != "HEAD" && r.Method != "OPTIONS" {
 			csrf := r.Header.Get("X-CSRF-Token")
 			if path == "/logout" && csrf == "" {
 				r.Body = http.MaxBytesReader(w, r.Body, 8192)
@@ -512,4 +443,26 @@ func (s *Server) authorize(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// canonicalOrigin treats default ports and case variants as the same browser origin.
+func canonicalOrigin(scheme, authority string) string {
+	u := url.URL{Host: authority}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	port := u.Port()
+	if port != "" && !(scheme == "http" && port == "80" || scheme == "https" && port == "443") {
+		host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return scheme + "://" + host
+}
+
+// downloadReady consumes the small POST body before streaming a response on a closing HTTP/1 connection.
+func downloadReady(w http.ResponseWriter, r *http.Request) bool {
+	if _, e := io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, 65536)); e != nil {
+		fail(w, 413, "invalid download request")
+		return false
+	}
+	return true
 }

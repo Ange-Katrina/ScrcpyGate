@@ -1,6 +1,6 @@
 # ScrcpyGate UI layout rules
 
-These rules cover all pages in `static/pages/`. They apply the hierarchy and interaction principles in Apple's [Layout](https://developer.apple.com/design/human-interface-guidelines/layout), [Labels](https://developer.apple.com/design/human-interface-guidelines/labels), [Toolbars](https://developer.apple.com/design/human-interface-guidelines/toolbars), and [Segmented controls](https://developer.apple.com/design/human-interface-guidelines/segmented-controls) guidance while retaining ScrcpyGate's existing palette, themes, icons, and native HTML/CSS/JS stack. They are not a pixel-for-pixel iOS imitation.
+These rules cover the Vue pages under `frontend/src/`. They apply the hierarchy and interaction principles in Apple's [Layout](https://developer.apple.com/design/human-interface-guidelines/layout), [Labels](https://developer.apple.com/design/human-interface-guidelines/labels), [Toolbars](https://developer.apple.com/design/human-interface-guidelines/toolbars), and [Segmented controls](https://developer.apple.com/design/human-interface-guidelines/segmented-controls) guidance while retaining ScrcpyGate's palette, themes, icons, and Vue 3, TypeScript, and Tailwind CSS stack. They are not a pixel-for-pixel iOS imitation.
 
 ## Hierarchy
 
@@ -15,15 +15,15 @@ These rules cover all pages in `static/pages/`. They apply the hierarchy and int
 | Page | Primary task | Page-level choice | Local choice |
 | --- | --- | --- | --- |
 | Login | Authenticate | None | Language, theme, and verification stay with the form |
-| Mirror | Prioritize the video viewport | Single/grid mode sits beside the workspace title | Sidebar navigation shows names only; quality, controls, recording, and account stay in their panels |
-| Dashboard | Scan devices and attention items | None | Device filters and alert views stay in their panels |
+| Mirror | Prioritize the video viewport | Console in the top bar; select a device for a single stream | Keep Linked view beside the ALAS instances heading and sorting handles on the sidebar items |
+| Dashboard | Scan devices and attention items | None | Device filters stay in the device panel |
 | Devices | Browse devices and details | None | Search and filters stay with the list |
 | Users | Browse and manage users | None | Filters stay inside the list; account policy is a separate disclosure |
 | Quality | Configure streaming and connections | Quality / transport / auto-stop / runtime settings | Transport links to global WebRTC settings. Runtime controls cover encoding, transport and ADB discovery |
 | Mirror administration | Configure by role | Admin/user | Button-level choices stay with their settings |
-| ALAS | Manage ownership and configuration | Users/configurations/visibility | Status is shared; list filters stay in the list |
+| ALAS | Manage ownership and configuration | Users/configurations | Status is shared; list filters stay in the list |
 | Security | Manage access and login | Access records / IP bans / geo restrictions / login protection / login sessions | Session limits accompany the active session list |
-| Logs | Search and maintain logs | Audit / runtime logs / storage and maintenance | Logging, rotation and retention belong in maintenance |
+| Logs | Search and maintain logs | Audit / runtime logs / storage and maintenance | Logging and rotation belong in maintenance |
 | Site settings | Manage the public login page | None | Deployment diagnostics are read-only |
 | Notifications | Configure notifications | None | Delivery tests and history stay with channel settings |
 
@@ -31,7 +31,8 @@ These rules cover all pages in `static/pages/`. They apply the hierarchy and int
 
 - Admin controls are compact at 36px, with 16px content spacing. Primary touch controls are at least 44px high, with 12px content spacing on narrow screens. `admin-workspace.css`, `interface-controls.css`, and existing tokens own the values.
 - The admin rail shows one clear label per destination. Dashboard and log summaries use a compact information band; device and ALAS summaries use smaller independent cards that wrap into two columns on narrow screens.
-- In the mirror workbench, keep the two device-view choices together beside the workspace title. The sidebar owns device selection; the status line leads with the current device and control ownership. The bottom toolbar keeps session and control actions visible, moving secondary actions into More when space is limited. Selected and error states remain distinct.
+- In single-device view, show the current device and control ownership at the top. Keep session and control actions below the picture, moving secondary actions into More when space is limited. Selected and error states remain distinct.
+- In [Console and linked view](../deployment/multiview.md), preserve each picture's aspect ratio. Keep the sidebar and split dividers keyboard accessible. Stack the stream and profile editor on narrow screens. Keep synchronized input separate from the layout switch.
 - Use ScrcpyGate's own radius scale on all pages: 8px for fields, command buttons, and icon buttons; 12px outside and 9px inside segmented choices; 16px for peer cards and centered dialogs. The workbench status bar uses a capsule container; its bottom toolbar has a 20px outer radius and compact rectangular buttons with 8px corners. These values are project decisions, not Apple HIG specifications. Status badges, avatars, switch tracks, and genuinely circular indicators retain their semantic shapes. Keep each compound field's border on its outer wrapper only.
 - Every field has a visible label or a clear accessible name; a placeholder is not a label. Both locales must wrap naturally.
 - Reflow by available width on phones and tablets. Segmented controls may scroll without a visible scrollbar when space is scarce, while all choices remain keyboard focusable. Preserve video space in the mirror workbench and necessary controls in fullscreen.
@@ -54,7 +55,7 @@ Validation uses isolated synthetic APIs and frames with the real page/grid contr
 
 - Cards narrower than 180px hide their footer and resource controls. Their picture opens the matching device in single view through click, Enter, or Space, without requesting control. Growing the card restores its actions; hidden resource panels stop polling.
 - Standard workbench motion replaces the previous system-driven suppression. There is no reduced-motion setting. Workbench and admin initialization delete the obsolete `scrcpygate-workbench-motion` and `scrcpygate-sidebar-motion` keys; the admin account menu no longer writes them.
-- Settings, account, and recording dialogs use reversible opacity and small displacement transitions. Menus become inert as they close, so exit animation cannot leave hidden keyboard targets. Desktop ALAS floating windows fade from their current opacity and release their iframe after closing.
+- Settings, account, and recording dialogs use reversible opacity and small displacement transitions. Menus become inert as they close, so exit animation cannot leave hidden keyboard targets. Desktop ALAS floating windows fade from their current opacity and close the log stream after closing.
 - Selection and switch transitions share 200ms timing. Window and menu timings are project choices, informed by HIG continuity and feedback guidance. The explicit standard-motion behavior is a product choice, not HIG's recommendation to respect Reduce Motion.
 
 ## Admin layout fixes in 2.1.12
@@ -62,15 +63,12 @@ Validation uses isolated synthetic APIs and frames with the real page/grid contr
 - Dashboard metric cards remain independent cards at desktop and narrow widths. The grid has no enclosing border or shared divider lines, so responsive reflow does not create a false table outline.
 - Device details keep ADB address and latest heartbeat in the facts area below the detail actions. The title and action groups wrap independently, preventing long metadata from colliding with controls.
 - The transport mode list uses an adaptive minimum column width, so protocol cards stay readable instead of being forced into a narrow column by the shared quality layout.
-- Geo restriction copy keeps the page-level guidance short. Detailed country-code semantics remain available from an accessible information button; errors, warnings, save results, and runtime status stay visible inline.
 - The admin language selector uses one outer capsule surface. The native select is transparent and borderless with a custom chevron, preserving keyboard and screen-reader behavior without a second square frame.
-- At medium device-detail widths, the device title and action group occupy separate rows; geo country fields and CIDR exceptions use the same compact desktop width and return to full width on phones.
+- At medium device-detail widths, the device title and action group occupy separate rows.
 
-## Workbench video capsule regression
+## Workbench video regression
 
-Run `python -m tools.check_video_capsule` from the checkout with Python Playwright,
-Chromium with H.264/MediaSource support, ffmpeg with libx264, and the normal app
-dependencies installed. Set `SG_QA_CHROMIUM` for a non-default executable.
-The test starts a temporary loopback service and exercises the actual login,
-workbench, video WebSocket, H.264 decode and MSE fallback. The Android source
-and WebRTC signaling/statistics are simulated; it is not an ICE or UDP test.
+Run `npm --prefix frontend run check`, `npm --prefix frontend test`, and
+`npm --prefix frontend run build` from the checkout. The offline browser lifecycle
+check is `python -m tools.check_watch_lifecycle --binary <Go binary>` and requires
+Chrome, ffmpeg, and the packages in `requirements-dev.txt`.

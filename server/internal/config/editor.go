@@ -17,19 +17,21 @@ import (
 var editor []byte
 
 type Field struct {
-	Name    string `json:"name"`
-	Group   string `json:"group"`
-	Area    string `json:"area"`
-	Kind    string `json:"kind"`
-	ZH      string `json:"zh"`
-	EN      string `json:"en"`
-	Default any    `json:"default"`
-	Rule    any    `json:"rule"`
-	Source  string `json:"source"`
-	Global  *bool  `json:"global_enabled,omitempty"`
+	Name     string `json:"name"`
+	Group    string `json:"group"`
+	Area     string `json:"area"`
+	Kind     string `json:"kind"`
+	ZH       string `json:"zh"`
+	EN       string `json:"en"`
+	Default  any    `json:"default"`
+	Rule     any    `json:"rule"`
+	Source   string `json:"source"`
+	Advanced bool   `json:"advanced,omitempty"`
+	Global   *bool  `json:"global_enabled,omitempty"`
 }
 
 var schema []Field
+var fields = map[string]map[string]bool{}
 var dnsLabel = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 
 // init uses the same field names for YAML and the online editor.
@@ -38,7 +40,10 @@ func init() {
 		panic(e)
 	}
 	for _, f := range schema {
-		fields[f.Group] += " " + f.Name
+		if fields[f.Group] == nil {
+			fields[f.Group] = map[string]bool{}
+		}
+		fields[f.Group][f.Name] = true
 	}
 }
 
@@ -108,8 +113,8 @@ func (c *Config) Fields(area string, device bool) []Field {
 			f.Rule = []any{0.25, max(0.25, min(30.0, base.Float("SCRCPY_STREAM_HEALTH_TIMEOUT", 5)))}
 		}
 		f.Source = "default"
-		if _, ok := c.file[f.Name]; ok {
-			f.Source = "yaml"
+		if source, ok := c.sources[f.Name]; ok {
+			f.Source = source
 		}
 		if environment(f.Name) != "" {
 			f.Source = "env"

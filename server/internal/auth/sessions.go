@@ -10,9 +10,9 @@ import (
 )
 
 type Session struct {
-	Name, Role, CSRF, Hash, IP    string
-	MustChange, Reminder, Visible bool
-	Expires, Login                *int64
+	Name, Role, CSRF, Hash, IP, Created string
+	MustChange, Reminder, Visible       bool
+	Expires, Login                      *int64
 }
 
 // Active lets expired users see the renewal message but never run tasks.
@@ -34,7 +34,7 @@ func (u Session) Public() map[string]any {
 			state = "expiring"
 		}
 	}
-	return map[string]any{"username": u.Name, "role": u.Role, "is_admin": u.Role == "admin", "must_change_password": u.MustChange, "enabled": true, "alas_visible": u.Visible, "video_mode": "normal", "last_login_at": u.Login, "last_login_ip": u.IP, "password_reminder_pending": u.Reminder, "is_active": u.Active(), "expires_at": u.Expires, "remaining_seconds": remaining, "expiration_state": state}
+	return map[string]any{"username": u.Name, "created_at": u.Created, "role": u.Role, "is_admin": u.Role == "admin", "must_change_password": u.MustChange, "enabled": true, "alas_visible": u.Visible, "video_mode": "normal", "last_login_at": u.Login, "last_login_ip": u.IP, "password_reminder_pending": u.Reminder, "is_active": u.Active(), "expires_at": u.Expires, "remaining_seconds": remaining, "expiration_state": state}
 }
 
 // Session checks the user's current role and account state for each request.
@@ -51,8 +51,8 @@ func (g *Guard) SessionHash(sid string) (Session, error) {
 	if sid == "" {
 		return u, nil
 	}
-	e := g.db.QueryRow(`SELECT u.username,u.role,u.must_change_password,u.password_reminder_pending,u.alas_visible,u.expires_at,u.last_login_at,coalesce(u.last_login_ip,''),s.csrf_token,s.sid
- FROM sessions s JOIN users u USING(username) WHERE s.sid=? AND u.enabled=1 AND min(s.expires_at,s.idle_expires_at,s.absolute_expires_at)>unixepoch()`, sid).Scan(&u.Name, &u.Role, &u.MustChange, &u.Reminder, &u.Visible, &u.Expires, &u.Login, &u.IP, &u.CSRF, &u.Hash)
+	e := g.db.QueryRow(`SELECT u.username,u.role,u.created_at,u.must_change_password,u.password_reminder_pending,u.alas_visible,u.expires_at,u.last_login_at,coalesce(u.last_login_ip,''),s.csrf_token,s.sid
+ FROM sessions s JOIN users u USING(username) WHERE s.sid=? AND u.enabled=1 AND min(s.expires_at,s.idle_expires_at,s.absolute_expires_at)>unixepoch()`, sid).Scan(&u.Name, &u.Role, &u.Created, &u.MustChange, &u.Reminder, &u.Visible, &u.Expires, &u.Login, &u.IP, &u.CSRF, &u.Hash)
 	if e == sql.ErrNoRows {
 		return Session{}, nil
 	}
@@ -70,6 +70,27 @@ func (g *Guard) Login(c *config.Config, name, password, ip, agent, device, previ
 	if !enabled || !storage.CheckPassword(password, stored) {
 		return "", 0, nil
 	}
+	tx, e := g.db.Begin()
+	if e != nil {
+		return "", 0, e
+	}
+	defer tx.Rollback()
+	res, e := tx.Exec("UPDATE users SET last_login_at=unixepoch(),last_login_ip=? WHERE username=? AND role=? AND enabled=1 AND password_hash=?", ip, name, role, stored)
+	if e != nil {
+		return "", 0, e
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return "", 0, nil
+	}
+	sid, age, e := issueSession(tx, c, name, role, ip, agent, device, previous, remember)
+	if e != nil {
+		return "", 0, e
+	}
+	return sid, age, tx.Commit()
+}
+
+// issueSession applies the same deadlines, CSRF generation and device limits to both sign-in methods.
+func issueSession(tx *sql.Tx, c *config.Config, name, role, ip, agent, device, previous string, remember bool) (string, int, error) {
 	now := time.Now().Unix()
 	idle := int64(c.Int("SESSION_IDLE_HOURS", 12) * 3600)
 	absolute := int64(c.Int("SESSION_MAX_DAYS", 7) * 86400)
@@ -87,32 +108,20 @@ func (g *Guard) Login(c *config.Config, name, password, ip, agent, device, previ
 		return "", 0, errors.New("invalid session lifetime")
 	}
 	sid := storage.Token(32)
-	tx, e := g.db.Begin()
-	if e != nil {
-		return "", 0, e
-	}
-	defer tx.Rollback()
-	res, e := tx.Exec("UPDATE users SET last_login_at=?,last_login_ip=? WHERE username=? AND role=? AND enabled=1 AND password_hash=?", now, ip, name, role, stored)
-	if e != nil {
-		return "", 0, e
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return "", 0, nil
-	}
 	if previous != "" {
-		if _, e = tx.Exec("DELETE FROM sessions WHERE sid=? AND username=?", storage.Digest(previous), name); e != nil {
+		if _, e := tx.Exec("DELETE FROM sessions WHERE sid=? AND username=?", storage.Digest(previous), name); e != nil {
 			return "", 0, e
 		}
 	}
-	if _, e = tx.Exec(`INSERT INTO sessions(sid,username,csrf_token,created_at,expires_at,idle_expires_at,absolute_expires_at,last_seen_at,client_ip,user_agent,device_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, storage.Digest(sid), name, storage.Token(24), now, now+min(idle, absolute), now+idle, now+absolute, now, ip, agent, device); e != nil {
+	if _, e := tx.Exec(`INSERT INTO sessions(sid,username,csrf_token,created_at,expires_at,idle_expires_at,absolute_expires_at,last_seen_at,client_ip,user_agent,device_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, storage.Digest(sid), name, storage.Token(24), now, now+min(idle, absolute), now+idle, now+absolute, now, ip, agent, device); e != nil {
 		return "", 0, e
 	}
 	if cap := c.Int("MAX_SESSIONS_PER_USER", 5); cap > 0 {
-		if _, e = tx.Exec("DELETE FROM sessions WHERE username=? AND rowid NOT IN (SELECT rowid FROM sessions WHERE username=? ORDER BY created_at DESC,rowid DESC LIMIT ?)", name, name, cap); e != nil {
+		if _, e := tx.Exec("DELETE FROM sessions WHERE username=? AND rowid NOT IN (SELECT rowid FROM sessions WHERE username=? ORDER BY created_at DESC,rowid DESC LIMIT ?)", name, name, cap); e != nil {
 			return "", 0, e
 		}
 	}
-	return sid, age, tx.Commit()
+	return sid, age, nil
 }
 
 // ValidPassword applies the same length and common-password rules to user and administrator writes.

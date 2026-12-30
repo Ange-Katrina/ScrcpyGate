@@ -2,25 +2,27 @@ package api
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"github.com/Ange-Katrina/ScrcpyGate/server/internal/alas"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-type runtimeSettings struct {
-	client                               alas.Client
-	base, token, name                    string
-	enabled, visible, skipped, keyFailed bool
+type alasSettingsSnapshot struct {
+	client                       alas.Client
+	base, password, sealed, name string
+	enabled, visible, keyFailed  bool
+	hiddenTasks, hiddenWebUI     []string
 }
 
-// runtimeSettings reads the endpoint and encrypted credential from one SQLite snapshot.
-func (s *Server) runtimeSettings() (runtimeSettings, error) {
-	var v runtimeSettings
-	rows, e := s.db.Query(`SELECT key,value FROM settings WHERE key IN ('alas_enabled','alas_base_url','alas_token','alas_current_config','workbench_alas_visible','alas_setup_skipped')`)
+// alasSettingsSnapshot reads the endpoint and encrypted credential from one SQLite snapshot.
+func (s *Server) alasSettingsSnapshot() (alasSettingsSnapshot, error) {
+	var v alasSettingsSnapshot
+	rows, e := s.db.Query(`SELECT key,value FROM settings WHERE key IN ('alas_enabled','alas_base_url','alas_password','alas_current_config','workbench_alas_visible','alas_hidden_tasks','alas_hidden_webui_menus')`)
 	if e != nil {
 		return v, e
 	}
@@ -40,8 +42,9 @@ func (s *Server) runtimeSettings() (runtimeSettings, error) {
 		return slices.Contains([]string{"true", "1", "yes", "on"}, strings.ToLower(value))
 	}
 	v.enabled = yes(m["alas_enabled"])
+	v.hiddenTasks = strings.Fields(m["alas_hidden_tasks"])
+	v.hiddenWebUI = strings.Fields(m["alas_hidden_webui_menus"])
 	v.visible = m["workbench_alas_visible"] == "" || yes(m["workbench_alas_visible"])
-	v.skipped = yes(m["alas_setup_skipped"])
 	v.name = alas.Name(m["alas_current_config"])
 	if v.name == "" {
 		v.name = "alas"
@@ -50,16 +53,20 @@ func (s *Server) runtimeSettings() (runtimeSettings, error) {
 	if v.base == "" {
 		v.base = alas.DefaultURL
 	}
-	if raw := m["alas_token"]; raw != "" {
-		v.token, e = s.db.Unseal("v1:", raw)
+	if raw := m["alas_password"]; raw != "" {
+		v.sealed = raw
+		v.password, e = s.db.Unseal("a1:", raw)
 		v.keyFailed = e != nil
+		e = nil
 	}
-	v.client, e = alas.NewClient(v.base, v.token)
+	if v.enabled && !v.keyFailed {
+		v.client, e = alas.NewClient(v.base, v.password)
+	}
 	return v, e
 }
 
 // activeClient prevents a disabled endpoint from receiving control traffic.
-func (v runtimeSettings) activeClient() alas.Client {
+func (v alasSettingsSnapshot) activeClient() alas.Client {
 	if !v.enabled || v.keyFailed {
 		return alas.Client{}
 	}
@@ -67,205 +74,255 @@ func (v runtimeSettings) activeClient() alas.Client {
 }
 
 // public omits both cleartext and encrypted credentials.
-func (v runtimeSettings) public() M {
-	return M{"enabled": v.enabled, "base_url": v.base, "token_set": v.token != "" || v.keyFailed, "workbench_alas_visible": v.visible}
+func (v alasSettingsSnapshot) public() M {
+	return M{
+		"enabled": v.enabled, "base_url": v.base, "password_set": v.password != "" || v.keyFailed,
+		"workbench_alas_visible": v.visible, "hidden_tasks": v.hiddenTasks, "hidden_webui_menus": v.hiddenWebUI,
+	}
 }
 
-// probeRuntime keeps a saved token on its exact endpoint. A fresh token is tried only after a challenge.
-func probeRuntime(ctx context.Context, candidates []string, savedBase, token string) M {
-	result := M{"ok": false, "state": "invalid_url"}
-	for _, dest := range candidates {
-		secret := ""
-		if savedBase == "" || dest == savedBase {
-			secret = token
+// connectionState keeps upstream errors and credentials out of browser responses.
+func connectionState(client alas.Client, err error) string {
+	switch {
+	case err == nil:
+		return "connected"
+	case errors.Is(err, alas.ErrPassword):
+		if !client.HasPassword() {
+			return "password_required"
 		}
-		client, e := alas.NewClient(dest, secret)
-		if e != nil {
-			break
-		}
-		result = client.Probe(ctx, dest == savedBase)
-		if ctx.Err() != nil || result["state"] != "unreachable" && result["state"] != "http_error" {
-			break
-		}
-	}
-	return result
-}
-
-// connectRuntime saves only the authenticated candidate, including the port reached by the wizard.
-func (s *Server) connectRuntime(ctx context.Context, candidates []string, token string, changes map[string]string) M {
-	if token == "" {
-		return M{"state": "invalid"}
-	}
-	result := probeRuntime(ctx, candidates, "", token)
-	if result["ok"] != true {
-		switch result["state"] {
-		case "token_invalid":
-			result["state"] = "auth"
-		case "invalid_url":
-			result["state"] = "invalid"
-		}
-		return result
-	}
-	sealed, e := s.db.Seal("v1:", token)
-	if e != nil {
-		return M{"state": "key_missing"}
-	}
-	changes["alas_token"] = sealed
-	changes["alas_base_url"] = result["base_url"].(string)
-	changes["alas_setup_skipped"] = "true"
-	if s.db.Save(changes) != nil {
-		return M{"state": "unavailable"}
-	}
-	return result
-}
-
-// alasSetup implements the remote setup wizard. No user-supplied command is executed.
-func (s *Server) alasSetup(w http.ResponseWriter, r *http.Request) {
-	if r.Method == "GET" {
-		v, e := s.runtimeSettings()
-		if e != nil {
-			fail(w, 503, "ALAS unavailable")
-			return
-		}
-		reply(w, 200, M{"initial": !v.enabled && !v.skipped && v.token == "" && !v.keyFailed && v.base == alas.DefaultURL})
-		return
-	}
-	var p struct {
-		Action string `json:"action"`
-		URL    string `json:"url"`
-		Token  string `json:"token"`
-		Ticket string `json:"ticket"`
-	}
-	if !body(w, r, &p) {
-		return
-	}
-	current(r).action = "alas_setup"
-	s.alasWrite.Lock()
-	defer s.alasWrite.Unlock()
-	switch p.Action {
-	case "skip":
-		if s.db.Save(map[string]string{"alas_setup_skipped": "true"}) != nil {
-			fail(w, 503, "ALAS unavailable")
-			return
-		}
-		reply(w, 200, M{"state": "skipped"})
-	case "connect":
-		reply(w, 200, s.connectRuntime(r.Context(), alas.Candidates(p.URL), p.Token, map[string]string{"alas_enabled": "true"}))
-	case "detect", "install", "start", "link":
-		reply(w, 200, localSetup(r.Context(), p.Action, p.Ticket))
+		return "password_invalid"
+	case errors.Is(err, alas.ErrProtocol):
+		return "protocol_error"
 	default:
-		fail(w, 400, "Unknown setup action")
+		return "unreachable"
 	}
 }
 
-// alasCheck never relays the saved credential to a different address.
+// probe checks one native WebSocket origin without returning its credentials.
+func probe(ctx context.Context, client alas.Client) M {
+	_, err := client.Discover(ctx)
+	return M{"ok": err == nil, "state": connectionState(client, err), "base_url": client.Base}
+}
+
+// alasCheck only reuses a stored password on the identical normalized endpoint.
 func (s *Server) alasCheck(w http.ResponseWriter, r *http.Request) {
 	var p struct {
-		Base    string `json:"base_url"`
-		Runtime string `json:"runtime_url"`
+		Base     string  `json:"base_url"`
+		Password *string `json:"password"`
 	}
 	if !body(w, r, &p) {
 		return
 	}
 	current(r).action = "alas_connection_check"
-	v, e := s.runtimeSettings()
-	if e != nil || v.keyFailed {
-		reply(w, 200, M{"ok": false, "state": "token_error"})
+	v, e := s.alasSettingsSnapshot()
+	if e != nil {
+		fail(w, 503, "ALAS unavailable")
 		return
 	}
-	raw := p.Base
-	if raw == "" {
-		raw = p.Runtime
+	if p.Base == "" {
+		p.Base = v.base
 	}
-	if raw == "" {
-		raw = v.base
+	c, e := alas.NewClient(p.Base, "")
+	if e == nil && p.Password != nil {
+		c, e = alas.NewClient(p.Base, *p.Password)
+	} else if e == nil && c.Base == v.base {
+		if v.keyFailed {
+			fail(w, 503, "ALAS password unavailable")
+			return
+		}
+		c, e = alas.NewClient(p.Base, v.password)
 	}
-	reply(w, 200, probeRuntime(r.Context(), alas.Candidates(raw), v.client.Base, v.token))
+	if e != nil {
+		reply(w, 200, M{"ok": false, "state": "invalid_url"})
+		return
+	}
+	reply(w, 200, probe(r.Context(), c))
 }
 
-// updateRuntime serializes credential replacement and partial settings changes.
-func (s *Server) updateRuntime(w http.ResponseWriter, r *http.Request) bool {
+var menuID = regexp.MustCompile(`^[A-Za-z0-9_]{1,128}$`)
+
+// menuSetting accepts only native menu IDs, never labels or arbitrary CSS selectors.
+func menuSetting(raw any) (string, bool) {
+	items, ok := raw.([]any)
+	if !ok || len(items) > 512 {
+		return "", false
+	}
+	ids := make([]string, 0, len(items))
+	for _, item := range items {
+		id, ok := item.(string)
+		if !ok || !menuID.MatchString(id) || id == "HomePage" || id == "Overview" {
+			return "", false
+		}
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return strings.Join(ids, " "), true
+}
+
+// alasMenu discovers menu IDs only when the administrator opens the visibility editor.
+func (s *Server) alasMenu(w http.ResponseWriter, r *http.Request) {
+	name := alas.Name(r.URL.Query().Get("config"))
+	if name == "" {
+		fail(w, 400, "select a configuration")
+		return
+	}
+	v, err := s.alasSettingsSnapshot()
+	if err != nil || v.activeClient().Base == "" {
+		fail(w, 503, "ALAS unavailable")
+		return
+	}
+	items, userTasks, err := v.client.Menu(r.Context(), name)
+	if err != nil {
+		fail(w, 502, connectionState(v.client, err))
+		return
+	}
+	reply(w, 200, M{"items": items, "user_tasks": userTasks})
+}
+
+// updateAlas validates connection changes before saving and reports whether a full overview should follow.
+func (s *Server) updateAlas(w http.ResponseWriter, r *http.Request) bool {
 	var p struct {
-		Enabled    *bool   `json:"enabled"`
-		URL        *string `json:"base_url"`
-		Visible    *bool   `json:"workbench_alas_visible"`
-		VisibleAlt *bool   `json:"workbenchAlasVisible"`
-		Clear      bool    `json:"clear_token"`
-		Token      string  `json:"api_token"`
-		Name       *string `json:"default_config"`
-		Current    *string `json:"current_config"`
+		Enabled  *bool   `json:"enabled"`
+		Tasks    []any   `json:"hidden_tasks"`
+		WebUI    []any   `json:"hidden_webui_menus"`
+		URL      *string `json:"base_url"`
+		Visible  *bool   `json:"workbench_alas_visible"`
+		Password *string `json:"password"`
+		Clear    bool    `json:"clear_password"`
+		Current  *string `json:"current_config"`
 	}
 	if !body(w, r, &p) {
 		return false
 	}
 	s.alasWrite.Lock()
 	defer s.alasWrite.Unlock()
-	v, e := s.runtimeSettings()
+	v, e := s.alasSettingsSnapshot()
 	if e != nil {
 		fail(w, 503, "ALAS unavailable")
 		return false
 	}
+	current(r).action = "alas_settings"
 	changes := map[string]string{}
-	if p.Enabled != nil {
-		changes["alas_enabled"] = strconv.FormatBool(*p.Enabled)
-	}
-	if p.Visible == nil {
-		p.Visible = p.VisibleAlt
+	for k, items := range map[string][]any{"alas_hidden_tasks": p.Tasks, "alas_hidden_webui_menus": p.WebUI} {
+		if items != nil {
+			value, ok := menuSetting(items)
+			if !ok {
+				fail(w, 400, "invalid ALAS menu")
+				return false
+			}
+			changes[k] = value
+		}
 	}
 	if p.Visible != nil {
 		changes["workbench_alas_visible"] = strconv.FormatBool(*p.Visible)
 	}
-	if p.Name == nil {
-		p.Name = p.Current
-	}
-	if p.Name != nil {
-		n := alas.Name(*p.Name)
+	if p.Current != nil {
+		n := alas.Name(*p.Current)
 		if n == "" {
-			fail(w, 400, "invalid configuration name")
+			fail(w, 400, "Invalid ALAS name")
 			return false
 		}
 		changes["alas_current_config"] = n
 	}
-	candidates := []string{v.client.Base}
-	dest := v.client.Base
-	if p.URL != nil {
-		raw := strings.TrimSpace(*p.URL)
-		if raw == "" {
-			raw = alas.DefaultURL
-		}
-		candidates = alas.Candidates(raw)
-		if len(candidates) == 0 {
-			fail(w, 400, "Invalid ALAS URL")
-			return false
-		}
-		dest = candidates[0]
-		changes["alas_base_url"] = dest
+	enabled := v.enabled
+	if p.Enabled != nil {
+		enabled = *p.Enabled
+		changes["alas_enabled"] = strconv.FormatBool(enabled)
 	}
-	current(r).action = "alas_settings"
-	switch {
-	case p.Clear:
-		changes["alas_token"] = ""
-	case p.Token != "":
-		result := s.connectRuntime(r.Context(), candidates, strings.TrimSpace(p.Token), changes)
-		if result["ok"] != true {
-			fail(w, 400, "ALAS authentication failed")
+	base := v.base
+	if p.URL != nil {
+		base = *p.URL
+	}
+	if p.Clear {
+		empty := ""
+		p.Password = &empty
+	}
+	password := v.password
+	if p.Password != nil {
+		password = *p.Password
+	}
+	c, e := alas.NewClient(base, password)
+	if e != nil {
+		fail(w, 400, "Invalid ALAS URL or password")
+		return false
+	}
+	if c.Base != v.base || !enabled && v.enabled {
+		s.relayMu.Lock()
+		defer s.relayMu.Unlock()
+		var managed bool
+		if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM settings WHERE key GLOB 'alas_relay:*' OR key=? AND value<>'')", relayURL).Scan(&managed); err != nil || managed {
+			fail(w, 409, "Disable ALAS relay and finish restoring configurations first")
 			return false
 		}
-		return true
-	case dest != v.client.Base && (v.token != "" || v.keyFailed):
-		fail(w, 400, "Enter a token for the new ALAS address")
+	}
+	if p.Password == nil && (v.keyFailed && (enabled || p.URL != nil) || c.Base != v.base && password != "") {
+		fail(w, 400, "Enter the WebUI password for the new address")
 		return false
+	}
+	if enabled && (!v.enabled || p.Password != nil || c.Base != v.base) {
+		if result := probe(r.Context(), c); result["ok"] != true {
+			fail(w, 400, result["state"].(string))
+			return false
+		}
+	}
+	if p.URL != nil {
+		changes["alas_base_url"] = c.Base
+	}
+	if p.Password != nil {
+		sealed := ""
+		if password != "" {
+			sealed, e = s.db.Seal("a1:", password)
+			if e != nil {
+				fail(w, 503, "ALAS password unavailable")
+				return false
+			}
+		}
+		changes["alas_password"] = sealed
 	}
 	if s.db.Save(changes) != nil {
 		fail(w, 503, "ALAS unavailable")
 		return false
 	}
+	if (p.Tasks != nil || p.WebUI != nil) && p.Enabled == nil && p.URL == nil && p.Password == nil && p.Current == nil && p.Visible == nil {
+		// Menu edits are local. Do not invalidate running instances or reconnect to the WebUI.
+		if p.Tasks != nil {
+			v.hiddenTasks = strings.Fields(changes["alas_hidden_tasks"])
+		}
+		if p.WebUI != nil {
+			v.hiddenWebUI = strings.Fields(changes["alas_hidden_webui_menus"])
+		}
+		reply(w, 200, M{"ok": true, "settings": v.public()})
+		return false
+	}
 	return true
+}
+
+// Status cards have one owner slot. Prefer a device-scoped grant, then a
+// device-only mapping, and never attribute a mapping to an unrelated account.
+func annotateConfigStatuses(statuses []M, bindings []assignment) []M {
+	owners := map[string]assignment{}
+	for _, a := range bindings {
+		key := strings.ToLower(a.Name)
+		if previous, ok := owners[key]; ok && previous.Device != "" && (a.DeviceOnly || a.Device == "") {
+			continue
+		}
+		owners[key] = a
+	}
+	for _, st := range statuses {
+		name, _ := st["config"].(string)
+		owner := owners[strings.ToLower(name)]
+		st["username"], st["device_id"] = owner.User, owner.Device
+		if owner.DeviceOnly {
+			st["device_only"] = true
+		}
+	}
+	return statuses
 }
 
 // boundConfigs returns the persisted names even if a remote instance is offline.
 func (s *Server) boundConfigs() ([]string, error) {
-	rows, e := s.db.Query("SELECT DISTINCT config_name FROM user_alas_configs ORDER BY config_name")
+	rows, e := s.db.Query("SELECT config_name FROM user_alas_configs UNION SELECT config_name FROM device_alas_configs ORDER BY config_name")
 	if e != nil {
 		return nil, e
 	}
@@ -283,7 +340,7 @@ func (s *Server) boundConfigs() ([]string, error) {
 
 // alasCatalog merges the observed catalog with the retained local assignments.
 func (s *Server) alasCatalog(w http.ResponseWriter, r *http.Request) {
-	v, e := s.runtimeSettings()
+	v, e := s.alasSettingsSnapshot()
 	if e != nil {
 		fail(w, 503, "ALAS unavailable")
 		return
@@ -293,7 +350,7 @@ func (s *Server) alasCatalog(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "ALAS unavailable")
 		return
 	}
-	names, ok := v.activeClient().Catalog(r.Context())
+	names, err := v.activeClient().Discover(r.Context())
 	all := slices.Clone(bound)
 	for _, n := range names {
 		if !slices.Contains(all, n) {
@@ -301,41 +358,76 @@ func (s *Server) alasCatalog(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	msg := ""
-	if !ok && v.enabled && v.token != "" {
+	if err != nil && v.enabled {
 		msg = "ALAS unavailable"
 	}
-	reply(w, 200, M{"configs": all, "runtime_configs": names, "bound_configs": bound, "error": msg})
+	reply(w, 200, M{"configs": all, "remote_configs": names, "bound_configs": bound, "error": msg})
 }
 
-// runtimeStatus whitelists the fields that can be returned to workbench users.
-func (v runtimeSettings) runtimeStatus(ctx context.Context, n string) M {
-	out := M{"ok": true, "configured": v.enabled && v.token != "", "checked_at": time.Now().Unix(), "config": n, "status": "disabled", "task": ""}
+// alasStatus whitelists the fields that can be returned to workbench users.
+func (v alasSettingsSnapshot) alasStatus(ctx context.Context, n string) M {
+	return v.statusAfterDiscovery(ctx, n, nil)
+}
+
+// statusAfterDiscovery reuses a failed catalog check instead of repeating a rejected login.
+func (v alasSettingsSnapshot) statusAfterDiscovery(ctx context.Context, n string, err error) M {
+	out := M{"ok": true, "configured": v.enabled && !v.keyFailed, "checked_at": time.Now().Unix(), "config": n, "status": "disabled", "task": ""}
 	if !v.enabled {
 		return out
 	}
-	data, _ := v.activeClient().Do(ctx, "status", n, "", nil)
-	state, _ := data["status"].(string)
-	if state == "" {
+	var state, task string
+	if err == nil {
+		state, task, err = v.activeClient().Status(ctx, n)
+	}
+	if err != nil {
 		out["ok"] = false
 		out["status"] = "disconnected"
 		out["error"] = "ALAS unavailable"
 		return out
 	}
 	out["status"] = state
-	if task, ok := data["task"].(string); ok {
-		out["task"] = task
-	}
+	out["task"] = task
 	return out
+}
+
+// alasEditorData loads only assigned devices, avoiding a users × devices permissions grid.
+func (s *Server) alasEditorData() (M, error) {
+	data, err := s.permissionData()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query("SELECT username, device_id FROM user_devices WHERE can_view=1 ORDER BY username,device_id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	visible := map[string][]string{}
+	for rows.Next() {
+		var name, id string
+		if err := rows.Scan(&name, &id); err != nil {
+			return nil, err
+		}
+		visible[name] = append(visible[name], s.db.PublicID(id))
+	}
+	for _, u := range data["users"].([]M) {
+		u["device_ids"] = visible[u["username"].(string)]
+	}
+	return data, rows.Err()
 }
 
 // alasSettings exposes the administrator's selected configuration and connection status.
 func (s *Server) alasSettings(w http.ResponseWriter, r *http.Request) {
-	if r.Method == "PUT" && !s.updateRuntime(w, r) {
+	if r.Method == "PUT" && !s.updateAlas(w, r) {
 		return
 	}
-	v, e := s.runtimeSettings()
+	v, e := s.alasSettingsSnapshot()
 	if e != nil {
 		fail(w, 503, "ALAS unavailable")
+		return
+	}
+	// Connection repair must remain available even when discovery or login hangs.
+	if r.Method == "GET" && r.URL.Query().Get("settings") == "1" {
+		reply(w, 200, M{"settings": s.connectionSettings(v)})
 		return
 	}
 	n := v.name
@@ -346,91 +438,70 @@ func (s *Server) alasSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if r.Method == "GET" && r.URL.Query().Has("config") {
+		s.invalidateAlasStatus(v, n)
+		status := s.cachedAlasStatus(r.Context(), v, n)
+		if status["status"] == "running" {
+			s.armRunningALASGuard(v, n)
+		}
+		status["guard_enabled"] = s.alasGuardEnabled(v, n)
+		reply(w, 200, M{"ok": true, "status": status})
+		return
+	}
 	bound, e := s.boundConfigs()
 	if e != nil {
 		fail(w, 503, "ALAS unavailable")
 		return
 	}
-	names, _ := v.activeClient().Catalog(r.Context())
-	status := v.runtimeStatus(r.Context(), n)
+	if r.Method == "PUT" || r.URL.Query().Get("refresh") == "1" {
+		s.clearAlasStatuses()
+	}
+	names, discoveryErr := v.activeClient().Discover(r.Context())
+	// Only the overview can choose a displayed instance when the default is absent.
+	if len(names) > 0 && !slices.Contains(names, n) {
+		n = names[0]
+	}
+	var status M
+	if discoveryErr != nil {
+		status = v.statusAfterDiscovery(r.Context(), n, discoveryErr)
+	} else {
+		status = s.cachedAlasStatus(r.Context(), v, n)
+	}
+	if v.enabled && !v.keyFailed {
+		status["connection_state"] = connectionState(v.client, discoveryErr)
+	}
 	status["configs"] = names
-	status["runtime_configs"] = names
+	status["remote_configs"] = names
 	all, e := s.assignments(nil, "")
 	if e != nil {
 		fail(w, 503, "ALAS unavailable")
 		return
 	}
-	users, err := s.adminUsers()
+	data, err := s.alasEditorData()
 	if err != nil {
 		fail(w, 503, "accounts unavailable")
 		return
 	}
-	status["config_statuses"] = s.configStatuses(r.Context(), v, status, bound, names)
-	status["settings"], status["enabled"], status["token_set"], status["bound_configs"] = v.public(), v.enabled, v.token != "" || v.keyFailed, bound
+	status["config_statuses"] = []M{}
+	if discoveryErr == nil || !v.enabled {
+		status["config_statuses"] = annotateConfigStatuses(s.configStatuses(r.Context(), v, status, bound, names), all)
+	}
+	status["settings"], status["enabled"], status["password_set"], status["bound_configs"] = v.public(), v.enabled, v.password != "" || v.keyFailed, bound
 	if status["error"] == nil {
 		status["error"] = ""
 	}
-	settings := v.public()
-	settings["token_key"] = s.db.CurrentKeyStatus()
-	reply(w, 200, M{"ok": true, "settings": settings, "status": status, "bound_configs": bound, "assignments": all, "bindings": primaryBindings(users, all)})
+	data["ok"], data["settings"], data["status"] = true, s.connectionSettings(v), status
+	data["bound_configs"], data["assignments"] = bound, all
+	data["bindings"] = primaryBindings(data["users"].([]M), all)
+	reply(w, 200, data)
 }
 
-// alasConfig reads an administrator-selected file and rejects editing a running target.
-func (s *Server) alasConfig(w http.ResponseWriter, r *http.Request) {
-	v, e := s.runtimeSettings()
-	if e != nil {
-		fail(w, 503, "ALAS unavailable")
-		return
+// connectionSettings exposes the same redacted local settings with or without discovery.
+func (s *Server) connectionSettings(v alasSettingsSnapshot) M {
+	settings := v.public()
+	settings["password_key"] = s.db.CurrentKeyStatus()
+	if relay, err := s.relaySettings(); err == nil {
+		settings["relay"] = relay
 	}
-	n := alas.Name(r.URL.Query().Get("config"))
-	target := n
-	var data any
-	if r.Method == "PUT" {
-		var p struct {
-			Source string          `json:"source"`
-			Target string          `json:"target"`
-			Data   json.RawMessage `json:"data"`
-		}
-		if !body(w, r, &p) {
-			return
-		}
-		if p.Target == "" {
-			p.Target = p.Source
-		}
-		n = alas.Name(p.Source)
-		target = alas.Name(p.Target)
-		var raw string
-		if json.Unmarshal(p.Data, &raw) == nil {
-			p.Data = json.RawMessage(raw)
-		}
-		var obj map[string]json.RawMessage
-		if json.Unmarshal(p.Data, &obj) != nil || obj == nil {
-			fail(w, 400, "invalid config")
-			return
-		}
-		data = p.Data
-		current(r).action = "alas_config_save"
-	}
-	if n == "" || target == "" {
-		fail(w, 400, "invalid configuration name")
-		return
-	}
-	if data != nil && v.runtimeStatus(r.Context(), target)["status"] == "running" {
-		reply(w, 200, M{"ok": false, "status_code": 409, "error": "Stop ALAS before saving config"})
-		return
-	}
-	result, code := v.activeClient().Do(r.Context(), "config", n, target, data)
-	if result == nil {
-		reply(w, 200, M{"ok": false, "status_code": code, "error": "ALAS operation failed"})
-		return
-	}
-	if data == nil {
-		value, exists := result["data"]
-		if !exists {
-			value = result
-		}
-		reply(w, 200, M{"ok": true, "config": n, "data": value})
-		return
-	}
-	reply(w, 200, M{"ok": true, "config": target, "alas": v.runtimeStatus(r.Context(), target)})
+	return settings
 }

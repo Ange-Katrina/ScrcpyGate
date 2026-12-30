@@ -1,26 +1,27 @@
 # Contributing to ScrcpyGate
 
 For installation and a local development server, follow the
-[deployment guide](docs/deployment/guide.md#development-uvicorn). For security reports, use
+[deployment guide](docs/deployment/guide.md#development). For security reports, use
 [SECURITY.md](SECURITY.md) instead of a public issue.
 
 ## Development environment
 
-- Python 3.12 and the dependencies in `requirements-dev.txt`.
-- Node.js 24 for JavaScript syntax checks; the shipped frontend needs no bundler.
-- A POSIX shell for deployment scripts. On Windows, use Git Bash or WSL for
+- Go 1.27 for the gateway and RTC helpers.
+- Python 3.12 for the OnePush notification worker and the dependencies in
+  `requirements-dev.txt`.
+- Node.js 24 for the Vue 3 and TypeScript frontend build.
+- A POSIX shell for verification helpers. On Windows, use Git Bash or WSL for
   the shell commands below.
 - Docker Engine and Docker Compose for image and deployment validation.
-  Host networking checks require a Linux Docker host. The host-network Compose
-  variant requires Compose 2.24 or newer.
+  Use Compose 2.24 or newer. Host networking checks require a Linux Docker host.
 
-The application reads process environment variables, not `.env` automatically.
+Compose passes `.env` to the gateway. Native development uses the process environment.
 Keep development data in a local ignored directory and use synthetic accounts
 and device examples when preparing a reproduction.
 
 ## Making a change
 
-1. Create a focused branch from the current `main`, for example
+1. Create a focused branch from the current `master`, for example
    `git switch -c fix/describe-the-change`.
 2. Keep changes limited to one problem and update affected documentation.
    Keep the English and Chinese README/deployment guides consistent.
@@ -41,22 +42,33 @@ Run from the repository root after installing `requirements-dev.txt`:
 
 ```sh
 python tools/ci.py check-files
-python -m ruff check --no-cache app adb_manager.py scrcpy.py tools
+python -m ruff check --no-cache app/version.py tools workers/onepush rtc/check_lab.py
 git diff --check
-
-git ls-files -z 'static/*.js' 'static/**/*.js' |
-  while IFS= read -r -d '' file; do node --check "$file" || exit; done
-for file in deploy.sh docker-entrypoint.sh tools/*.sh; do
+npm --prefix frontend ci
+npm --prefix frontend run check
+npm --prefix frontend test
+npm --prefix frontend run build
+mkdir -p build
+go -C server build -o ../build/scrcpygate ./cmd/scrcpygate
+go -C server test ./...
+go -C server vet ./...
+go -C rtc test ./...
+go -C rtc vet ./...
+python -m unittest discover -s tools -p 'check_*.py'
+python -m tools.smoke_go --binary build/scrcpygate
+python -m tools.check_watch_lifecycle --binary build/scrcpygate
+for file in tools/*.sh; do
   sh -n "$file" || exit
 done
 
-docker compose --env-file .env.example config --quiet
-docker compose --env-file .env.example -f compose.host.yaml config --quiet
+docker compose config --quiet
+docker compose -f compose.full.yaml config --quiet
 pip-audit -r requirements.txt --progress-spinner off
 ```
 
-The JavaScript loop uses Bash. `check-files` inspects tracked files: stage new
-source files explicitly before running it so they are included. For workflow
+The watcher lifecycle check requires Chrome, ffmpeg, and the packages in
+`requirements-dev.txt`. `check-files` inspects tracked files: stage new source
+files explicitly before running it so they are included. For workflow
 changes, also run `actionlint -shellcheck= -pyflakes=`. CI verifies scanner
 downloads and scans reachable history with redacted Gitleaks output.
 
@@ -84,15 +96,11 @@ for English titles, concise before/after descriptions, validation results,
 upgrade notes and release category labels. New PRs use the repository template;
 GitHub's generated release notes group merged PRs by label.
 
-Changes to `main` go through pull requests. Required checks are
+Target `NEANC/ScrcpyGate:master` when opening a pull request. Check
 `Source and workflow checks`, `Verify image (amd64)`, and `Verify image (arm64)`.
-Keep the branch current with `main` and resolve review conversations before
-merging. A second maintainer's approval is not required for this solo-maintained
-project. Direct pushes, force pushes, and branch deletion are blocked by the
-main ruleset.
+Keep your branch current with `master` and resolve review conversations before merging.
 
-PRs do not publish images. After merge, `main` publishes `edge` and a full commit
-SHA tag. Maintainers publish stable images by creating a `vMAJOR.MINOR.PATCH` tag;
-only stable version tags update `latest`. Do not add a version tag merely to run
-CI. See the [release guide](docs/deployment/ci-cd.md) for digest deployment,
+PRs only run checks. Verified `master` builds publish `latest`, `edge` and a full
+commit SHA tag to `ghcr.io/neanc/scrcpygate`. A Git tag matching `v` plus
+`VERSION` publishes the corresponding version without moving `latest`. See the [release guide](docs/deployment/ci-cd.md) for digest deployment,
 prereleases, and publication recovery.

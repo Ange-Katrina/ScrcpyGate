@@ -22,20 +22,22 @@ check_running() {
             docker exec -e EXPECTED_VERSION="${EXPECTED_VERSION:-}" "$name" python -c '
 import os, shutil, subprocess
 from pathlib import Path
-from adb_manager import ADBManager
 from app.version import get_version, validate_version
 version = validate_version(Path("/app/VERSION").read_text().strip())
 assert get_version() == version
 if os.environ.get("EXPECTED_VERSION"):
     assert version == os.environ["EXPECTED_VERSION"]
-adb = ADBManager().adb_path
-assert adb == shutil.which("adb") and os.access(adb, os.X_OK)
+adb = shutil.which("adb")
+assert adb and os.access(adb, os.X_OK)
 subprocess.run([adb, "version"], check=True, stdout=subprocess.DEVNULL)
 assert not os.path.exists("/app/tools")
 assert not os.path.exists("/app/tests")
 assert "Apache License" in Path("/app/LICENSE").read_text()
-for notice in ("THIRD_PARTY.md", "adb/linux/NOTICE.txt", "static/vendor/JMUXER_LICENSE", "static/icons/LUCIDE_LICENSE"):
-    assert Path("/app", notice).stat().st_size > 0
+assert Path("/app/THIRD_PARTY.md").stat().st_size > 0
+licenses = Path("/app/licenses/frontend.txt").read_text()
+assert "jmuxer" in licenses and "@lucide/vue" in licenses
+assert not Path("/app/static").exists() and not Path("/app/frontend").exists()
+assert not Path("/app/node_modules").exists()
 '
             return 0
         fi
@@ -80,7 +82,7 @@ docker run --detach --name "$name" --network host \
     -e SESSION_COOKIE_SECURE=false \
     -e ENABLE_API_DOCS=false \
     -e ALLOWED_HOSTS=127.0.0.1,localhost \
-    -e WEB_SCRCPY_BIND=127.0.0.1 \
+    -e WEB_SCRCPY_INTERNAL_BIND=127.0.0.1 \
     -e WEB_SCRCPY_PORT=15078 \
     -e PUBLIC_BASE_URL=http://127.0.0.1:15078 "$image" >/dev/null
 check_running http://127.0.0.1:15078

@@ -21,17 +21,17 @@ func (s *Server) adminReports(r chi.Router) {
 	for _, path := range []string{"overview", "overview/alas", "dashboard/snapshot"} {
 		r.Get("/api/admin/"+path, s.dashboard)
 	}
-	for _, path := range []string{"logs", "logs/facets", "logs/{event_id}", "alerts"} {
+	for _, path := range []string{"logs", "logs/facets", "logs/{event_id}"} {
 		r.Get("/api/admin/"+path, s.auditRequest)
 	}
-	for _, path := range []string{"logs/integrity-check", "logs/export", "alerts/{event_id}/resolve"} {
+	for _, path := range []string{"logs/integrity-check", "logs/export"} {
 		r.Post("/api/admin/"+path, s.auditRequest)
 	}
 }
 
-// overviewAlas keeps the initial dashboard independent of remote availability.
+// overviewAlas contacts the ALAS WebUI only for initial and manual refreshes.
 func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
-	v, err := s.runtimeSettings()
+	v, err := s.alasSettingsSnapshot()
 	if err != nil {
 		v.keyFailed = true
 	}
@@ -43,15 +43,7 @@ func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 	if e != nil {
 		return nil, e
 	}
-	owners := map[string]assignment{}
-	for i, a := range bindings {
-		if a.Device != "" && !strings.HasPrefix(a.Device, "dev_") {
-			a.Device = s.db.PublicID(a.Device)
-			bindings[i] = a
-		}
-		owners[a.Name] = a
-	}
-	configured := v.enabled && v.token != "" && !v.keyFailed
+	configured := v.enabled && !v.keyFailed
 	state := "disabled"
 	message := ""
 	selected := ""
@@ -67,12 +59,14 @@ func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 		state = "error"
 		message = "ALAS unavailable"
 	}
+	if !configured || probe {
+		s.clearAlasStatuses()
+	}
 	if probe && configured {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		var ok bool
-		remote, ok = v.client.Catalog(ctx)
-		if !ok {
+		remote, err = v.client.Discover(ctx)
+		if err != nil {
 			message = "ALAS unavailable"
 			state = "unreachable"
 		} else {
@@ -83,24 +77,51 @@ func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 				names = append(names, n)
 			}
 		}
-		statuses = s.configStatuses(ctx, v, nil, names)
-	} else if !configured {
+		if err == nil {
+			statuses = s.configStatuses(ctx, v, nil, names)
+		}
+	} else if configured {
+		statuses = s.cachedAlasStatuses(v)
+		for _, status := range statuses {
+			name, _ := status["config"].(string)
+			if name != "" && !slices.Contains(names, name) {
+				names = append(names, name)
+				remote = append(remote, name)
+			}
+			checked, _ := status["checked_at"].(int64)
+			if checked == 0 || time.Since(time.Unix(checked, 0)) > 90*time.Second {
+				status["status"], status["task"], status["ok"] = "unknown", "", true
+				delete(status, "error")
+			}
+		}
+		for _, name := range bound {
+			if !slices.ContainsFunc(statuses, func(st M) bool { return st["config"] == name }) {
+				statuses = append(statuses, M{"config": name, "status": "unknown", "task": "", "ok": true})
+			}
+		}
+		if len(statuses) > 0 {
+			state = "stopped"
+		}
+	} else {
 		for _, name := range names {
 			statuses = append(statuses, M{"config": name, "status": state, "task": "", "ok": !v.enabled, "error": message})
 		}
 	}
 	running, failed := 0, 0
 	task := ""
-	for _, st := range statuses {
+	var checkedAt int64
+	for _, st := range annotateConfigStatuses(statuses, bindings) {
+		checked, _ := st["checked_at"].(int64)
+		checkedAt = max(checkedAt, checked)
 		n, _ := st["config"].(string)
-		owner := owners[n]
-		st["username"], st["device_id"] = owner.User, owner.Device
 		if st["status"] == "running" {
 			running++
 			selected = n
 			task, _ = st["task"].(string)
 		}
-		if st["ok"] != true {
+		if st["status"] == "unknown" {
+			state = "unknown"
+		} else if st["ok"] == false {
 			failed++
 		}
 	}
@@ -113,7 +134,7 @@ func (s *Server) overviewAlas(ctx context.Context, probe bool) (M, error) {
 			state = "unreachable"
 		}
 	}
-	return M{"ok": !v.enabled || configured && failed == 0 && message == "", "settings": v.public(), "enabled": v.enabled, "token_set": v.token != "" || v.keyFailed, "configured": configured, "status": state, "task": task, "config": selected, "configs": names, "bound_configs": bound, "runtime_configs": remote, "config_statuses": statuses, "config_count": len(names), "running_count": running, "error": message, "catalog_error": message, "bindings": bindings}, nil
+	return M{"ok": !v.enabled || configured && failed == 0 && message == "", "settings": v.public(), "enabled": v.enabled, "password_set": v.password != "" || v.keyFailed, "configured": configured, "status": state, "task": task, "config": selected, "configs": names, "bound_configs": bound, "remote_configs": remote, "config_statuses": statuses, "config_count": len(names), "running_count": running, "checked_at": checkedAt, "error": message, "catalog_error": message, "bindings": bindings}, nil
 }
 
 // auditRows decodes metadata without exposing any raw serialized field.
@@ -128,26 +149,8 @@ func auditRows(rows []M) []M {
 		}
 		r["metadata"] = m
 		delete(r, "metadata_json")
-		if _, ok := r["handled_at"]; ok {
-			r["handled"] = r["handled_at"] != nil
-			r["dashboard_visible"] = r["dashboard_visible"] == int64(1)
-			if r["summary"] == "" {
-				r["summary"] = r["detail"]
-			}
-		}
 	}
 	return rows
-}
-
-// alertPage includes durable unresolved events independently of the filtered audit page.
-func (s *Server) alertPage(limit int, handled bool) (M, error) {
-	rows, e := storage.Rows(s.db, "SELECT * FROM audit_alerts WHERE dashboard_visible=1 AND (? OR handled_at IS NULL) ORDER BY ts DESC,audit_id DESC LIMIT ?", handled, limit)
-	if e != nil {
-		return nil, e
-	}
-	var pending, total int
-	e = s.db.QueryRow("SELECT count(*) FILTER (WHERE handled_at IS NULL),count(*) FROM audit_alerts WHERE dashboard_visible=1").Scan(&pending, &total)
-	return M{"items": auditRows(rows), "alerts": rows, "pending_count": pending, "total": total}, e
 }
 
 // attention derives transient problems from current state instead of writing new alerts on each poll.
@@ -185,7 +188,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	only := strings.HasSuffix(r.URL.Path, "/alas")
 	probe, _ := strconv.ParseBool(r.URL.Query().Get("runtime"))
-	alas, e := s.overviewAlas(r.Context(), probe || only)
+	alas, e := s.overviewAlas(r.Context(), probe)
 	if e != nil {
 		fail(w, 503, "overview unavailable")
 		return
@@ -209,23 +212,12 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	for _, v := range viewers {
 		v["controller"] = v["has_control"]
 	}
-	alerts, e := s.alertPage(20, false)
-	if e != nil {
-		fail(w, 503, "alerts unavailable")
-		return
-	}
-	activities, e := storage.Rows(s.db, `SELECT event_id,ts,username,actor_role,action,action AS action_code,target_type,target_id,outcome,outcome AS result,reason,severity,severity AS level,request_id,source_ip,detail,detail AS summary,metadata_json FROM audit_log WHERE action NOT IN ('authentication','admin_access','http_boundary','csrf_validation') AND NOT (action='alas_embed_ws_denied' AND reason='filtered') AND NOT (action='http_operation' AND reason IN ('http_404','http_405')) ORDER BY id DESC LIMIT 12`)
+	activities, e := storage.Rows(s.db, `SELECT event_id,ts,username,actor_role,action,action AS action_code,target_type,target_id,outcome,outcome AS result,reason,severity,severity AS level,request_id,source_ip,detail,detail AS summary,metadata_json FROM audit_log WHERE action NOT IN ('authentication','admin_access','http_boundary','csrf_validation') AND NOT (action='http_operation' AND reason IN ('http_404','http_405')) ORDER BY id DESC LIMIT 12`)
 	if e != nil {
 		fail(w, 503, "audit unavailable")
 		return
 	}
-	items := alerts["items"].([]M)
-	for _, row := range items {
-		row["alert_id"], row["alertId"], row["alertType"], row["logUrl"] = row["event_id"], row["event_id"], row["alert_type"], row["log_url"]
-		row["handledAt"], row["handledBy"] = row["handled_at"], row["handled_by"]
-		row["action_code"], row["level"], row["result"] = row["action"], row["severity"], row["outcome"]
-	}
-	for _, row := range slices.Concat(activities, items) {
+	for _, row := range activities {
 		row["action_label"], row["device_id"], row["device_name"] = row["action"], "", ""
 		if row["action"] == "http_operation" {
 			row["action_label"] = "HTTP 请求失败"
@@ -237,5 +229,5 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	reply(w, 200, M{"user": u.Public(), "devices": devices, "sessions": deviceSessions(devices), "active_sessions": viewers, "users": users, "alas": alas, "alerts": alerts, "attention": attention(users, devices, alas), "recent_activities": auditRows(activities), "logging_health": s.logs.health(), "updated_at": time.Now().Unix()})
+	reply(w, 200, M{"user": u.Public(), "devices": devices, "sessions": deviceSessions(devices), "active_sessions": viewers, "users": users, "alas": alas, "attention": attention(users, devices, alas), "recent_activities": auditRows(activities), "logging_health": s.logs.health(), "updated_at": time.Now().Unix()})
 }

@@ -22,9 +22,10 @@ import (
 
 const setting = "push_onepush_config"
 
-var titles = map[string]string{"device_offline": "设备离线", "account_expiring": "账户即将到期", "account_expired": "账户已到期"}
+var titles = map[string]string{"device_offline": "设备离线", "account_expiring": "账户即将到期", "account_expired": "账户已到期", "alas_error": "ALAS 实例异常"}
 var variables = []string{"event", "username", "qq", "device", "title", "message", "expires_at", "days"}
 var defaultTemplate = map[string]any{"user_id": "{qq}", "title": "{title}", "content": "{message}", "event": "{event}"}
+var recipientFields = map[string]string{"gocqhttp": "user_id", "bark": "key", "dingtalk": "token", "discord": "webhook", "pushplus": "topic", "pushdeer": "pushkey", "qmsg": "qq", "serverchan": "sckey", "serverchanturbo": "sctkey", "smtp": "to", "telegram": "userid", "wechatworkapp": "touser", "wechatworkbot": "key", "lark": "webhook", "gotify": "token", "ntfy": "topic", "wpush": "apikey"}
 var headerName = regexp.MustCompile(`^[a-zA-Z0-9-]{1,80}$`)
 var qqNumber = regexp.MustCompile(`^[0-9]{5,15}$`)
 var ErrMissing = errors.New("configure OnePush first")
@@ -39,6 +40,7 @@ type Config struct {
 	Provider string            `json:"provider"`
 	URL      string            `json:"url"`
 	Token    string            `json:"token"`
+	Params   map[string]any    `json:"params"`
 	Method   string            `json:"method"`
 	Template map[string]any    `json:"template"`
 	Headers  map[string]string `json:"headers"`
@@ -48,9 +50,14 @@ type Config struct {
 
 // load returns only authenticated configuration from the legacy encrypted setting.
 func (q Queue) load() (Config, error) {
+	return q.loadFrom(q.DB)
+}
+
+// loadFrom reads the channel within the incoming alert transaction.
+func (q Queue) loadFrom(db interface{ QueryRow(string, ...any) *sql.Row }) (Config, error) {
 	c := Config{Provider: "custom", Method: "POST", Events: []string{}}
 	var raw string
-	if e := q.DB.QueryRow("SELECT value FROM settings WHERE key=?", setting).Scan(&raw); e != nil && !errors.Is(e, sql.ErrNoRows) {
+	if e := db.QueryRow("SELECT value FROM settings WHERE key=?", setting).Scan(&raw); e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return c, e
 	}
 	if raw == "" {
@@ -74,6 +81,25 @@ func (q Queue) Save(c Config) error {
 		c.Provider = "custom"
 	}
 	if c.Provider == old.Provider {
+		if c.Params == nil {
+			c.Params = map[string]any{}
+		}
+		// Do not forward saved credentials to a replacement service address.
+		for _, key := range []string{"host", "port", "url", "api_url", "base_url", "custom_url", "webhook", "endpoint"} {
+			value := c.Params[key]
+			if slices.Contains(c.Clear, "param:"+key) || (value != nil && value != "" && fmt.Sprint(value) != fmt.Sprint(old.Params[key])) {
+				old.Params = nil
+				old.Headers = nil
+				break
+			}
+		}
+		for key, value := range old.Params {
+			if slices.Contains(c.Clear, "param:"+key) {
+				delete(c.Params, key)
+			} else if current, exists := c.Params[key]; !exists || current == "" {
+				c.Params[key] = value
+			}
+		}
 		if c.URL == "" && !slices.Contains(c.Clear, "url") {
 			c.URL = old.URL
 		}
@@ -90,23 +116,55 @@ func (q Queue) Save(c Config) error {
 		}
 	}
 	c.Clear = nil
+	if _, ok := providerFields[c.Provider]; !ok {
+		return ErrConfig
+	}
+	if c.Params == nil {
+		c.Params = map[string]any{}
+	}
+	for key, value := range c.Params {
+		if !slices.Contains(providerFields[c.Provider], key) || len(fmt.Sprint(value)) > 2048 {
+			return ErrConfig
+		}
+		if key != "port" && key != "ssl" && key != "starttls" {
+			if _, ok := value.(string); !ok {
+				return ErrConfig
+			}
+		}
+		if key == "ssl" || key == "starttls" {
+			if _, ok := value.(bool); !ok {
+				return ErrConfig
+			}
+		}
+		if key == "port" {
+			port, parseErr := strconv.Atoi(fmt.Sprint(value))
+			if parseErr != nil || port < 1 || port > 65535 {
+				return ErrConfig
+			}
+		}
+	}
+	if c.Provider == "smtp" && (c.Params["ssl"] == true) == (c.Params["starttls"] == true) {
+		return ErrConfig
+	}
 	if c.Headers == nil {
 		c.Headers = map[string]string{}
 	}
 	if c.Events == nil {
 		c.Events = []string{}
 	}
-	if c.Provider != "custom" && c.Provider != "gocqhttp" {
-		return ErrConfig
-	}
-	u, e := url.Parse(c.URL)
-	if e != nil || len(c.URL) > 2048 || u.Hostname() == "" || u.User != nil || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") || (c.Provider == "gocqhttp" && u.RawQuery != "") {
-		return ErrConfig
-	}
-	if u.Port() != "" {
-		if n, e := strconv.Atoi(u.Port()); e != nil || n < 1 || n > 65535 {
+	if c.URL != "" {
+		u, parseErr := url.Parse(c.URL)
+		if parseErr != nil || len(c.URL) > 2048 || u.Hostname() == "" || u.User != nil || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") || (c.Provider == "gocqhttp" && u.RawQuery != "") {
 			return ErrConfig
 		}
+		if u.Port() != "" {
+			if n, parseErr := strconv.Atoi(u.Port()); parseErr != nil || n < 1 || n > 65535 {
+				return ErrConfig
+			}
+		}
+	}
+	if (c.Provider == "custom" || c.Provider == "gocqhttp") && c.URL == "" {
+		return ErrConfig
 	}
 	if len(c.Token) > 512 || len(c.Headers) > 8 {
 		return ErrConfig
@@ -153,6 +211,7 @@ func (q Queue) Save(c Config) error {
 func samples() map[string]map[string]string {
 	return map[string]map[string]string{
 		"test":             {"title": "ScrcpyGate", "message": "Test notification"},
+		"alas_error":       {"title": "[测试] ALAS 实例异常", "message": "Demo-01 · alas · ScriptError", "device": "Demo-01"},
 		"device_offline":   {"title": "[测试] 设备离线", "message": "Demo-01", "device": "Demo-01"},
 		"account_expiring": {"title": "[测试] 账户即将到期", "message": "3 天 · 示例账户", "days": "3"},
 		"account_expired":  {"title": "[测试] 账户已到期", "message": "0 天 · 示例账户", "days": "0"},
@@ -174,7 +233,17 @@ func (q Queue) Public() (map[string]any, error) {
 	if c.Events == nil {
 		c.Events = []string{}
 	}
-	return map[string]any{"configured": c.URL != "", "provider": c.Provider, "enabled": c.Enabled, "method": c.Method, "endpoint_host": u.Hostname(), "events": c.Events, "samples": samples(), "variables": variables, "uses_qq": c.Provider == "gocqhttp" || len(c.Template) == 0 || bytes.Contains(tmpl, []byte("{qq}")), "token_set": c.Token != "", "headers_set": len(c.Headers) > 0, "template_set": len(c.Template) > 0, "template_custom": len(c.Template) > 0 && !bytes.Equal(tmpl, def)}, nil
+	parameterSet := map[string]bool{}
+	params := map[string]any{}
+	for key, value := range c.Params {
+		parameterSet[key] = value != nil && value != ""
+		if strings.Contains(key, "password") || strings.Contains(key, "secret") || strings.Contains(key, "token") || strings.Contains(key, "key") || key == "sign" || key == "api_url" || key == "url" || key == "webhook" || key == "endpoint" || key == "base_url" || key == "custom_url" {
+			params[key] = ""
+		} else {
+			params[key] = value
+		}
+	}
+	return map[string]any{"configured": c.Provider != "custom" && len(c.Params) > 0 || c.URL != "", "provider": c.Provider, "providers": providerCatalog(), "params": params, "enabled": c.Enabled, "method": c.Method, "endpoint_host": u.Hostname(), "events": c.Events, "samples": samples(), "variables": variables, "uses_qq": c.Provider == "gocqhttp" || c.Provider == "custom" && (len(c.Template) == 0 || bytes.Contains(tmpl, []byte("{qq}"))), "token_set": c.Token != "", "params_set": parameterSet, "headers_set": len(c.Headers) > 0, "template_set": len(c.Template) > 0, "template_custom": len(c.Template) > 0 && !bytes.Equal(tmpl, def)}, nil
 }
 
 // render expands only original placeholders so values cannot inject extra substitutions.
@@ -239,15 +308,24 @@ func (q Queue) Test(ctx context.Context, user, qq, event string) error {
 		event = "test"
 	}
 	v := samples()[event]
-	if v == nil || !qqNumber.MatchString(qq) {
+	if v == nil {
 		return ErrConfig
 	}
 	c, e := q.load()
 	if e != nil {
 		return e
 	}
-	if c.URL == "" {
+	if c.URL == "" && len(c.Params) == 0 {
 		return ErrMissing
+	}
+	if c.Provider == "gocqhttp" && !qqNumber.MatchString(qq) {
+		return ErrConfig
+	}
+	if field := recipientFields[c.Provider]; field != "" && qq != "" {
+		if c.Params == nil {
+			c.Params = map[string]any{}
+		}
+		c.Params[field] = qq
 	}
 	v["username"] = user
 	v["qq"] = qq
@@ -284,9 +362,22 @@ func (q Queue) Offline(id, name string, now int64) error {
 	}
 	data, _ := json.Marshal(map[string]string{"device": Label(name, id, address)})
 	_, e = q.DB.Exec(`INSERT OR IGNORE INTO push_deliveries(event_key,username,event,data_json,created_at)
- SELECT ?||username,username,'device_offline',?,? FROM users u WHERE qq<>'' AND enabled=1 AND (expires_at IS NULL OR expires_at>?) AND
+ SELECT ?||username,username,'device_offline',?,? FROM users u WHERE enabled=1 AND (expires_at IS NULL OR expires_at>?) AND
  (role='admin' OR EXISTS(SELECT 1 FROM user_devices d WHERE d.username=u.username AND d.device_id=? AND can_view=1))`, fmt.Sprintf("device_offline:%s:%d:", id, now), string(data), now, now, id)
 	return e
+}
+
+// QueueALASError shares the inbox transaction so a retry cannot enqueue twice.
+func (q Queue) QueueALASError(tx *sql.Tx, key, device, message string, now int64) error {
+	c, err := q.loadFrom(tx)
+	if err != nil || !c.Enabled || !slices.Contains(c.Events, "alas_error") {
+		return err
+	}
+	data, _ := json.Marshal(map[string]string{"device": device, "message": message})
+	_, err = tx.Exec(`INSERT OR IGNORE INTO push_deliveries(event_key,username,event,data_json,created_at)
+ SELECT ?||username,username,'alas_error',?,? FROM users WHERE role='admin' AND enabled=1
+ AND must_change_password=0 AND (expires_at IS NULL OR expires_at>?)`, key+":", string(data), now, now)
+	return err
 }
 
 // Tick is called by one serial worker. It coalesces account events and retries a bounded batch.
@@ -305,7 +396,7 @@ func (q Queue) Tick(ctx context.Context, now int64) error {
 		}
 		_, e = q.DB.Exec(`INSERT OR IGNORE INTO push_deliveries(event_key,username,event,data_json,created_at)
  SELECT ?||':'||username||':'||expires_at,username,?,json_object('expires_at',expires_at,'days',max(0,(expires_at-?+86399)/86400)),?
- FROM users WHERE enabled=1 AND qq<>'' AND expires_at IS NOT NULL AND (expires_at<=?)=? AND expires_at<=?`, event, event, now, now, now, event == "account_expired", now+int64(window)*86400)
+ FROM users WHERE enabled=1 AND expires_at IS NOT NULL AND (expires_at<=?)=? AND expires_at<=?`, event, event, now, now, now, event == "account_expired", now+int64(window)*86400)
 		if e != nil {
 			return e
 		}
@@ -339,10 +430,10 @@ func (q Queue) Tick(ctx context.Context, now int64) error {
 func (q Queue) deliver(ctx context.Context, c Config, now, id int64) error {
 	var event, user, raw, qq string
 	var created, expires int64
-	var enabled bool
+	var enabled, admin bool
 	var attempts int
-	e := q.DB.QueryRow(`SELECT event,p.username,data_json,p.created_at,attempts,u.qq,u.enabled,coalesce(u.expires_at,0)
- FROM push_deliveries p JOIN users u USING(username) WHERE p.id=? AND p.state='pending'`, id).Scan(&event, &user, &raw, &created, &attempts, &qq, &enabled, &expires)
+	e := q.DB.QueryRow(`SELECT event,p.username,data_json,p.created_at,attempts,u.qq,u.enabled,coalesce(u.expires_at,0),u.role='admin' AND u.must_change_password=0
+ FROM push_deliveries p JOIN users u USING(username) WHERE p.id=? AND p.state='pending'`, id).Scan(&event, &user, &raw, &created, &attempts, &qq, &enabled, &expires, &admin)
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil
 	}
@@ -350,12 +441,14 @@ func (q Queue) deliver(ctx context.Context, c Config, now, id int64) error {
 		return e
 	}
 	var d struct {
-		Device  string
-		Days    int
-		Expires int64 `json:"expires_at"`
+		Device, Message string
+		Days            int
+		Expires         int64 `json:"expires_at"`
 	}
-	skip := json.Unmarshal([]byte(raw), &d) != nil || !enabled || qq == "" || !slices.Contains(c.Events, event) || titles[event] == ""
-	if event == "device_offline" {
+	skip := json.Unmarshal([]byte(raw), &d) != nil || !enabled || (qq == "" && c.Provider == "gocqhttp") || !slices.Contains(c.Events, event) || titles[event] == ""
+	if event == "alas_error" {
+		skip = skip || !admin || now-created > 3600 || expires > 0 && expires <= now || d.Message == ""
+	} else if event == "device_offline" {
 		skip = skip || now-created > 3600 || expires > 0 && expires <= now
 		d.Device = Label(d.Device)
 	} else {
@@ -366,6 +459,9 @@ func (q Queue) deliver(ctx context.Context, c Config, now, id int64) error {
 		return e
 	}
 	v := map[string]string{"title": titles[event], "event": event, "username": user, "qq": qq, "message": d.Device, "device": d.Device}
+	if event == "alas_error" {
+		v["message"] = d.Message
+	}
 	if d.Expires != 0 {
 		v["days"] = strconv.Itoa(d.Days)
 		v["expires_at"] = time.Unix(d.Expires, 0).UTC().Format("2006-01-02 15:04 UTC")

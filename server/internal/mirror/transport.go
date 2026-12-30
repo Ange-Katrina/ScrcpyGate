@@ -242,7 +242,7 @@ func Open(ctx context.Context, c *config.Config, root string, adb device.ADB, d 
 	var rate *rateState
 	if opts.Auto {
 		budget := max(100000, c.Rate("SG_AUTO_UPLINK_MBPS", 10000000)*4/5)
-		rate = &rateState{ceiling: bitrate, target: min(bitrate, budget), budget: budget, prefer: c.String("SG_AUTO_RATE_POLICY", "shared") == "controller_first", done: make(chan struct{})}
+		rate = &rateState{ceiling: bitrate, target: min(bitrate, budget), budget: budget, prefer: c.String("SG_AUTO_RATE_POLICY", "controller_first") == "controller_first", done: make(chan struct{})}
 		opts.Bitrate = rate.target
 	}
 	o := opts
@@ -251,9 +251,10 @@ func Open(ctx context.Context, c *config.Config, root string, adb device.ADB, d 
 	}
 	var src *Source
 	var e error
-	attempt := hub != nil && o.Mode == "raw" && rtc.Enabled(c, d.Address)
 	fallback := ""
-	if attempt {
+	if !rtc.Enabled(c, d.Address) {
+		fallback = "disabled"
+	} else if hub != nil && o.Mode == "raw" {
 		src, e = startADB(ctx, c, root, adb, d, name, mode, o, hub)
 		if e != nil {
 			fallback = rtc.FallbackReason(e)
